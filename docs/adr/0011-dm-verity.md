@@ -10,10 +10,13 @@ The root filesystem is ext4, mounted read-only (SEC-001), but nothing checks its
 
 dm-verity needs the slot's **root hash**, and it must come from somewhere the slot itself can't change. Today:
 
-- There is no initramfs. GRUB (x86-64, vm-arm64) or the Pi firmware (ADR-0009) boots the kernel from the slot with `root=PARTUUID=…`.
-- RAUC writes the bundle's ext4 image to the inactive slot. GRUB's `grub.cfg` on the ESP is written once, by the image, and never updated.
+- There is no initramfs. On UEFI (x86-64, vm-arm64), GRUB loads the kernel from the slot itself (`$SLOTROOT/boot/castmill-kernel`) with `root=PARTUUID=…`. On the Pi 5 the firmware loads it from the slot's boot partition (ADR-0009).
+- RAUC writes the bundle's ext4 image to the inactive slot. GRUB's `grub.cfg` on the ESP is written once, by the image, and never updated; only `grubenv` changes (one 1 KiB block, rewritten in place by RAUC and GRUB).
 - On the Pi, `castmill-bootfs-install` (a RAUC post-install handler) writes the slot's boot partition, `cmdline.txt` included, from the new root filesystem.
-- Secure Boot, which would make the root hash trustworthy against someone with the disk in hand, comes in FC. Until then dm-verity is **tamper-evident**: it catches corruption and changes to the slot, not an attacker who can also rewrite the boot partition.
+- RAUC marks the target slot bad before writing it, and active **before** it runs the post-install handler (RAUC `src/install.c`). A power cut during the handler leaves an active slot with incomplete boot files. On the Pi that is harmless: `set-primary` only arms a one-time tryboot in `/run`, so the next boot after a power cut uses the committed slot. On UEFI nothing is written after mark-active today; the handler this ADR adds has to cope with it (decision 4).
+- Secure Boot, which would make the root hash trustworthy against someone with the disk in hand, comes in FC.
+
+**Threat model until then.** dm-verity is **tamper-evident**: it catches corruption of the slot and changes made to the slot alone (for example by a process or a tool that can write the partition but not the ESP or the Pi's boot partitions). It doesn't stop an attacker who can also rewrite the ESP or a boot partition, where the root hash and the kernel live. This only holds if the kernel isn't on the slot: a kernel loaded from the slot runs before dm-verity exists, and a modified one could skip verification. Decision 4 moves the UEFI kernel to the ESP for that reason; on the Pi it is already on the boot partition.
 
 ## Decision
 
@@ -28,14 +31,20 @@ dm-mod.create="castmill-root,,,ro,0 <data sectors> verity 1 PARTUUID=<slot> PART
 
 **3. The root hash travels in the signed bundle, and lives next to the bootloader.** The bundle manifest gets a `[meta.verity]` section (`RAUC_META_SECTIONS`) with the values of `.verity-params`, so they are covered by the bundle signature. RAUC passes them to post-install handlers (`RAUC_META_*`):
 
-- **UEFI:** a new handler, `castmill-boot-install`, writes `EFI/BOOT/verity-<A|B>.env` (a GRUB environment file) on the ESP. `grub.cfg` loads the file of the slot it boots and adds the parameters above.
+- **UEFI:** a new handler, `castmill-boot-install`, writes them into the slot's boot configuration on the ESP (decision 4).
 - **Pi 5:** `castmill-bootfs-install` puts them in the slot's `cmdline.txt` on its boot partition.
 
 The disk image gets the same files for slot A at build time.
 
-**4. Each slot brings its boot configuration.** On UEFI, `castmill-boot-install` also replaces `grub.cfg` on the ESP with the new slot's copy (written to a temporary file, then renamed), as the Pi handler already does for its boot files. Boot changes, like this one, then reach devices through updates. Every `grub.cfg` must still boot the other slot, with or without verity.
+**4. On UEFI, `grub.cfg` becomes a fixed dispatcher, and each slot's kernel and boot configuration live in files of their own on the ESP.** The shared `grub.cfg` is never replaced by an update: FAT has no atomic replace, and a torn `grub.cfg` would leave both slots unbootable (spec 05: losing power during installation must leave the old slot bootable).
 
-**5. A slot without verity parameters boots as before.** If a slot has no `verity-<slot>.env` (UEFI) or no `dm-mod.create` in its `cmdline.txt` (Pi), it boots with `root=PARTUUID=…`. That is how devices move from 0.3 (see Consequences). Once no device needs it, a later release can refuse to boot without verity.
+- `grub.cfg` keeps today's slot selection and boot counting. Then, if `EFI/castmill/slot-<X>.cfg` exists, it sources it; that file holds the `linux` line with the verity parameters and loads the kernel from `EFI/castmill/kernel-<X>`. The file's last line sets `SLOT_CFG_OK=1`; if it doesn't, the file is incomplete, and `grub.cfg` sets `<X>_OK=0`, saves `grubenv` and picks the other slot. Without a `slot-<X>.cfg` it boots as today (decision 5).
+- `castmill-boot-install` writes only the target slot's files, in an order that survives a power cut at any point: (1) set `<X>_OK=0` in `grubenv` with `grub-editenv` (the same in-place block write RAUC relies on), since RAUC has already marked the slot active; (2) write `kernel-<X>` and `slot-<X>.cfg` under temporary names, `fsync` them, rename them, `fsync` the directory; (3) set `<X>_OK=1`. Interrupted before (3), GRUB never tries the new slot and boots the old one; the health check sees that the target slot didn't boot and marks it bad (as after a fallback today), so the update shows as failed rather than leaving a half-written slot in use.
+- Boot changes, like this one, reach devices through `slot-<X>.cfg` and the kernel, not through `grub.cfg`. Two kernels fit easily on the 256 MiB ESP (under 1 MiB is used today).
+
+On the Pi nothing changes: the handler already writes the target slot's boot partition, and a trial only happens once it is complete (see Context).
+
+**5. A slot without verity parameters boots as before.** If a slot has no `slot-<X>.cfg` (UEFI) or no `dm-mod.create` in its `cmdline.txt` (Pi), it boots with `root=PARTUUID=…` (on UEFI with the kernel from the slot, so without the protection described in the threat model). That is how devices move from 0.3 (see Consequences). Once no device needs it, a later release can refuse to boot without verity.
 
 **6. Corruption reboots, and boot counting falls back.** `restart_on_corruption` reboots when a read fails verification. During a trial boot, GRUB's attempts or the Pi's tryboot then go back to the previous slot (REL-001). On UEFI the same holds for a committed slot when the corrupted blocks are read during boot: the health check marks the booted slot good on every boot (which resets GRUB's attempts), so a slot that reboots before that moves to the other slot after 3 boots. Corruption in a file read only later (a reboot loop after the health check) isn't caught this way; the agent could count verity reboots (`dm-verity` logs them) and mark the slot bad. The Pi firmware only falls back during a trial boot, so a committed, corrupted slot would keep rebooting. Closing that gap (for example a boot counter in the Pi's boot partition) is left for the Pi hardware tests.
 
@@ -47,13 +56,20 @@ The disk image gets the same files for slot A at build time.
 - **The root hash inside the slot.** Not possible: the hash covers the file that would hold it.
 - **Root hash signatures in the kernel** (`root_hash_sig_key_desc`). They need a key in the kernel keyring from userspace or a built-in key, so an initramfs, and they only help together with Secure Boot. FC.
 - **Bundle hooks** (scripts inside the bundle) to write the verity files on devices still on 0.3. They would run on 0.3's RAUC configuration, before the Pi's post-install handler overwrites the boot partition, so they can't do the Pi part. Decision 5 is simpler.
+- **Replacing `grub.cfg` in each update** (the first draft of this ADR). It is the only GRUB file both slots depend on, and a power cut while replacing it on FAT can leave neither slot bootable. A fixed dispatcher with per-slot files keeps every write on the target slot's side.
 - **Forward error correction** (`VERITY_FEC`): repairs a few bad blocks instead of rebooting. It costs about 1.6% of the slot with 2 roots. Worth considering after the hardware tests, for SD cards.
 
 ## Consequences
 
-- **Devices on 0.3** install the first 0.4 update with their own RAUC configuration: no `castmill-boot-install` handler, and the Pi handler copies `cmdline.txt` without verity. That update boots **without** verity (decision 5). The next update is installed by 0.4, and from then on every slot has verity. Re-flashing with a 0.4 image gives verity right away.
+- **Devices on 0.3:**
+  - **UEFI:** 0.3's `grub.cfg` has no dispatcher and, per decision 4, updates never replace it. These devices keep booting without verity, with the kernel from the slot, until they are re-flashed with a 0.4 image. Before 1.0 only test devices run 0.3.
+  - **Pi 5:** the first 0.4 update is installed by 0.3's handler, which copies `cmdline.txt` without verity, so that slot boots **without** verity (decision 5). The second update is installed by 0.4: the slot it activates has verity, while the fallback slot is still the first 0.4 installation, without it. The third update replaces that slot too; from then on both slots have verity.
+  - Re-flashing with a 0.4 image gives verity on both slots right away.
 - **Slot size:** the hash tree is about 0.8% of the filesystem (sha256, 4 KiB blocks). The ext4 image plus the tree must fit `CASTMILL_SLOT_SIZE`; the build checks it.
 - **Kernel:** `CONFIG_DM_INIT=y` (and `CONFIG_DM_VERITY=y`, already set).
-- **Install time:** writing the ESP files adds well under a second.
+- **Install time:** writing the kernel and configuration to the ESP adds about a second.
+- **ESP:** about two kernels' worth of space, on a partition that is almost empty.
 - **Nothing on the device writes the root filesystem** today; dm-verity makes any such attempt fail. `systemd-remount-fs`, `fsck` on the root and anything that expects a writable `/` must stay off. The QEMU tests (v1.0) boot both slots with verity.
-- **Testing:** `scripts/test-tryboot.sh` and a new `scripts/test-verity.sh` (build the verity image of a small ext4 file, flip a byte, check that reading fails) run in CI; the boot itself is checked in the VM, then on the hardware.
+- **Testing:**
+  - In CI: `scripts/test-tryboot.sh`; a new `scripts/test-verity.sh` (build the verity image of a small ext4 file, flip a byte, check that reading fails); and a new `scripts/test-boot-install.sh`, which runs `castmill-boot-install` on a FAT image, stops it after each step and checks that `grubenv` never lets GRUB try a slot whose files are incomplete.
+  - In the VM: power off QEMU during `castmill-boot-install` and check that the old slot boots and the new one is never tried; then on the hardware.
