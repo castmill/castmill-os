@@ -41,7 +41,7 @@ What exists for each requirement in [spec 01](specs/01-vision-and-requirements.m
 | UPD-001 | RAUC A/B (ext4 slots): GRUB with boot counting on UEFI targets; on the Raspberry Pi 5 the firmware's tryboot with one boot partition per slot ([ADR-0009](adr/0009-raspberry-pi-tryboot.md)). | `rauc-conf.bbappend`, wks files, `castmill-tryboot` | parsed; Pi backend tested (`scripts/test-tryboot.sh`), not yet on a Pi |
 | UPD-002 | Installation streams into the inactive slot in the background; the player keeps running. | updater | tested (logic) |
 | UPD-003 | Maintenance windows (per day, crossing midnight, device time zone), "apply now", 24 h security policy. | `agent/internal/maintenance` | tested |
-| UPD-004 / 005 | In Castmill (ADR-0010, Castmill #618): releases imported from the release manifest, an organization policy and per-device override, update status on the device page; `castmill-agent update` on the device for tests. Staged rollouts come in FC. | [Castmill integration](castmill-integration.md#os-updates) | – |
+| UPD-004 / 005 | Pending (FC): release channels, staged percentage rollouts and automatic pausing on failures. In place as groundwork (ADR-0010, Castmill #618): releases imported from the release manifest, an organization policy and per-device override for the target version, update status on the device page; `castmill-agent update` on the device for tests. | [Castmill integration](castmill-integration.md#os-updates) | – |
 | UPD-006 | HTTP streaming with mTLS and adaptive updates (`block-hash-index`). | bundle recipe, agent | parsed |
 
 ## Display and media
