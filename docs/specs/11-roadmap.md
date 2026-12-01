@@ -66,7 +66,7 @@ Only quality gates after FC, no new features:
 ## After 1.0
 
 - [ ] Native video path (`castmill-videod`) if measurements show it's needed
-- [ ] Spanned outputs / video walls
+- [ ] Video walls built from several devices, kept in sync (walls on one device: FC)
 - [ ] Tier 2 hardware: Pi 4, AMD, RK3588
 - [ ] Network-boot installation; LTE modems
 - [ ] GPS/GNSS location for moving screens ([Castmill integration](../castmill-integration.md#location))
