@@ -46,7 +46,7 @@ Larger runners are billed per minute, also for public repositories. A **custom r
 The repository is public and open to outside contributions, so untrusted code must never reach paid build runners unreviewed, the hardware lab, signing keys or the shared cache:
 
 1. Fork PRs run **only** on standard GitHub-hosted runners, with no secrets. The repo setting "Require approval for workflow runs from fork pull requests" is set to all outside contributors.
-2. Yocto builds and lab tests run only on `push` to `main` / `release/*`, on tags, on schedules, and on PRs from branches inside the repository. A fork PR gets a full build only when a maintainer triggers it manually after code review (`workflow_dispatch` with the PR's commit). This also keeps paid larger-runner minutes under maintainer control.
+2. Yocto builds and lab tests run only on tags (releases), on schedules, and when a maintainer starts them (`workflow_dispatch`). A fork PR's commit is built only after code review. This also keeps paid larger-runner minutes under maintainer control.
 3. **Only trusted builds (pushes to main and release branches) write to the build cache**; other builds restore it read-only, to prevent cache poisoning.
 4. The lab controller accepts connections only from the static IPs of our larger runners, with mutual TLS; lab credentials are environment secrets available only to trusted workflows.
 5. All third-party actions are **pinned to a commit SHA**. Workflows get minimal `permissions:`. Workflow files are linted (`actionlint`) and security-scanned (`zizmor`).
@@ -58,7 +58,7 @@ The repository is public and open to outside contributions, so untrusted code mu
 | Workflow | Trigger | Runner | What it does |
 |---|---|---|---|
 | `checks.yml` ✅ | every PR, push | standard | Markdown link check, `actionlint`, `zizmor`, yamllint, shellcheck, kas config resolution (later: agent unit tests); Conventional Commits + DCO sign-off on PR commits (`scripts/check-commits.sh`); to add: `reuse lint` |
-| `build.yml` ✅ | push to `main`/`release/*`, internal PRs, manual, called by `release.yml` | larger runners (standard for now) | kas build per target (`x86-64`, `rpi5`, `vm-arm64` dev image); images, RAUC bundles + SBOM uploaded as workflow artifacts. Runs on standard runners (x86-64 and arm64) until the larger runners exist (repository variable `CASTMILL_LARGER_RUNNERS=true`); a cold build may need two runs, since the shared-state cache is saved even when a run hits the time limit. |
+| `build.yml` ✅ | called by `release.yml`, manual (a branch, or a reviewed fork PR's SHA). Not on every push or PR: a build takes hours, and `checks.yml` guards every change | larger runners (standard for now) | kas build per target (`x86-64`, `rpi5`, `vm-arm64` dev image); images, RAUC bundles + SBOM uploaded as workflow artifacts. Runs on standard runners (x86-64 and arm64) until the larger runners exist (repository variable `CASTMILL_LARGER_RUNNERS=true`); a cold build may need two runs, since the shared-state cache is saved even when a run hits the time limit. |
 | `qemu-test.yml` | after `build.yml` | larger runners (KVM) | Boot the x86-64 image in QEMU: health check, A/B update, forced rollback, power-cut simulation |
 | `nightly.yml` | schedule (daily) | larger runners (static IP for the lab) | Full build from `main` → `nightly` channel → hardware lab suites |
 | `release.yml` ✅ (initial) | tag `vX.Y.Z[-rc.N]` | larger runners → standard | Builds all targets with images that trust only the production root CA, re-signs the bundles with the production key in the protected `sign` job, writes a CVE report per image (`scripts/cve-report.sh`), and publishes a GitHub pre-release (images, bundles, `manifest.json`, SBOMs, CVE reports, `SHA256SUMS`). Test gates and attestations come before v1.0. |
@@ -114,7 +114,7 @@ Before anything ships, developers run images locally: the `vm-arm64` development
 
 ### Per pull request
 
-- `checks.yml` (all PRs) and `build.yml` + `qemu-test.yml` (trusted PRs, or maintainer-triggered for forks).
+- `checks.yml` (all PRs): fast checks only, minutes at most. Image builds (`build.yml`) and later `qemu-test.yml` run for releases, or when a maintainer starts them for a change that needs an image to test.
 
 ### Hardware-in-the-loop lab (nightly and every release candidate)
 

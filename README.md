@@ -74,15 +74,15 @@ See [Hardware support](docs/specs/09-hardware-support.md).
 - **Display:** Weston kiosk-shell; one Electron process per output, pinned to it by Wayland app ID. Hotplug, per-output mode and rotation from Castmill.
 - **Provisioning:** `castmill.conf` on the boot partition for Wi-Fi, proxy, NTP and time zone.
 - **Versions:** [SemVer](https://semver.org/) (`vX.Y.Z` tags); commits follow [Conventional Commits](https://www.conventionalcommits.org/) ([CONTRIBUTING](CONTRIBUTING.md#commit-messages)).
-- **CI/CD:** GitHub Actions: checks on every pull request, image builds for every push to `main`, and a pre-release for every version tag, whose bundles are re-signed with the production key after a maintainer approves. Standard GitHub-hosted runners for now; larger runners, QEMU and hardware-lab tests and production signing come later ([spec 10](docs/specs/10-build-release-testing.md)).
+- **CI/CD:** GitHub Actions: fast checks on every pull request and push (lint, agent and player tests, configuration), image builds for releases and on demand, and a pre-release for every version tag, whose bundles are re-signed with the production key after a maintainer approves. Standard GitHub-hosted runners for now; larger runners, QEMU and hardware-lab tests and production signing come later ([spec 10](docs/specs/10-build-release-testing.md)).
 
 ## Quick start (development)
 
-Images are built by GitHub Actions for every push to `main`, and every version tag publishes them as a [GitHub pre-release](https://github.com/castmill/castmill-os/releases). To try the latest development VM image on an Apple Silicon Mac:
+Images are built by GitHub Actions for every version tag, which publishes them as a [GitHub pre-release](https://github.com/castmill/castmill-os/releases), and on demand. To try the latest development VM image on an Apple Silicon Mac:
 
 ```sh
 brew install qemu zstd gh
-scripts/run-vm.sh fetch   # download the latest vm-arm64 dev image from CI
+scripts/run-vm.sh fetch   # download the latest vm-arm64 dev image (release or manual build)
 scripts/run-vm.sh run     # boot it in QEMU with hardware virtualization
 ```
 
@@ -171,7 +171,7 @@ castmill-os/
 
 The project is at the prototype stage. Issues and pull requests on GitHub are very welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Every commit follows Conventional Commits and carries a DCO sign-off (`git commit -s`). Larger decisions go in an ADR (see [`docs/adr/README.md`](docs/adr/README.md)).
 
-Every pull request runs automated checks on GitHub Actions. Full image builds for pull requests from forks are started by a maintainer after review (see [Build, release and testing](docs/specs/10-build-release-testing.md#public-repository-safety-rules)).
+Every pull request runs fast automated checks on GitHub Actions. Image builds take hours: a maintainer starts one when a change needs an image to test, after review for pull requests from forks (see [Build, release and testing](docs/specs/10-build-release-testing.md#public-repository-safety-rules)).
 
 ## License
 

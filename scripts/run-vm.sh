@@ -2,6 +2,7 @@
 # Run a Castmill OS development VM on an Apple Silicon Mac (or arm64 Linux).
 #
 #   scripts/run-vm.sh fetch [run-id]   Download the vm-arm64 image built by GitHub Actions
+#                                      (default: the latest release or manual build)
 #   scripts/run-vm.sh run [image]      Boot the image in QEMU (HVF on macOS, KVM on Linux)
 #   scripts/run-vm.sh reset            Delete the VM disk and UEFI variables (fresh device)
 #
@@ -53,9 +54,14 @@ cmd_fetch() {
   local run_id="${1:-}"
   mkdir -p "$VM_DIR/download"
   if [[ -z "$run_id" ]]; then
-    run_id="$(gh run list --workflow build.yml --branch main --status success \
-      --limit 1 --json databaseId --jq '.[0].databaseId')"
-    [[ -n "$run_id" ]] || die "no successful build.yml run found on main"
+    # Images are built for releases (release.yml; the run waits for the
+    # signing approval, its images are there) and by manual build.yml runs:
+    # take the newest.
+    local ok='.[] | select(.conclusion == "success" or .status == "waiting") | "\(.createdAt) \(.databaseId)"'
+    run_id="$( { gh run list --workflow release.yml --limit 20 --json databaseId,createdAt,conclusion,status --jq "$ok"
+                 gh run list --workflow build.yml --limit 20 --json databaseId,createdAt,conclusion,status --jq "$ok"
+               } | sort | tail -n 1 | cut -d' ' -f2)"
+    [[ -n "$run_id" ]] || die "no release or build run found; pass a run ID"
   fi
   echo "Downloading vm-arm64 image from workflow run $run_id ..."
   rm -rf "$VM_DIR/download"/*

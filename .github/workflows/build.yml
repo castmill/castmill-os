@@ -1,6 +1,8 @@
-# Yocto builds on larger runners (spec 10, ADR-0006). Trusted code only:
-# pushes to main/release branches, PRs from branches of this repository,
-# manual runs by maintainers (for reviewed fork PRs) and release.yml.
+# Yocto builds on larger runners (spec 10, ADR-0006). A build takes hours,
+# so images are built only for releases (release.yml, on a version tag) and
+# on demand: "Run workflow" by a maintainer, e.g. to test a pull request's
+# image on a VM or hardware (the branch, or a reviewed fork PR's head SHA as
+# "ref"). Every change is guarded by the fast checks of checks.yml.
 #
 # Runners: standard GitHub-hosted runners (x86-64 and arm64, free for public
 # repositories) by default. A cold build is close to their 6-hour limit, so
@@ -11,12 +13,6 @@
 name: build
 
 on:
-  push:
-    branches: [main, "release/**"]
-    # Documentation changes don't change the image.
-    paths-ignore: ["docs/**", "**/*.md", "LICENSES/**", ".github/workflows/docs.yml"]
-  pull_request:
-    paths-ignore: ["docs/**", "**/*.md", "LICENSES/**", ".github/workflows/docs.yml"]
   workflow_dispatch:
     inputs:
       ref:
@@ -43,15 +39,13 @@ permissions:
 
 concurrency:
   group: build-${{ github.event_name }}-${{ github.ref }}-${{ inputs.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 env:
   KAS_VERSION: "5.5"
 
 jobs:
   build:
-    # Fork PRs never reach the build cache.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: ${{ matrix.name }}
     permissions:
       contents: read
@@ -109,7 +103,8 @@ jobs:
           mkdir -p "$WORK/sstate" "$WORK/downloads" "$WORK/kas"
           df -h / /mnt
 
-      # Yocto build cache: one entry per target, replaced by every push build
+      # Yocto build cache: one entry per target, replaced by every release
+      # build (the tag push); manual builds only restore it
       # (sstate only; the downloads directory is saved empty, see below).
       # The repository's cache size limit is raised above GitHub's free
       # 10 GB to fit all targets.
@@ -205,7 +200,7 @@ jobs:
           fi
           du -sh "$WORK/sstate"
 
-      - name: Save build cache (trusted pushes only)
+      - name: Save build cache (release builds only)
         id: save
         if: always() && github.event_name == 'push'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0

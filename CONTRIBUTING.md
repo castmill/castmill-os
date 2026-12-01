@@ -62,7 +62,7 @@ Castmill OS releases follow [Semantic Versioning 2.0.0](https://semver.org/) (se
 ## Pull requests
 
 - Keep pull requests focused on one change.
-- CI checks (`checks.yml`) must pass. Image builds for pull requests from forks are started by a maintainer after review.
+- CI checks (`checks.yml`) must pass; they take minutes. Image builds take hours and run for releases; a maintainer starts one for a pull request that needs an image to test (after review for forks).
 - Update the relevant spec or ADR when you change behaviour.
 
 ## Development
