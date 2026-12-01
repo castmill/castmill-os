@@ -53,6 +53,7 @@ What exists for each requirement in [spec 01](specs/01-vision-and-requirements.m
 | MED-005 | One player process per output, pinned by app ID; per-output mode, rotation and scale from Castmill. | `agent/internal/session`, `castmill-player@.service` | tested (config generation) |
 | MED-006 | Castmill's device schedule: the device app blanks the screen; the agent puts the display in standby over HDMI-CEC or DDC/CI and wakes it. Saved on `/data`, applied offline, accepted by the health check while displays are in standby. | `agent/internal/display`, `agent/internal/agent/display.go`, `player/app/bridge.js` | tested (schedule, encoding, VM without CEC/DDC); CEC and DDC/CI not yet on real displays |
 | MED-007 | Device info (OS, Electron, Chromium versions) goes to Castmill through the bridge. Hardware details (CPU, memory, GPU, graphics acceleration, hardware-decoded formats, display mode) go to Castmill through `getHardwareInfo` (shown in the device details with a Castmill version that has them) and to `castmill-agent status`. | `player/app/bridge.js` | tested |
+| MED-008 | Video walls: one player across a grid of outputs (`display wall`), with bezel gaps; a kiosk-shell patch adds output positions and windows spanning several outputs ([ADR-0012](adr/0012-video-walls.md)). Configured on the device; from Castmill later. | `agent/internal/session/wall.go`, `weston_%.bbappend` (patch), `castmill-outputs` | tested (layout); not yet in the VM with 4 outputs |
 
 ## Device management
 

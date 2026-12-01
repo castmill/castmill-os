@@ -23,7 +23,7 @@ How a Castmill OS device works with the Castmill platform ([ADR-0008](adr/0008-r
 1. `castmill-agent` writes the player URL, `<backend>/`, to `/data/castmill/config/agent/player.json` and sends it to every kiosk-shell process. The backend is `https://castmill.net` by default (`CASTMILL_BACKEND_URL`). Development images can override it with `[backend]` in `castmill.conf`.
 2. Each kiosk-shell process (`castmill-player@<output>`) loads that URL: Castmill's device app.
 3. The device app finds `window.castmillOS` and uses `CastmillOSMachine` instead of the browser machine.
-4. The first time, it registers with Castmill: it shows a pincode and a QR code, and an operator claims the screen in the dashboard. Each output is a separate Castmill device.
+4. The first time, it registers with Castmill: it shows a pincode and a QR code, and an operator claims the screen in the dashboard. Each output is a separate Castmill device, except in a [video wall](operate/video-walls.md), which is the device of its first output.
 5. From then on the device app connects to Castmill as usual. When the backend can't be reached, the kiosk shell shows its local status page and retries every 30 seconds.
 
 ## The castmillOS bridge (version 1)
