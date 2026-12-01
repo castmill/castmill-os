@@ -12,11 +12,14 @@
 //	castmill-agent update URL VERSION [--now]
 //	                           install an OS update bundle (development and support;
 //	                           Castmill-driven OS updates come with the backend support)
-//	castmill-agent session-config weston|disabled
-//	                           compositor configuration for the display session
+//	castmill-agent session-config weston|players
+//	                           compositor configuration for the display session, and
+//	                           the players to run (castmill-outputs)
 //	castmill-agent display OUTPUT on|off
 //	                           switch a display over HDMI-CEC or DDC/CI (root; for
 //	                           checking hardware: the device schedule does this itself)
+//	castmill-agent display wall GRID OUTPUT... [--bezel H,V] | display wall clear
+//	                           combine outputs into a video wall (ADR-0012; root)
 //	castmill-agent status      print the agent state (for support / SSH on dev images)
 //	castmill-agent version
 package main
@@ -24,10 +27,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"os/signal"
 	"os/user"
 	"path/filepath"
@@ -96,7 +101,11 @@ func main() {
 	case "update":
 		err = requestUpdate(cfg, fs.Arg(0), fs.Arg(1), *now)
 	case "display":
-		err = switchDisplay(fs.Arg(0), fs.Arg(1))
+		if fs.Arg(0) == "wall" {
+			err = setWall(cfg, fs.Args()[1:])
+		} else {
+			err = switchDisplay(fs.Arg(0), fs.Arg(1))
+		}
 	case "version":
 		fmt.Println(agent.Version)
 	default:
@@ -108,7 +117,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: castmill-agent run|health [--report-only]|provision|update URL VERSION [--now]|display OUTPUT on|off|session-config weston|disabled|status|version [--config FILE]")
+	fmt.Fprintln(os.Stderr, "usage: castmill-agent run|health [--report-only]|provision|update URL VERSION [--now]|display OUTPUT on|off|display wall GRID OUTPUT... [--bezel H,V]|display wall clear|session-config weston|players|status|version [--config FILE]")
 	os.Exit(2)
 }
 
@@ -252,6 +261,15 @@ func printStatus(cfg *config.Agent) error {
 		out["agent"] = "not running (" + err.Error() + ")"
 	}
 	out["update"] = state.LoadUpdate(filepath.Join(cfg.StateDir(), "update.json"))
+	if d := session.LoadDisplay(cfg.DisplayConfigPath()); len(d.Walls) > 0 {
+		l := session.Plan("/", session.Connectors("/"), d)
+		walls := []map[string]any{}
+		for _, w := range l.Walls {
+			walls = append(walls, map[string]any{"grid": w.Grid, "outputs": w.Outputs,
+				"size": fmt.Sprintf("%dx%d", w.Area.W, w.Area.H)})
+		}
+		out["walls"] = map[string]any{"in_use": walls, "errors": l.Errors}
+	}
 	var rep any
 	if config.ReadJSON(cfg.HealthReportPath(), &rep) == nil {
 		out["health"] = rep
@@ -261,21 +279,98 @@ func printStatus(cfg *config.Agent) error {
 	return enc.Encode(out)
 }
 
-// sessionConfig prints the compositor configuration (run by the session
-// script as the player user).
+// sessionConfig prints the compositor configuration or the players to run
+// (run by the session script as the player user, and by castmill-outputs).
 func sessionConfig(cfg *config.Agent, what string) error {
-	display := session.LoadDisplay(cfg.DisplayConfigPath())
+	connectors := session.Connectors("/")
+	d := session.LoadDisplay(cfg.DisplayConfigPath())
+	l := session.Plan("/", connectors, d)
 	switch what {
 	case "weston":
-		fmt.Print(session.WestonINI(session.Connectors("/"), display))
-	case "disabled":
-		for _, o := range session.Disabled(display) {
-			fmt.Println(o)
+		for _, e := range l.Errors {
+			fmt.Fprintln(os.Stderr, "castmill-agent:", e)
+		}
+		fmt.Print(session.WestonINI(connectors, d, l))
+	case "players":
+		for _, p := range l.Players() {
+			fmt.Println(strings.Join(p, " "))
 		}
 	default:
-		return fmt.Errorf("session-config: unknown format %q (weston, disabled)", what)
+		return fmt.Errorf("session-config: unknown format %q (weston, players)", what)
 	}
 	return nil
+}
+
+// setWall stores a video wall in display.json and restarts the display
+// session: "2x2 HDMI-A-1 HDMI-A-2 HDMI-A-3 HDMI-A-4 [--bezel 40,40]", or
+// "clear". Modes not set yet are fixed to the displays' current preferred
+// modes, so the layout doesn't depend on which displays are connected when
+// the session starts.
+func setWall(cfg *config.Agent, args []string) error {
+	const use = "usage: castmill-agent display wall GRID OUTPUT... [--bezel H,V] | display wall clear"
+	path := cfg.DisplayConfigPath()
+	d := session.LoadDisplay(path)
+	switch {
+	case len(args) == 1 && args[0] == "clear":
+		d.Walls = nil
+	case len(args) >= 3:
+		w := api.Wall{Grid: args[0]}
+		for i := 1; i < len(args); i++ {
+			if args[i] == "--bezel" || args[i] == "-bezel" {
+				if i+1 >= len(args) {
+					return errors.New(use)
+				}
+				i++
+				if _, err := fmt.Sscanf(args[i], "%d,%d", &w.Bezel[0], &w.Bezel[1]); err != nil {
+					return fmt.Errorf("--bezel H,V: %w", err)
+				}
+				continue
+			}
+			w.Outputs = append(w.Outputs, args[i])
+		}
+		for _, o := range w.Outputs {
+			oc := d.Outputs[o]
+			if oc.Mode == "" || oc.Mode == "preferred" {
+				if mode := session.PreferredMode("/", o); mode != "" {
+					oc.Mode = mode
+					d.Outputs[o] = oc
+				}
+			}
+		}
+		// One wall per output: drop older walls using any of these outputs.
+		var keep []api.Wall
+		for _, old := range d.Walls {
+			if !overlaps(old.Outputs, w.Outputs) {
+				keep = append(keep, old)
+			}
+		}
+		d.Walls = append(keep, w)
+		l := session.Plan("/", session.Connectors("/"), d)
+		mine := fmt.Sprintf("wall %d (", len(d.Walls))
+		for _, e := range l.Errors {
+			if strings.HasPrefix(e, mine) {
+				return errors.New(e)
+			}
+		}
+	default:
+		return errors.New(use)
+	}
+	if err := session.SaveDisplay(path, d); err != nil {
+		return err
+	}
+	fmt.Println("saved; restarting the display session")
+	return exec.Command("systemctl", "restart", "castmill-session.service").Run()
+}
+
+func overlaps(a, b []string) bool {
+	for _, x := range a {
+		for _, y := range b {
+			if x == y {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // requestUpdate records the desired OS version; the running agent installs

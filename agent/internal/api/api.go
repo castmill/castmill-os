@@ -68,6 +68,13 @@ type OutputConfig struct {
 	Disabled  bool    `json:"disabled,omitempty"`
 }
 
+// Wall combines several outputs into one display (video wall, ADR-0012).
+type Wall struct {
+	Grid    string   `json:"grid"`            // columns x rows, e.g. "2x2"
+	Outputs []string `json:"outputs"`         // row by row; the first one's player shows the wall
+	Bezel   [2]int   `json:"bezel,omitempty"` // gap between screens in pixels: horizontal, vertical
+}
+
 // Window is a maintenance window in device-local time.
 type Window struct {
 	Days  []string `json:"days,omitempty"` // mon..sun; empty = every day

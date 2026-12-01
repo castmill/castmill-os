@@ -24,6 +24,7 @@ import (
 	"github.com/castmill/castmill-os/agent/internal/api"
 	"github.com/castmill/castmill-os/agent/internal/config"
 	"github.com/castmill/castmill-os/agent/internal/rauc"
+	"github.com/castmill/castmill-os/agent/internal/session"
 	"github.com/castmill/castmill-os/agent/internal/state"
 	"github.com/castmill/castmill-os/agent/internal/system"
 	"github.com/castmill/castmill-os/agent/internal/telemetry"
@@ -120,14 +121,21 @@ func (c *Checker) Check(ctx context.Context) []api.HealthCheck {
 		add("outputs", haveOutput, "connected: %s; in scheduled standby: %s", orNone(connected), orNone(standby))
 	}
 
-	// 4. Frame rendered on every connected output.
+	// 4. Frame rendered on every connected output. The outputs of a video
+	// wall are shown by the player of its first output (ADR-0012).
+	owner := session.Plan(c.SysRoot, session.Connectors(c.SysRoot),
+		session.LoadDisplay(c.Cfg.DisplayConfigPath())).Owner
 	var stale []string
 	for _, o := range connected {
+		p := o
+		if ow, ok := owner[o]; ok {
+			p = ow
+		}
 		if rt == nil || rtErr != nil {
 			stale = append(stale, o)
 			continue
 		}
-		if ost := rt.Outputs[o]; c.now().Sub(ost.LastFrame) > frameMaxAge {
+		if ost := rt.Outputs[p]; c.now().Sub(ost.LastFrame) > frameMaxAge {
 			stale = append(stale, o)
 		}
 	}

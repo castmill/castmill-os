@@ -258,11 +258,15 @@ async function shellHardware() {
     out.videoDecoding = r.video_decode;
   }
   if (win) {
-    const d = screen.getDisplayMatching(win.getBounds());
-    const w = Math.round(d.size.width * d.scaleFactor);
-    const h = Math.round(d.size.height * d.scaleFactor);
+    const b = win.getBounds();
+    const d = screen.getDisplayMatching(b);
+    let w = Math.round(d.size.width * d.scaleFactor);
+    let h = Math.round(d.size.height * d.scaleFactor);
     const hz = Math.round(d.displayFrequency || 0);
-    out.display = `${OUTPUT}, ${w} × ${h}${hz ? `, ${hz} Hz` : ''}`;
+    // A video wall (ADR-0012): the window covers several outputs.
+    const wall = b.width > d.size.width || b.height > d.size.height;
+    if (wall) [w, h] = [b.width, b.height];
+    out.display = `${OUTPUT}${wall ? ' (video wall)' : ''}, ${w} × ${h}${hz ? `, ${hz} Hz` : ''}`;
   }
   return out;
 }

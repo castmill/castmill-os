@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/castmill/castmill-os/agent/internal/config"
+	"github.com/castmill/castmill-os/agent/internal/display"
 	"github.com/castmill/castmill-os/agent/internal/state"
 )
 
@@ -79,4 +81,17 @@ func TestDeviceSchedule(t *testing.T) {
 		d, ok := display()
 		return !ok || d.Power == state.PowerOn
 	})
+}
+
+func TestSetPowerWall(t *testing.T) {
+	dir := t.TempDir()
+	a := &Agent{display: &display.Controller{SysRoot: dir, DevRoot: dir}}
+	// No display on the wall can be switched: the same as a single display
+	// without CEC or DDC/CI, retried rarely.
+	if _, err := a.setPower([]string{"HDMI-A-1", "HDMI-A-2"}, false); !errors.Is(err, display.ErrUnsupported) {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := a.setPower([]string{"HDMI-A-1"}, false); !errors.Is(err, display.ErrUnsupported) {
+		t.Fatalf("got %v", err)
+	}
 }

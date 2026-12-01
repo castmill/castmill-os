@@ -10,6 +10,7 @@ import (
 
 	"github.com/castmill/castmill-os/agent/internal/config"
 	"github.com/castmill/castmill-os/agent/internal/display"
+	"github.com/castmill/castmill-os/agent/internal/session"
 	"github.com/castmill/castmill-os/agent/internal/state"
 	"github.com/castmill/castmill-os/agent/internal/system"
 )
@@ -140,8 +141,14 @@ func (a *Agent) applySchedules(now time.Time) {
 	}
 	a.mu.Unlock()
 
+	var l session.Layout
+	if len(jobs) > 0 {
+		l = a.layout()
+	}
 	for _, j := range jobs {
-		method, err := a.display.SetPower(j.output, j.on)
+		// A video wall's schedule comes from its player and switches all of
+		// its displays (ADR-0012).
+		method, err := a.setPower(l.Outputs(j.output), j.on)
 		a.mu.Lock()
 		p := a.displayPower[j.output]
 		if p == nil {
@@ -166,4 +173,30 @@ func (a *Agent) applySchedules(now time.Time) {
 			a.Log.Warn("display not switched by schedule", "output", j.output, "power", st.Power, "err", st.Error)
 		}
 	}
+}
+
+// setPower switches the displays of one player (several for a video wall).
+// Displays that can't be switched at all report ErrUnsupported; a wall
+// switched only in part is an ordinary error, retried sooner.
+func (a *Agent) setPower(outputs []string, on bool) (string, error) {
+	if len(outputs) == 1 {
+		return a.display.SetPower(outputs[0], on)
+	}
+	var method string
+	var errs []error
+	switched := 0
+	for _, o := range outputs {
+		m, err := a.display.SetPower(o, on)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", o, err))
+			continue
+		}
+		switched++
+		method = m
+	}
+	err := errors.Join(errs...)
+	if err != nil && switched > 0 {
+		return method, fmt.Errorf("%d of %d displays not switched: %v", len(errs), len(outputs), err)
+	}
+	return method, err
 }
