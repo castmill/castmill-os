@@ -120,6 +120,11 @@ func TestWallInvalid(t *testing.T) {
 		{api.Wall{Grid: "3x1", Outputs: []string{"HDMI-A-2", "DP-1", "HDMI-A-1"}},
 			map[string]api.OutputConfig{"HDMI-A-1": {Mode: "3840x2160"}}, "larger than"},
 		{api.Wall{Grid: "2x1", Outputs: []string{"HDMI-A-1", "HDMI-A-3"}, Bezel: [2]int{-1, 0}}, nil, "bezel"},
+		// A set mode without a refresh rate leaves it to Weston.
+		{api.Wall{Grid: "2x1", Outputs: []string{"HDMI-A-1", "HDMI-A-3"}},
+			map[string]api.OutputConfig{"HDMI-A-1": {Mode: "1920x1080@60"}, "HDMI-A-3": {Mode: "1920x1080"}}, "refresh"},
+		{api.Wall{Grid: "2x1", Outputs: []string{"HDMI-A-1", "HDMI-A-3"}},
+			map[string]api.OutputConfig{"HDMI-A-3": {Mode: "current"}}, "mode current"},
 	} {
 		l := Plan(root, conns, Display{Outputs: tc.outs, Walls: []api.Wall{tc.wall}})
 		got := strings.Join(l.Errors, "; ")
@@ -172,5 +177,54 @@ func TestPreferredMode(t *testing.T) {
 	}
 	if got := PreferredMode(root, "DP-1"); got != "" {
 		t.Fatal(got)
+	}
+}
+
+func TestPreferredModeEDID(t *testing.T) {
+	root, _ := fakeDRM(t, map[string]string{"HDMI-A-1": "1920x1080", "HDMI-A-2": "1920x1080"})
+	// EDID whose preferred timing is CEA 1080p60: 148.5 MHz, 2200x1125 total.
+	edid := make([]byte, 128)
+	copy(edid, []byte{0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0})
+	copy(edid[54:], []byte{0x02, 0x3a, 0x80, 0x18, 0x71, 0x38, 0x2d, 0x40})
+	write := func(output string, b []byte) {
+		if err := os.WriteFile(filepath.Join(root, "sys/class/drm/card0-"+output, "edid"), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("HDMI-A-1", edid)
+	if got := PreferredMode(root, "HDMI-A-1"); got != "1920x1080@60" {
+		t.Fatal(got)
+	}
+	// Interlaced: the rate is left to Weston.
+	edid[54+17] = 0x80
+	write("HDMI-A-2", edid)
+	if got := PreferredMode(root, "HDMI-A-2"); got != "1920x1080" {
+		t.Fatal(got)
+	}
+}
+
+func TestActiveLayout(t *testing.T) {
+	root, conns := fakeDRM(t, map[string]string{"HDMI-A-1": "1920x1080", "HDMI-A-2": "1280x720", "HDMI-A-3": "1920x1080"})
+	cfg := filepath.Join(t.TempDir(), "display.json")
+	d := Display{Walls: []api.Wall{{Grid: "2x1", Outputs: []string{"HDMI-A-1", "HDMI-A-2"}}},
+		Outputs: map[string]api.OutputConfig{"HDMI-A-1": {Mode: "1920x1080"}, "HDMI-A-2": {Mode: "1920x1080"}}}
+	if err := SaveDisplay(cfg, d); err != nil {
+		t.Fatal(err)
+	}
+	// Without a session: planned from display.json.
+	if got := Active(root, cfg).Owner["HDMI-A-2"]; got != "HDMI-A-1" {
+		t.Fatalf("planned owner %q", got)
+	}
+	// The session loaded no wall; display.json changed since. The session's
+	// layout counts, and outputs it didn't know are independent.
+	if err := os.MkdirAll(filepath.Join(root, "run/castmill-session"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveLayout(filepath.Join(root, LayoutFile), Plan(root, conns[:1], Display{})); err != nil {
+		t.Fatal(err)
+	}
+	l := Active(root, cfg)
+	if len(l.Walls) != 0 || l.Owner["HDMI-A-2"] != "HDMI-A-2" || len(l.Players()) != len(conns) {
+		t.Fatalf("active layout %+v", l)
 	}
 }

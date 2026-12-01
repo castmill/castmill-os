@@ -12,7 +12,7 @@
 //	castmill-agent update URL VERSION [--now]
 //	                           install an OS update bundle (development and support;
 //	                           Castmill-driven OS updates come with the backend support)
-//	castmill-agent session-config weston|players
+//	castmill-agent session-config weston [LAYOUT]|players
 //	                           compositor configuration for the display session, and
 //	                           the players to run (castmill-outputs)
 //	castmill-agent display OUTPUT on|off
@@ -97,7 +97,7 @@ func main() {
 	case "status":
 		err = printStatus(cfg)
 	case "session-config":
-		err = sessionConfig(cfg, fs.Arg(0))
+		err = sessionConfig(cfg, fs.Arg(0), fs.Arg(1))
 	case "update":
 		err = requestUpdate(cfg, fs.Arg(0), fs.Arg(1), *now)
 	case "display":
@@ -117,7 +117,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: castmill-agent run|health [--report-only]|provision|update URL VERSION [--now]|display OUTPUT on|off|display wall GRID OUTPUT... [--bezel H,V]|display wall clear|session-config weston|players|status|version [--config FILE]")
+	fmt.Fprintln(os.Stderr, "usage: castmill-agent run|health [--report-only]|provision|update URL VERSION [--now]|display OUTPUT on|off|display wall GRID OUTPUT... [--bezel H,V]|display wall clear|session-config weston [LAYOUT]|players|status|version [--config FILE]")
 	os.Exit(2)
 }
 
@@ -262,7 +262,7 @@ func printStatus(cfg *config.Agent) error {
 	}
 	out["update"] = state.LoadUpdate(filepath.Join(cfg.StateDir(), "update.json"))
 	if d := session.LoadDisplay(cfg.DisplayConfigPath()); len(d.Walls) > 0 {
-		l := session.Plan("/", session.Connectors("/"), d)
+		l := session.Active("/", cfg.DisplayConfigPath())
 		walls := []map[string]any{}
 		for _, w := range l.Walls {
 			walls = append(walls, map[string]any{"grid": w.Grid, "outputs": w.Outputs,
@@ -281,18 +281,25 @@ func printStatus(cfg *config.Agent) error {
 
 // sessionConfig prints the compositor configuration or the players to run
 // (run by the session script as the player user, and by castmill-outputs).
-func sessionConfig(cfg *config.Agent, what string) error {
-	connectors := session.Connectors("/")
-	d := session.LoadDisplay(cfg.DisplayConfigPath())
-	l := session.Plan("/", connectors, d)
+// "weston LAYOUT" also records the layout in the file LAYOUT, which the
+// players, health checks and schedules follow while the session runs.
+func sessionConfig(cfg *config.Agent, what, layoutPath string) error {
 	switch what {
 	case "weston":
+		connectors := session.Connectors("/")
+		d := session.LoadDisplay(cfg.DisplayConfigPath())
+		l := session.Plan("/", connectors, d)
 		for _, e := range l.Errors {
 			fmt.Fprintln(os.Stderr, "castmill-agent:", e)
 		}
+		if layoutPath != "" {
+			if err := session.SaveLayout(layoutPath, l); err != nil {
+				return err
+			}
+		}
 		fmt.Print(session.WestonINI(connectors, d, l))
 	case "players":
-		for _, p := range l.Players() {
+		for _, p := range session.Active("/", cfg.DisplayConfigPath()).Players() {
 			fmt.Println(strings.Join(p, " "))
 		}
 	default:
@@ -328,13 +335,26 @@ func setWall(cfg *config.Agent, args []string) error {
 			}
 			w.Outputs = append(w.Outputs, args[i])
 		}
+		// Fix the modes: the preferred mode of each connected display, and
+		// the same mode for displays not connected now.
+		unset := func(m string) bool { return m == "" || m == "preferred" || m == "current" }
+		common := ""
 		for _, o := range w.Outputs {
 			oc := d.Outputs[o]
-			if oc.Mode == "" || oc.Mode == "preferred" {
+			if unset(oc.Mode) {
 				if mode := session.PreferredMode("/", o); mode != "" {
 					oc.Mode = mode
 					d.Outputs[o] = oc
 				}
+			}
+			if common == "" && !unset(oc.Mode) {
+				common = oc.Mode
+			}
+		}
+		for _, o := range w.Outputs {
+			if oc := d.Outputs[o]; unset(oc.Mode) && common != "" {
+				oc.Mode = common
+				d.Outputs[o] = oc
 			}
 		}
 		// One wall per output: drop older walls using any of these outputs.
@@ -359,6 +379,9 @@ func setWall(cfg *config.Agent, args []string) error {
 		return err
 	}
 	fmt.Println("saved; restarting the display session")
+	// A deliberate restart: don't let it count towards the start limits
+	// that reboot the device or restart the session on crash loops.
+	_ = exec.Command("systemctl", "reset-failed", "castmill-session.service", "castmill-player@*.service").Run()
 	return exec.Command("systemctl", "restart", "castmill-session.service").Run()
 }
 

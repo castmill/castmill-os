@@ -87,6 +87,45 @@ type Layout struct {
 	Position map[string][2]int
 }
 
+// LayoutFile is where the display session records the layout Weston
+// loaded, relative to the system root.
+const LayoutFile = "run/castmill-session/layout.json"
+
+// SaveLayout records the layout the display session starts with.
+func SaveLayout(path string, l Layout) error {
+	return config.WriteJSONAtomic(path, l, 0o644)
+}
+
+// Active is the layout of the running display session: the one Weston
+// loaded, so players, health checks and schedules match what the screens
+// show even if modes changed since. Outputs that appeared later are
+// independent. Without a session it is planned from display.json.
+func Active(sysRoot, displayPath string) Layout {
+	d := LoadDisplay(displayPath)
+	connectors := Connectors(sysRoot)
+	var l Layout
+	if config.ReadJSON(filepath.Join(sysRoot, LayoutFile), &l) != nil || l.Owner == nil {
+		return Plan(sysRoot, connectors, d)
+	}
+	for _, c := range connectors {
+		if _, ok := l.Owner[c]; !ok && !d.Outputs[c].Disabled && !l.inWall(c) {
+			l.Owner[c] = c
+		}
+	}
+	return l
+}
+
+func (l Layout) inWall(output string) bool {
+	for _, w := range l.Walls {
+		for _, o := range w.Outputs {
+			if o == output {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Plan validates the walls and lays out the outputs. sysRoot is "/" on a
 // device; it is used to read the preferred modes of connected outputs.
 func Plan(sysRoot string, connectors []string, d Display) Layout {
@@ -153,6 +192,7 @@ func placeWall(sysRoot string, known, used map[string]bool, outs map[string]api.
 	}
 	seen := map[string]bool{}
 	var transform, refresh string
+	refreshSet := false
 	for k, o := range w.Outputs {
 		switch {
 		case !validName.MatchString(o) || !known[o]:
@@ -163,6 +203,8 @@ func placeWall(sysRoot string, known, used map[string]bool, outs map[string]api.
 			return pw, fmt.Errorf("output %s is disabled", o)
 		case outs[o].Scale > 1:
 			return pw, fmt.Errorf("output %s is scaled; walls need scale 1", o)
+		case outs[o].Mode == "current":
+			return pw, fmt.Errorf("output %s uses mode current; walls need a set mode", o)
 		}
 		seen[o] = true
 		tr := outs[o].Transform
@@ -174,11 +216,13 @@ func placeWall(sysRoot string, known, used map[string]bool, outs map[string]api.
 		}
 		transform = tr
 		cw, ch, hz, ok := outputSize(sysRoot, o, outs[o].Mode)
-		if hz != "" {
-			if refresh != "" && hz != refresh {
-				return pw, fmt.Errorf("outputs have different refresh rates (%s, %s Hz)", refresh, hz)
+		// Every set mode needs the same refresh rate, given or not: Weston
+		// picks the rate of a mode without one itself.
+		if modeSize.MatchString(outs[o].Mode) {
+			if refreshSet && hz != refresh {
+				return pw, fmt.Errorf("outputs have different refresh rates (%s, %s)", rate(refresh), rate(hz))
 			}
-			refresh = hz
+			refresh, refreshSet = hz, true
 		}
 		if !ok {
 			continue // not connected and no mode set: takes the others' size
@@ -200,6 +244,13 @@ func placeWall(sysRoot string, known, used map[string]bool, outs map[string]api.
 		return pw, fmt.Errorf("%dx%d is larger than %d pixels per side", pw.Area.W, pw.Area.H, MaxWallSide)
 	}
 	return pw, nil
+}
+
+func rate(hz string) string {
+	if hz == "" {
+		return "not set"
+	}
+	return hz + " Hz"
 }
 
 // outputSize is the resolution an output will use: its configured mode, or
@@ -227,13 +278,41 @@ func outputSize(sysRoot, output, mode string) (w, h int, hz string, ok bool) {
 	return 0, 0, "", false
 }
 
-// PreferredMode is the preferred mode of a connected output ("1920x1080"),
-// or "" if unknown.
+// PreferredMode is the preferred mode of a connected output with its
+// refresh rate when the EDID gives it ("1920x1080@60"), or "" if unknown.
 func PreferredMode(sysRoot, output string) string {
-	if w, h, _, ok := outputSize(sysRoot, output, ""); ok {
-		return fmt.Sprintf("%dx%d", w, h)
+	w, h, _, ok := outputSize(sysRoot, output, "")
+	if !ok {
+		return ""
 	}
-	return ""
+	if hz := preferredRefresh(sysRoot, output, w, h); hz > 0 {
+		return fmt.Sprintf("%dx%d@%d", w, h, hz)
+	}
+	return fmt.Sprintf("%dx%d", w, h)
+}
+
+// preferredRefresh is the refresh rate of the display's preferred timing,
+// the first detailed timing of its EDID, rounded as the kernel rounds it
+// (drm_mode_vrefresh), if that timing is w×h and not interlaced. 0 if
+// unknown.
+func preferredRefresh(sysRoot, output string, w, h int) int {
+	paths, _ := filepath.Glob(filepath.Join(sysRoot, "sys/class/drm", "card*-"+output, "edid"))
+	for _, p := range paths {
+		e, err := os.ReadFile(p)
+		if err != nil || len(e) < 128 || e[0] != 0 || e[1] != 0xff {
+			continue
+		}
+		t := e[54:72]
+		clock := int(t[0]) | int(t[1])<<8 // 10 kHz
+		hActive, hBlank := int(t[2])|int(t[4]&0xf0)<<4, int(t[3])|int(t[4]&0x0f)<<8
+		vActive, vBlank := int(t[5])|int(t[7]&0xf0)<<4, int(t[6])|int(t[7]&0x0f)<<8
+		total := (hActive + hBlank) * (vActive + vBlank)
+		if clock == 0 || total == 0 || t[17]&0x80 != 0 || hActive != w || vActive != h {
+			continue
+		}
+		return (clock*10000 + total/2) / total
+	}
+	return 0
 }
 
 // Players lists the players to run: for each, the output it is named after,

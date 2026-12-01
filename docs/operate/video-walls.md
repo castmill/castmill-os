@@ -6,7 +6,7 @@ A device can combine several of its outputs into one display: one player shows o
 
 A wall is a grid of `COLUMNSxROWS`, 1 to 4 each, with at least two screens: `2x1` and `3x1` side by side, `1x2` and `1x3` stacked, `2x2`, and so on. Each screen of the wall is a different output of the device, so a device's outputs are its limit: a Raspberry Pi 5 can do `2x1` or `1x2`.
 
-All screens of a wall need the same resolution, refresh rate and rotation. A wall is at most 8192 pixels wide and high (four 1080p screens in a row, or a 2×2 grid of 4K screens, fit).
+All screens of a wall need the same resolution, refresh rate and rotation, at scale 1. Modes set by hand need the same refresh rate on every screen, or none on all. A wall is at most 8192 pixels wide and high (four 1080p screens in a row, or a 2×2 grid of 4K screens, fit).
 
 ## Setting up a wall
 
@@ -18,7 +18,7 @@ castmill-agent display wall 2x2 HDMI-A-1 HDMI-A-2 HDMI-A-3 HDMI-A-4 --bezel 40,4
 
 - The outputs fill the grid row by row, starting at the top left. The output names are those of `castmill-agent status` (`outputs`).
 - `--bezel H,V` is the gap between screens, in pixels: horizontal, then vertical. Set it to the width of the screens' frames, in pixels of the screens, and lines crossing two screens stay straight. Default `0,0`.
-- Outputs without a mode get the mode their displays prefer now, so the wall keeps its size if a screen is off when the device starts.
+- Outputs without a mode get the mode their displays prefer now, with its refresh rate (for example `1920x1080@60`); outputs not connected now get the same mode as the others. The wall then keeps its size whichever screens are on when the device starts.
 - The display session restarts to apply it: the screens go black for a few seconds.
 
 The wall shows the player of its first output, and that output's Castmill device. Pair that one in Castmill; the other outputs of the wall show no player of their own. Content for the wall should have its resolution, for example 3840×2160 for 2×2 1080p screens, or 3840×1080 (32:9) for 2×1.
@@ -31,7 +31,7 @@ castmill-agent display wall clear
 
 ## Checking a wall
 
-`castmill-agent status` lists the walls in use and, under `walls.errors`, any wall that was ignored and why (for example screens with different resolutions). An ignored wall's outputs work as independent outputs.
+`castmill-agent status` lists the walls the display session runs and, under `walls.errors`, any wall that was ignored and why (for example screens with different resolutions). An ignored wall's outputs work as independent outputs.
 
 ## Behaviour
 

@@ -123,8 +123,7 @@ func (c *Checker) Check(ctx context.Context) []api.HealthCheck {
 
 	// 4. Frame rendered on every connected output. The outputs of a video
 	// wall are shown by the player of its first output (ADR-0012).
-	owner := session.Plan(c.SysRoot, session.Connectors(c.SysRoot),
-		session.LoadDisplay(c.Cfg.DisplayConfigPath())).Owner
+	owner := session.Active(c.SysRoot, c.Cfg.DisplayConfigPath()).Owner
 	var stale []string
 	for _, o := range connected {
 		p := o

@@ -71,6 +71,8 @@ type Agent struct {
 	displayKick  chan struct{}
 	schedules    map[string]display.Timers
 	displayPower map[string]*state.DisplayState
+	// The displays each schedule switched last (several for a video wall).
+	powerOutputs map[string]string
 
 	gpu map[string]state.GPUState // GPU reports per output
 }
@@ -500,10 +502,10 @@ func (a *Agent) frameWatchdog(ctx context.Context) {
 
 // ---- helpers -------------------------------------------------------------------
 
-// layout is the display session's layout: which player shows which outputs.
+// layout is the display session's layout: which player shows which outputs
+// (ADR-0012).
 func (a *Agent) layout() session.Layout {
-	return session.Plan(a.SysRoot, session.Connectors(a.SysRoot),
-		session.LoadDisplay(a.Cfg.DisplayConfigPath()))
+	return session.Active(a.SysRoot, a.Cfg.DisplayConfigPath())
 }
 
 func osRelease(root string) map[string]string {
