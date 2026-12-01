@@ -48,6 +48,7 @@ The last pre-1.0 release with new features. To be confirmed:
 - [ ] UEFI Secure Boot with signed kernel images (x86-64); disk key in the TPM, encrypted `data`
 - [ ] Pi 5 / CM5 signed boot: documentation and tooling (optional per customer)
 - [ ] Multi-output: rotation and modes set from Castmill
+- [ ] Video walls: one player across 2 to 4 outputs of a device ([ADR-0012](../adr/0012-video-walls.md)), configured on site, then from Castmill
 - [ ] Screenshots and log upload as Castmill features
 - [ ] Raspberry Pi Imager entry; bulk provisioning
 - [ ] Staged rollouts and channels in Castmill, automatic halt on rollbacks
@@ -65,7 +66,7 @@ Only quality gates after FC, no new features:
 ## After 1.0
 
 - [ ] Native video path (`castmill-videod`) if measurements show it's needed
-- [ ] Spanned outputs / video walls
+- [ ] Video walls built from several devices, kept in sync (walls on one device: FC)
 - [ ] Tier 2 hardware: Pi 4, AMD, RK3588
 - [ ] Network-boot installation; LTE modems
 - [ ] GPS/GNSS location for moving screens ([Castmill integration](../castmill-integration.md#location))

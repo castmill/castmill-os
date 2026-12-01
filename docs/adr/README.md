@@ -23,6 +23,7 @@ Short documents that record significant decisions, their context and their conse
 | [0009](0009-raspberry-pi-tryboot.md) | A/B boot on Raspberry Pi 5 with the firmware's tryboot | Accepted |
 | [0010](0010-os-updates-from-castmill.md) | OS updates from Castmill | Accepted |
 | [0011](0011-dm-verity.md) | dm-verity on the system slots | Proposed |
+| [0012](0012-video-walls.md) | Video walls: one player across several outputs | Proposed |
 
 ## Template
 
