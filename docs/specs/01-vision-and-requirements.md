@@ -79,6 +79,7 @@ IDs are stable and referenced from the other specs and tests.
 | MED-005 | Multiple outputs with independent content, plus per-output resolution and rotation. | MUST |
 | MED-006 | Display power control on a schedule (HDMI-CEC and/or DDC/CI). | SHOULD |
 | MED-007 | The device reports its decode capabilities so the backend can pick suitable renditions. | MUST |
+| MED-008 | Several outputs of one device can be combined into one display (video wall: a grid such as 2×1, 3×1, 1×2, 1×3 or 2×2), with bezel compensation; the other outputs stay independent. | SHOULD |
 
 ### Device management (see [07](07-device-management.md))
 
