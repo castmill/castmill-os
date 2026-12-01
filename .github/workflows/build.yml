@@ -4,6 +4,11 @@
 # image on a VM or hardware (the branch, or a reviewed fork PR's head SHA as
 # "ref"). Every change is guarded by the fast checks of checks.yml.
 #
+# Build cache: GitHub scopes caches by ref, and every ref can restore the
+# default branch's. So only manual runs on main save it (trusted code, no
+# "ref" input). Before tagging a release, run this workflow on main: it
+# checks the images and refreshes the cache the release build starts from.
+#
 # Runners: standard GitHub-hosted runners (x86-64 and arm64, free for public
 # repositories) by default. A cold build is close to their 6-hour limit, so
 # the bitbake step has its own timeout and the shared-state cache is saved
@@ -103,8 +108,8 @@ jobs:
           mkdir -p "$WORK/sstate" "$WORK/downloads" "$WORK/kas"
           df -h / /mnt
 
-      # Yocto build cache: one entry per target, replaced by every release
-      # build (the tag push); manual builds only restore it
+      # Yocto build cache: one entry per target, replaced by every manual
+      # build of main (see the top of this file); other builds restore it
       # (sstate only; the downloads directory is saved empty, see below).
       # The repository's cache size limit is raised above GitHub's free
       # 10 GB to fit all targets.
@@ -181,7 +186,7 @@ jobs:
         run: df -h / /mnt
 
       - name: Trim the build cache
-        if: always() && github.event_name == 'push'
+        if: always() && github.ref == 'refs/heads/main' && inputs.ref == ''
         env:
           BUILD_OK: ${{ steps.build.outcome == 'success' }}
         run: |
@@ -200,9 +205,9 @@ jobs:
           fi
           du -sh "$WORK/sstate"
 
-      - name: Save build cache (release builds only)
+      - name: Save build cache (manual builds of main only)
         id: save
-        if: always() && github.event_name == 'push'
+        if: always() && github.ref == 'refs/heads/main' && inputs.ref == ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: |
@@ -218,7 +223,7 @@ jobs:
           PREFIX: yocto-${{ matrix.name }}-
           KEEP: ${{ steps.cache.outputs.key }}
         run: |
-          gh cache list --key "$PREFIX" --limit 100 --json id,key \
+          gh cache list --ref "$GITHUB_REF" --key "$PREFIX" --limit 100 --json id,key \
             --jq '.[] | select(.key != env.KEEP) | .id' |
             while read -r id; do gh cache delete "$id"; done
 

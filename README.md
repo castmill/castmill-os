@@ -82,7 +82,7 @@ Images are built by GitHub Actions for every version tag, which publishes them a
 
 ```sh
 brew install qemu zstd gh
-scripts/run-vm.sh fetch   # download the latest vm-arm64 dev image (release or manual build)
+scripts/run-vm.sh fetch   # download the vm-arm64 dev image of the newest build (or: fetch vX.Y.Z)
 scripts/run-vm.sh run     # boot it in QEMU with hardware virtualization
 ```
 

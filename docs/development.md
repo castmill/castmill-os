@@ -22,12 +22,15 @@ gh auth login
 ## Run the development VM
 
 ```sh
-# Download the latest vm-arm64 image: the newest release, or a newer manual build
+# Download the vm-arm64 image of the newest build (development keys; start
+# one with Actions > build > Run workflow, for example on your branch)
 scripts/run-vm.sh fetch
 
-# ...or the image from a specific workflow run (for example a build of your
-# branch: Actions > build > Run workflow)
+# ...or of a specific build run
 scripts/run-vm.sh fetch 1234567890
+
+# ...or of a release (it installs only production-signed updates)
+scripts/run-vm.sh fetch v0.3.0
 
 # Boot it
 scripts/run-vm.sh run
