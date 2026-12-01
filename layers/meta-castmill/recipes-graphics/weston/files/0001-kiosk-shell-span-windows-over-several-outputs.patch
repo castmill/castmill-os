@@ -1,0 +1,259 @@
+From: Manuel Astudillo <manuel@optimalbits.com>
+Subject: [PATCH] kiosk-shell: span windows over several outputs
+
+Video walls (Castmill OS ADR-0012): one full-screen window shown across a
+grid of outputs.
+
+- [output] position=x,y places the output in the global space.
+- [span] app-ids=... area=x,y,width,height makes windows with those app
+  IDs full screen over the area instead of over their output. The area
+  doesn't follow output moves, so a wall keeps its layout when one of its
+  outputs is unplugged.
+
+Upstream-Status: Pending [to be proposed to Weston]
+Signed-off-by: Manuel Astudillo <manuel@optimalbits.com>
+
+---
+diff --git a/kiosk-shell/kiosk-shell.c b/kiosk-shell/kiosk-shell.c
+index 5852587..94ce92c 100644
+--- a/kiosk-shell/kiosk-shell.c
++++ b/kiosk-shell/kiosk-shell.c
+@@ -27,6 +27,8 @@
+ #include <linux/input.h>
+ #include <stdbool.h>
+ #include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
+ #include <string.h>
+ 
+ #include "kiosk-shell.h"
+@@ -297,6 +299,41 @@ kiosk_shell_surface_set_output(struct kiosk_shell_surface *shsurf,
+ 		      &shsurf->output_destroy_listener);
+ }
+ 
++/* The size of a full-screen surface: its span, or its output. */
++static void
++kiosk_shell_surface_set_full_size(struct kiosk_shell_surface *shsurf)
++{
++	if (shsurf->span)
++		weston_desktop_surface_set_size(shsurf->desktop_surface,
++						shsurf->span_area.width,
++						shsurf->span_area.height);
++	else if (shsurf->output)
++		weston_desktop_surface_set_size(shsurf->desktop_surface,
++						shsurf->output->output->width,
++						shsurf->output->output->height);
++}
++
++/* Place a full-screen surface on its span, or center it on its output. */
++static void
++kiosk_shell_surface_place(struct kiosk_shell_surface *shsurf)
++{
++	struct weston_geometry geometry;
++	struct weston_coord_global pos;
++	struct weston_coord_surface offset;
++
++	if (!shsurf->span) {
++		weston_shell_utils_center_on_output(shsurf->view,
++						    shsurf->output->output);
++		return;
++	}
++
++	geometry = weston_desktop_surface_get_geometry(shsurf->desktop_surface);
++	pos.c = weston_coord(shsurf->span_area.x, shsurf->span_area.y);
++	offset = weston_coord_surface(-geometry.x, -geometry.y,
++				      shsurf->view->surface);
++	weston_view_set_position_with_offset(shsurf->view, pos, offset);
++}
++
+ static void
+ kiosk_shell_surface_set_fullscreen(struct kiosk_shell_surface *shsurf,
+ 				   struct kiosk_shell_output *shoutput)
+@@ -307,10 +344,7 @@ kiosk_shell_surface_set_fullscreen(struct kiosk_shell_surface *shsurf,
+ 	kiosk_shell_surface_set_output(shsurf, shoutput);
+ 
+ 	weston_desktop_surface_set_fullscreen(shsurf->desktop_surface, true);
+-	if (shsurf->output)
+-		weston_desktop_surface_set_size(shsurf->desktop_surface,
+-						shsurf->output->output->width,
+-						shsurf->output->output->height);
++	kiosk_shell_surface_set_full_size(shsurf);
+ }
+ 
+ static void
+@@ -322,10 +356,7 @@ kiosk_shell_surface_set_maximized(struct kiosk_shell_surface *shsurf)
+ 	kiosk_shell_surface_set_output(shsurf, shoutput);
+ 
+ 	weston_desktop_surface_set_maximized(shsurf->desktop_surface, true);
+-	if (shsurf->output)
+-		weston_desktop_surface_set_size(shsurf->desktop_surface,
+-						shsurf->output->output->width,
+-						shsurf->output->output->height);
++	kiosk_shell_surface_set_full_size(shsurf);
+ }
+ 
+ static void
+@@ -431,22 +462,17 @@ static void
+ kiosk_shell_surface_reconfigure_for_output(struct kiosk_shell_surface *shsurf)
+ {
+ 	struct weston_desktop_surface *desktop_surface;
+-	struct weston_output *w_output;
+ 
+ 	if (!shsurf->output)
+ 		return;
+ 
+-	w_output = shsurf->output->output;
+ 	desktop_surface = shsurf->desktop_surface;
+ 
+ 	if (weston_desktop_surface_get_maximized(desktop_surface) ||
+-	    weston_desktop_surface_get_fullscreen(desktop_surface)) {
+-		weston_desktop_surface_set_size(desktop_surface,
+-						w_output->width,
+-						w_output->height);
+-	}
++	    weston_desktop_surface_get_fullscreen(desktop_surface))
++		kiosk_shell_surface_set_full_size(shsurf);
+ 
+-	weston_shell_utils_center_on_output(shsurf->view, w_output);
++	kiosk_shell_surface_place(shsurf);
+ 	weston_view_update_transform(shsurf->view);
+ }
+ 
+@@ -770,6 +796,60 @@ kiosk_shell_output_has_app_id(char *config_app_ids, const char *app_id)
+ 	return false;
+ }
+ 
++/* Finds the [span] section for an app ID:
++ *   [span]
++ *   app-ids=castmill-output-HDMI-A-1
++ *   area=0,0,3840,2160
++ */
++static bool
++kiosk_shell_find_span(struct kiosk_shell *shell, const char *app_id,
++		      struct weston_geometry *area)
++{
++	struct weston_config *wc = wet_get_config(shell->compositor);
++	struct weston_config_section *section = NULL;
++	const char *name;
++	bool found = false;
++
++	while (!found && weston_config_next_section(wc, &section, &name)) {
++		char *app_ids = NULL, *value = NULL;
++
++		if (strcmp(name, "span") != 0)
++			continue;
++
++		weston_config_section_get_string(section, "app-ids",
++						 &app_ids, NULL);
++		weston_config_section_get_string(section, "area", &value, NULL);
++		if (app_ids && value &&
++		    kiosk_shell_output_has_app_id(app_ids, app_id) &&
++		    sscanf(value, "%d,%d,%d,%d", &area->x, &area->y,
++			   &area->width, &area->height) == 4 &&
++		    area->width > 0 && area->height > 0)
++			found = true;
++		free(app_ids);
++		free(value);
++	}
++
++	return found;
++}
++
++/* position=x,y in an [output] section places the output in the global
++ * space, e.g. in a grid for a video wall. */
++static void
++kiosk_shell_output_set_position(struct weston_output *output,
++				struct weston_config_section *section)
++{
++	struct weston_coord_global pos;
++	char *position = NULL;
++	int x, y;
++
++	weston_config_section_get_string(section, "position", &position, NULL);
++	if (position && sscanf(position, "%d,%d", &x, &y) == 2) {
++		pos.c = weston_coord(x, y);
++		weston_output_move(output, pos);
++	}
++	free(position);
++}
++
+ static void
+ kiosk_shell_output_configure(struct kiosk_shell_output *shoutput)
+ {
+@@ -788,6 +868,8 @@ kiosk_shell_output_configure(struct kiosk_shell_output *shoutput)
+ 						 &shoutput->x11_wm_name_app_ids, NULL);
+ 		weston_config_section_get_string(section, "x11-wm-class",
+ 						 &shoutput->x11_wm_class_app_ids, NULL);
++
++		kiosk_shell_output_set_position(shoutput->output, section);
+ 	}
+ }
+ 
+@@ -822,8 +904,8 @@ kiosk_shell_output_create(struct kiosk_shell *shell, struct weston_output *outpu
+ 
+ 	weston_output_set_shell_private(output, shoutput);
+ 
+-	kiosk_shell_output_recreate_background(shoutput);
+ 	kiosk_shell_output_configure(shoutput);
++	kiosk_shell_output_recreate_background(shoutput);
+ 	weston_output_set_ready(output);
+ 
+ 	return shoutput;
+@@ -1001,9 +1083,10 @@ desktop_surface_committed(struct weston_desktop_surface *desktop_surface,
+ 		shoutput = kiosk_shell_surface_find_best_output(shsurf);
+ 
+ 		kiosk_shell_surface_set_output(shsurf, shoutput);
+-		weston_desktop_surface_set_size(shsurf->desktop_surface,
+-						shoutput->output->width,
+-						shoutput->output->height);
++		if (!shsurf->parent)
++			shsurf->span = kiosk_shell_find_span(shsurf->shell, app_id,
++							     &shsurf->span_area);
++		kiosk_shell_surface_set_full_size(shsurf);
+ 		/* even if we couldn't find an appid set for a particular
+ 		 * output still flag the shsurf as to a avoid changing the
+ 		 * output every time */
+@@ -1022,8 +1105,7 @@ desktop_surface_committed(struct weston_desktop_surface *desktop_surface,
+ 
+ 	if (!weston_surface_is_mapped(surface) || (is_resized && is_fullscreen)) {
+ 		if (is_fullscreen || !shsurf->xwayland.is_set) {
+-			weston_shell_utils_center_on_output(shsurf->view,
+-							    shsurf->output->output);
++			kiosk_shell_surface_place(shsurf);
+ 		} else {
+ 			struct weston_coord_surface offset;
+ 			struct weston_geometry geometry =
+@@ -1364,11 +1446,17 @@ kiosk_shell_handle_output_moved(struct wl_listener *listener, void *data)
+ 
+ 	wl_list_for_each(view, &shell->normal_layer.view_list.link,
+ 			 layer_link.link) {
++		struct kiosk_shell_surface *shsurf;
+ 		struct weston_coord_global pos;
+ 
+ 		if (view->output != output)
+ 			continue;
+ 
++		/* A span has a fixed place in the global space. */
++		shsurf = get_kiosk_shell_surface(view->surface);
++		if (shsurf && shsurf->span)
++			continue;
++
+ 		pos = weston_coord_global_add(
+ 		      weston_view_get_pos_offset_global(view),
+ 		      output->move);
+diff --git a/kiosk-shell/kiosk-shell.h b/kiosk-shell/kiosk-shell.h
+index ba2edba..746d387 100644
+--- a/kiosk-shell/kiosk-shell.h
++++ b/kiosk-shell/kiosk-shell.h
+@@ -80,6 +80,11 @@ struct kiosk_shell_surface {
+ 	} xwayland;
+ 
+ 	bool appid_output_assigned;
++
++	/* Full screen over this area of the global space instead of over
++	 * its output: a [span] section in weston.ini (video walls). */
++	bool span;
++	struct weston_geometry span_area;
+ };
+ 
+ struct kiosk_shell_seat {
