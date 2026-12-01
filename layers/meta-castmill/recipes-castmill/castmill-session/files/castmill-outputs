@@ -17,29 +17,44 @@ connected() {
     return 1
 }
 
-for c in /sys/class/drm/card*-*; do
-    [ -r "$c/status" ] || continue
-    name="${c##*/}"
-    name="${name#*-}"
-    case "$name" in *[!A-Za-z0-9_.-]*) continue ;; esac
-    unit="castmill-player@$name.service"
-    line=""
-    if [ "$players" = ALL ]; then
-        line="$name"
-    else
-        while read -r first rest; do
-            [ "$first" = "$name" ] && line="$first $rest"
-        done <<EOF
+states() { cat /sys/class/drm/card*-*/status 2>/dev/null; }
+
+apply() {
+    for c in /sys/class/drm/card*-*; do
+        [ -r "$c/status" ] || continue
+        name="${c##*/}"
+        name="${name#*-}"
+        case "$name" in *[!A-Za-z0-9_.-]*) continue ;; esac
+        unit="castmill-player@$name.service"
+        line=""
+        if [ "$players" = ALL ]; then
+            line="$name"
+        else
+            while read -r first rest; do
+                [ "$first" = "$name" ] && line="$first $rest"
+            done <<EOF
 $players
 EOF
-    fi
-    run=no
-    for o in $line; do
-        connected "$o" && run=yes
+        fi
+        run=no
+        for o in $line; do
+            connected "$o" && run=yes
+        done
+        if [ "$run" = yes ]; then
+            systemctl --no-block start "$unit"
+        elif systemctl -q is-active "$unit"; then
+            systemctl --no-block stop "$unit"
+        fi
     done
-    if [ "$run" = yes ]; then
-        systemctl --no-block start "$unit"
-    elif systemctl -q is-active "$unit"; then
-        systemctl --no-block stop "$unit"
-    fi
+}
+
+# A hotplug while this runs only merges into the running start job, so
+# repeat until the connectors stop changing (several screens switched on
+# at once).
+i=0
+while [ $i -lt 10 ]; do
+    before="$(states)"
+    apply
+    [ "$(states)" = "$before" ] && break
+    i=$((i + 1))
 done

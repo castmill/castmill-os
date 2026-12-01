@@ -1,6 +1,8 @@
 [Unit]
 Description=Start or stop Castmill players for connected outputs
 After=castmill-session.service
+# Started on every display hotplug, which can come in bursts.
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
