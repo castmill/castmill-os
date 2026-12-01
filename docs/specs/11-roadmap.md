@@ -1,6 +1,6 @@
 # 11 — Roadmap
 
-Status: v0.3 · Updated 2026-11-24 · No dates: each release ships when its items are done.
+Status: v0.3 · Updated 2026-11-29 · No dates: each release ships when its items are done.
 
 Castmill OS moves to 1.0 in releases. Each one is a GitHub pre-release that can be installed and tested; what's missing on real hardware is tracked in the [implementation status](../implementation-status.md).
 
@@ -25,14 +25,14 @@ Castmill OS moves to 1.0 in releases. Each one is a GitHub pre-release that can 
 
 ## v0.3: managed from Castmill
 
-- [x] OS updates from Castmill ([ADR-0010](../adr/0010-os-updates-from-castmill.md)): release manifest, agent and bridge (Castmill OS); release import, organization policy, device override, update status on the device page (Castmill PR, to merge and deploy)
+- [x] OS updates from Castmill ([ADR-0010](../adr/0010-os-updates-from-castmill.md)): release manifest, agent and bridge (Castmill OS); release import, organization policy, device override, update status on the device page (Castmill #618)
 - [x] Wi-Fi on site: on-screen setup on the status page and `castmill.conf` from a USB stick, both only while offline
-- [x] Wi-Fi in the player menu, for paired devices that play from their cache while offline (needs the Castmill PR); Wi-Fi country from `castmill.conf` or the time zone
+- [x] Wi-Fi in the player menu, for paired devices that play from their cache while offline (Castmill #627); Wi-Fi country from `castmill.conf` or the time zone
 - [x] Production signing: offline root CA, signing key in a protected, approval-gated release job ([Release signing](../release-signing.md))
 - [x] Layer versions pinned (`kas/*.lock.yml`, updated with `scripts/lock-layers.py`)
 - [x] CVE report published with each release (`sbom-cve-check` on each image's SBOM)
-- [ ] Castmill dashboard: set a device's location; live online status when the dashboard opens; versioned device-app files (no CDN cache delays after a deploy)
-- [ ] Release candidates: `v0.3.0-rc.1` (first production-signed release; re-flash test devices), then `rc.2` installed by the VM through Castmill
+- [x] Castmill dashboard: set a device's location; live online status when the dashboard opens; versioned device-app files (content-hashed and `immutable`; the page that loads them is never cached)
+- [ ] Release candidates: `v0.3.0-rc.2` (first production-signed release; re-flash test devices), then `rc.4` installed by the VM through Castmill (rc.1 and rc.3 failed in CI: certificate purpose check, gmplib.org download)
 
 ## v0.4: tamper-evident system
 
