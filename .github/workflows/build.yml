@@ -116,8 +116,9 @@ jobs:
       # Yocto build cache: one entry per target, replaced by every manual
       # build of main (see the top of this file); other builds restore it
       # (sstate only; the downloads directory is saved empty, see below).
-      # The repository's cache size limit is raised above GitHub's free
-      # 10 GB to fit all targets.
+      # A target's cache is about 7 GB and GitHub keeps 10 GB per
+      # repository, so saving one usually evicts the others. The Yocto
+      # Project's public sstate mirror (kas/base.yml) covers what's missing.
       - name: Cache key
         id: cache
         env:
@@ -171,8 +172,9 @@ jobs:
 
       - name: Build
         id: build
-        # Leaves time to save the cache when a cold build runs out of time.
-        timeout-minutes: 320
+        # Leaves time (of the job's 355) to save the cache when a cold build
+        # runs out of time.
+        timeout-minutes: 340
         env:
           CONFIG: ${{ matrix.config }}
           DEV_IMAGES: ${{ inputs.dev-images }}

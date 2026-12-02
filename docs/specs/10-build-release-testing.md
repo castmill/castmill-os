@@ -7,7 +7,7 @@ The repository is hosted on **GitHub** (Enterprise Cloud organization). **GitHub
 ## Build
 
 - Yocto 6.0 "Wrynose" LTS, configured with **kas**: `kas/x86-64.yml`, `kas/rpi5.yml`, `kas/vm-arm64.yml` (development VM), plus the `kas/dev.yml` overlay. The same kas files are used locally and in CI. Builds run in the official kas container (`kas-container`), so the host needs only Docker.
-- The **shared state (sstate) cache and downloads** are kept in the **GitHub Actions cache**, with the repository's cache limit raised above the free 10 GB (paid per GB). Without a cache, Yocto builds don't fit the CI time limit. If cache entries turn out to be too large or slow, move sstate to object storage (decide in Phase 0).
+- The **shared state (sstate) cache** is kept in the **GitHub Actions cache**, one entry per target (about 7 GB each). The repository's limit is still GitHub's free 10 GB, so saving one target's cache usually evicts the others. Builds also use the **Yocto Project's public sstate mirror** (over HTTPS, with its hash-equivalence server) for what the project has already built, mostly toolchains and native tools. Without any cache, a build takes 3 to 5 hours, close to the CI time limit. If that remains too slow, raise the repository's cache limit (paid per GB) or move sstate to object storage.
 - Reproducible builds enabled; build outputs are content-addressed.
 - Build outputs per target: disk image + bmap, RAUC bundle, installer (x86), SBOM (SPDX), CVE report, license manifest, source archive of GPL/LGPL packages (Yocto `archiver` class).
 - Production builds set `INCOMPATIBLE_LICENSE` to exclude GPL-3.0/LGPL-3.0/AGPL-3.0 packages (ADR-0007); development images may include them.
