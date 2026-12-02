@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Run a Castmill OS development VM on an Apple Silicon Mac (or arm64 Linux).
 #
-#   scripts/run-vm.sh fetch [run-id]   Download the vm-arm64 image built by GitHub Actions
+#   scripts/run-vm.sh fetch [run-id|vX.Y.Z]
+#                                      Download the vm-arm64 image of a build.yml run
+#                                      (default: the newest one) or of a release
 #   scripts/run-vm.sh run [image]      Boot the image in QEMU (HVF on macOS, KVM on Linux)
 #   scripts/run-vm.sh reset            Delete the VM disk and UEFI variables (fresh device)
 #
@@ -50,16 +52,39 @@ accel() {
 
 cmd_fetch() {
   command -v gh >/dev/null || die "GitHub CLI not found (brew install gh)"
-  local run_id="${1:-}"
-  mkdir -p "$VM_DIR/download"
-  if [[ -z "$run_id" ]]; then
-    run_id="$(gh run list --workflow build.yml --branch main --status success \
-      --limit 1 --json databaseId --jq '.[0].databaseId')"
-    [[ -n "$run_id" ]] || die "no successful build.yml run found on main"
-  fi
-  echo "Downloading vm-arm64 image from workflow run $run_id ..."
-  rm -rf "$VM_DIR/download"/*
-  gh run download "$run_id" --name image-vm-arm64 --dir "$VM_DIR/download"
+  local what="${1:-}" new="$VM_DIR/download.new"
+  rm -rf "$new"
+  mkdir -p "$new"
+  case "$what" in
+    v[0-9]*)
+      # A release: its published VM image and production-signed bundle.
+      echo "Downloading the vm-arm64 image of release $what ..."
+      gh release download "$what" --dir "$new" \
+        --pattern 'castmill-os-image-genericarm64.rootfs.wic.*' \
+        --pattern 'castmill-os-bundle-genericarm64.raucb'
+      ;;
+    *)
+      # A build.yml run (development keys: image and bundle match). By
+      # default the newest successful one whose artifact hasn't expired.
+      local run_id="$what" id
+      if [[ -z "$run_id" ]]; then
+        for id in $(gh run list --workflow build.yml --status success --limit 20 \
+                      --json databaseId --jq '.[].databaseId'); do
+          if [[ -n "$(gh api "repos/{owner}/{repo}/actions/runs/$id/artifacts" \
+                 --jq '.artifacts[] | select(.name == "image-vm-arm64" and (.expired | not)) | .id')" ]]; then
+            run_id="$id"
+            break
+          fi
+        done
+        [[ -n "$run_id" ]] || die "no build with a vm-arm64 image left; start one (Actions > build > Run workflow) or fetch a release: $0 fetch vX.Y.Z"
+      fi
+      echo "Downloading vm-arm64 image from workflow run $run_id ..."
+      gh run download "$run_id" --name image-vm-arm64 --dir "$new"
+      ;;
+  esac
+  # Replace the previous download only once the new one is complete.
+  rm -rf "$VM_DIR/download"
+  mv "$new" "$VM_DIR/download"
   ls -lh "$VM_DIR/download"
 }
 
@@ -115,5 +140,5 @@ case "${1:-}" in
   fetch) shift; cmd_fetch "$@" ;;
   run)   shift; cmd_run "$@" ;;
   reset) cmd_reset ;;
-  *) sed -n '2,10p' "$0"; exit 1 ;;
+  *) sed -n '2,11p' "$0"; exit 1 ;;
 esac

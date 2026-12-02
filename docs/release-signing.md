@@ -10,6 +10,8 @@ Every Castmill OS update bundle is signed, and a device only installs bundles wh
 | **Root certificate** | The public half of the root CA. | `layers/meta-castmill/files/keys/production-keyring.pem` in this repository |
 | **Signing key** | Signs the bundles of each release. Valid for 2 years. | GitHub secrets `CASTMILL_PROD_RAUC_KEY` and `CASTMILL_PROD_RAUC_CERT` in the protected **production-signing** environment |
 
+Before tagging, start a build of `main` (*Actions → build → Run workflow*): it checks that every image builds, and refreshes the build cache the release starts from (caches saved by a tag can't be used by other tags).
+
 A release (`release.yml`, started by a `vX.Y.Z` tag):
 
 1. **build** builds all targets. Images trust only the root certificate; bundles are signed with the development key for now.

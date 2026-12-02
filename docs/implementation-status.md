@@ -78,7 +78,7 @@ What exists for each requirement in [spec 01](specs/01-vision-and-requirements.m
 | ID | Status | Verified |
 |---|---|---|
 | DEV-001 / 002 | `scripts/run-vm.sh` (2 outputs, watchdog); pairing with castmill.net or a local Castmill backend; `castmill-agent update` for update and rollback tests. | booted on an Apple Silicon Mac (QEMU): pairing, playback, telemetry |
-| DEV-003 | `build.yml` builds all targets and uploads images and bundles; `release.yml` publishes them on a version tag. | runs on every push |
+| DEV-003 | `build.yml` builds all targets and uploads images and bundles; `release.yml` publishes them on a version tag. | runs for every release and on demand |
 | DEV-004 | `kas/dev.yml` → `castmill-dev` (SSH firewall rule), backend override allowed only there, red "DEVELOPMENT IMAGE" badge on screen. | parsed |
 
 ## Licensing

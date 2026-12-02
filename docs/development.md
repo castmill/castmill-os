@@ -6,7 +6,7 @@ How to build Castmill OS and test it on your own machine before anything ships.
 
 | What | Where |
 |---|---|
-| Builds | GitHub Actions on larger runners (all targets, every push and internal PR) |
+| Builds | GitHub Actions on larger runners (all targets): for every release, and on demand ("Run workflow" on `build.yml`) |
 | Functional testing | **Development VM on your Mac** (`vm-arm64` target), or an arm64/x86-64 Linux machine |
 | Media/performance testing | Real hardware: a Raspberry Pi 5 and an Intel mini PC on your desk, plus the hardware lab |
 
@@ -22,11 +22,15 @@ gh auth login
 ## Run the development VM
 
 ```sh
-# Download the latest vm-arm64 image built from main
+# Download the vm-arm64 image of the newest build (development keys; start
+# one with Actions > build > Run workflow, for example on your branch)
 scripts/run-vm.sh fetch
 
-# ...or the image from a specific workflow run (for example your branch's build)
+# ...or of a specific build run
 scripts/run-vm.sh fetch 1234567890
+
+# ...or of a release (it installs only production-signed updates)
+scripts/run-vm.sh fetch v0.3.0
 
 # Boot it
 scripts/run-vm.sh run
