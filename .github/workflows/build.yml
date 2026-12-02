@@ -116,9 +116,10 @@ jobs:
       # Yocto build cache: one entry per target, replaced by every manual
       # build of main (see the top of this file); other builds restore it
       # (sstate only; the downloads directory is saved empty, see below).
-      # A target's cache is about 7 GB and GitHub keeps 10 GB per
-      # repository, so saving one usually evicts the others. The Yocto
-      # Project's public sstate mirror (kas/base.yml) covers what's missing.
+      # A target's cache is about 7 GB; the repository's cache limit is
+      # raised to 25 GB to keep all of them (at the free 10 GB, saving one
+      # evicted the others). When a cache is missing anyway, the Yocto
+      # Project's public sstate mirror (kas/base.yml) shortens the build.
       - name: Cache key
         id: cache
         env:
