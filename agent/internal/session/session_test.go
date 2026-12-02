@@ -11,7 +11,7 @@ import (
 
 func TestConnectors(t *testing.T) {
 	root := t.TempDir()
-	for _, c := range []string{"card0-HDMI-A-1", "card0-HDMI-A-2", "card1-DP-1", "card1-bad name"} {
+	for _, c := range []string{"card0-HDMI-A-1", "card0-HDMI-A-2", "card1-DP-1", "card1-bad name", "card1-Writeback-2"} {
 		os.MkdirAll(filepath.Join(root, "sys/class/drm", c), 0o755)
 		os.WriteFile(filepath.Join(root, "sys/class/drm", c, "status"), []byte("disconnected\n"), 0o644)
 	}

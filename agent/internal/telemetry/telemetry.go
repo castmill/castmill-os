@@ -246,7 +246,8 @@ func wifiQuality(root, iface string) (int, bool) {
 }
 
 // ConnectedOutputs lists DRM connectors and whether they are connected,
-// using the compositor's names (card0-HDMI-A-1 -> HDMI-A-1).
+// using the compositor's names (card0-HDMI-A-1 -> HDMI-A-1). Writeback
+// connectors aren't screens and are left out.
 func ConnectedOutputs(root string) map[string]bool {
 	out := map[string]bool{}
 	conns, _ := filepath.Glob(filepath.Join(root, "sys/class/drm/card*-*"))
@@ -257,6 +258,9 @@ func ConnectedOutputs(root string) map[string]bool {
 		}
 		base := filepath.Base(c)
 		name := base[strings.Index(base, "-")+1:]
+		if strings.HasPrefix(name, "Writeback-") {
+			continue
+		}
 		out[name] = strings.TrimSpace(string(b)) == "connected"
 	}
 	return out

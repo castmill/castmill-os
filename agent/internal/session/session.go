@@ -27,7 +27,9 @@ var transforms = map[string]bool{
 }
 
 // Connectors lists DRM connector names (all, connected or not), so outputs
-// plugged in later already have their configuration.
+// plugged in later already have their configuration. Writeback connectors
+// (the Pi's vc4 "Writeback-N") aren't screens: the kernel reports them as
+// connected, but they only capture the composition into memory.
 func Connectors(sysRoot string) []string {
 	paths, _ := filepath.Glob(filepath.Join(sysRoot, "sys/class/drm/card*-*"))
 	seen := map[string]bool{}
@@ -38,7 +40,7 @@ func Connectors(sysRoot string) []string {
 		}
 		base := filepath.Base(p)
 		name := base[strings.Index(base, "-")+1:]
-		if validName.MatchString(name) && !seen[name] {
+		if validName.MatchString(name) && !IsWriteback(name) && !seen[name] {
 			seen[name] = true
 			out = append(out, name)
 		}
@@ -46,6 +48,9 @@ func Connectors(sysRoot string) []string {
 	sort.Strings(out)
 	return out
 }
+
+// IsWriteback reports whether a connector is a DRM writeback connector.
+func IsWriteback(name string) bool { return strings.HasPrefix(name, "Writeback-") }
 
 // WestonINI renders weston.ini. Invalid values from the backend are replaced
 // by safe defaults rather than breaking the session.

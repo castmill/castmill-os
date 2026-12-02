@@ -25,6 +25,8 @@ apply() {
         name="${c##*/}"
         name="${name#*-}"
         case "$name" in *[!A-Za-z0-9_.-]*) continue ;; esac
+        # Writeback connectors (Pi 5) report "connected" but aren't screens.
+        case "$name" in Writeback-*) continue ;; esac
         unit="castmill-player@$name.service"
         line=""
         if [ "$players" = ALL ]; then
