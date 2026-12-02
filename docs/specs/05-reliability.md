@@ -48,7 +48,7 @@ On failure: record the reason in `/data/log`, run `rauc status mark-bad`, reboot
 TLS, schedules and maintenance windows all need correct time, and many devices (including the Pi) have no battery-backed clock.
 
 - `systemd-timesyncd` with several NTP servers plus a configurable customer NTP server.
-- Fallback: get the time from the HTTPS `Date` header of the Castmill backend when NTP (UDP 123) is blocked.
+- Fallback: get the time from the HTTPS `Date` header of the Castmill backend when NTP (UDP 123) is blocked. When the clock is so far off that the backend's certificate looks expired or not yet valid, the agent still verifies the chain and host name, as of the middle of the certificate's validity, and accepts only a time inside that validity.
 - The last known time is saved on shutdown and periodically, so the clock never starts before the build date.
 - Until time is trusted, schedules use cached content and maintenance-window activation is postponed.
 
