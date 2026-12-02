@@ -79,6 +79,12 @@ local_conf_header:
     PREMIRRORS:prepend = "https?://gmplib.org/download/gmp/ https://ftp.gnu.org/gnu/gmp/ "
     BB_HASHSERVE = "auto"
     BB_SIGNATURE_HANDLER = "OEEquivHash"
+    # Reuse what the Yocto Project has already built for this release
+    # (mostly the toolchains and native tools; OE-core's
+    # sstate-mirror-cdn.conf fragment, over HTTPS). Anything not there is
+    # built as usual.
+    BB_HASHSERVE_UPSTREAM = "wss://hashserv.yoctoproject.org/ws"
+    SSTATE_MIRRORS ?= "file://.* https://sstate.yoctoproject.org/all/PATH;downloadfilename=PATH"
     # Keep build directories small; CI runners have finite disk.
     INHERIT += "rm_work"
     # Same artifact formats for every target (flash with bmaptool / run in QEMU).

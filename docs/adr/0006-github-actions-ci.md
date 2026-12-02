@@ -15,7 +15,7 @@ Castmill OS is open source and will be developed in public. Every change must be
   - **larger runners** (Enterprise) for Yocto builds and QEMU tests;
   - a larger runner with a **static IP** that drives the hardware lab remotely through a lab controller, so no self-hosted runners are needed;
   - a protected environment, with required reviewers, for signing.
-- Build caches (sstate, downloads) live in the **GitHub Actions cache**, with the repository limit raised above 10 GB. Only trusted pushes write to it.
+- Build caches (sstate) live in the **GitHub Actions cache**, one per target. Only trusted pushes write to it. GitHub keeps 10 GB per repository, less than all targets need, so builds also use the **Yocto Project's public sstate mirror** for what it has already built.
 - Publish images, SBOMs and checksums as **GitHub Releases**; serve RAUC bundles from object storage/CDN, managed by the Castmill backend.
 
 ## Alternatives considered
