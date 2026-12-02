@@ -24,6 +24,11 @@ on:
         description: "Commit to build (for example a reviewed fork PR head SHA)"
         required: false
         type: string
+      dev-images:
+        description: "Development images for all targets (root login, SSH; for testing hardware, never released)"
+        required: false
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       production-keyring:
@@ -170,11 +175,19 @@ jobs:
         timeout-minutes: 320
         env:
           CONFIG: ${{ matrix.config }}
+          DEV_IMAGES: ${{ inputs.dev-images }}
           CASTMILL_VERSION: ${{ steps.version.outputs.version }}
           DL_DIR: /mnt/yocto/downloads
           SSTATE_DIR: /mnt/yocto/sstate
           KAS_WORK_DIR: /mnt/yocto/kas
         run: |
+          case "$CONFIG" in
+            *kas/dev.yml*) ;;
+            *) if [ "$DEV_IMAGES" = true ]; then
+                 CONFIG="$CONFIG:kas/dev.yml"
+                 echo "Development image (root login, SSH): $CONFIG" >> "$GITHUB_STEP_SUMMARY"
+               fi ;;
+          esac
           pipx install "kas==${KAS_VERSION}"
           runtime_args="-v $RUNNER_TEMP/keys:/keys:ro -e CASTMILL_KEYS_DIR=/keys"
           runtime_args="$runtime_args -e CASTMILL_VERSION=$CASTMILL_VERSION"
@@ -186,7 +199,7 @@ jobs:
         run: df -h / /mnt
 
       - name: Trim the build cache
-        if: always() && github.ref == 'refs/heads/main' && inputs.ref == ''
+        if: always() && github.ref == 'refs/heads/main' && inputs.ref == '' && !inputs.dev-images
         env:
           BUILD_OK: ${{ steps.build.outcome == 'success' }}
         run: |
@@ -205,9 +218,11 @@ jobs:
           fi
           du -sh "$WORK/sstate"
 
+      # Development builds don't save it: the trim would drop the production
+      # images' objects.
       - name: Save build cache (manual builds of main only)
         id: save
-        if: always() && github.ref == 'refs/heads/main' && inputs.ref == ''
+        if: always() && github.ref == 'refs/heads/main' && inputs.ref == '' && !inputs.dev-images
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: |
@@ -250,7 +265,9 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: image-${{ matrix.name }}
+          name: >-
+            image-${{ matrix.name }}${{ inputs.dev-images
+            && !contains(matrix.config, 'kas/dev.yml') && '-dev' || '' }}
           path: ${{ runner.temp }}/out/
           if-no-files-found: error
           retention-days: 14
