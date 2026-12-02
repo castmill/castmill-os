@@ -389,11 +389,17 @@ func (a *Agent) backendTime(ctx context.Context) (time.Time, error) {
 		}
 		return err
 	}
-	resp, err := (&http.Client{Timeout: a.http.Timeout, Transport: tr}).Do(req)
+	// No redirects: the Date must come from the response verified above.
+	client := &http.Client{Timeout: a.http.Timeout, Transport: tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
 	if err != nil {
 		return time.Time{}, err
 	}
 	resp.Body.Close()
+	if resp.TLS == nil {
+		return time.Time{}, errors.New("backend time not received over TLS")
+	}
 	d, err := http.ParseTime(resp.Header.Get("Date"))
 	if err != nil {
 		return time.Time{}, fmt.Errorf("no Date header: %w", err)

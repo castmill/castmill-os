@@ -19,7 +19,8 @@ import (
 
 // futureBackend serves HTTPS with a certificate valid from a week from now
 // (the device clock is behind the certificate's renewal) and the given Date.
-func futureBackend(t *testing.T, ip string, date time.Time) (*httptest.Server, *x509.CertPool) {
+// With redirect set, it redirects there instead.
+func futureBackend(t *testing.T, ip string, date time.Time, redirect ...string) (*httptest.Server, *x509.CertPool) {
 	t.Helper()
 	notBefore := time.Now().Add(7 * 24 * time.Hour)
 	caKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -40,6 +41,9 @@ func futureBackend(t *testing.T, ip string, date time.Time) (*httptest.Server, *
 	leafDER, _ := x509.CreateCertificate(rand.Reader, leaf, ca, &key.PublicKey, caKey)
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Date", date.UTC().Format(http.TimeFormat))
+		if len(redirect) > 0 {
+			http.Redirect(w, r, redirect[0], http.StatusFound)
+		}
 	}))
 	srv.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{leafDER}, PrivateKey: key}}}
 	srv.StartTLS()
@@ -84,6 +88,20 @@ func TestBackendTimeRejected(t *testing.T) {
 		_, other := futureBackend(t, "127.0.0.1", inside)
 		if _, err := clockAgent(srv.URL, other).backendTime(context.Background()); err == nil {
 			t.Fatal("accepted a certificate from another CA")
+		}
+	})
+	t.Run("redirect to plain HTTP", func(t *testing.T) {
+		// The attacker's plain HTTP server answers with its own time.
+		forged := inside.Add(time.Hour).Truncate(time.Second)
+		plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Date", forged.UTC().Format(http.TimeFormat))
+		}))
+		defer plain.Close()
+		want := inside.Truncate(time.Second)
+		srv, roots := futureBackend(t, "127.0.0.1", want, plain.URL)
+		got, err := clockAgent(srv.URL, roots).backendTime(context.Background())
+		if err != nil || !got.Equal(want) {
+			t.Fatalf("backendTime = %v, %v; want the verified response's %v, not %v", got, err, want, forged)
 		}
 	})
 	t.Run("wrong host", func(t *testing.T) {
