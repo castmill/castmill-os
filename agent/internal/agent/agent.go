@@ -32,6 +32,7 @@ import (
 	"github.com/castmill/castmill-os/agent/internal/maintenance"
 	"github.com/castmill/castmill-os/agent/internal/playerlink"
 	"github.com/castmill/castmill-os/agent/internal/rauc"
+	"github.com/castmill/castmill-os/agent/internal/session"
 	"github.com/castmill/castmill-os/agent/internal/state"
 	"github.com/castmill/castmill-os/agent/internal/system"
 	"github.com/castmill/castmill-os/agent/internal/telemetry"
@@ -70,6 +71,8 @@ type Agent struct {
 	displayKick  chan struct{}
 	schedules    map[string]display.Timers
 	displayPower map[string]*state.DisplayState
+	// The displays each schedule switched last (several for a video wall).
+	powerOutputs map[string]string
 
 	gpu map[string]state.GPUState // GPU reports per output
 }
@@ -452,7 +455,9 @@ func (a *Agent) frameWatchdog(ctx context.Context) {
 			disabled[n] = oc.Disabled
 		}
 		a.mu.Unlock()
-		for name, connected := range telemetry.ConnectedOutputs(a.SysRoot) {
+		// One entry per player: a video wall's player runs while any of its
+		// outputs is connected (ADR-0012).
+		for name, connected := range a.layout().PlayerConnected(telemetry.ConnectedOutputs(a.SysRoot)) {
 			rs := a.recovery[name]
 			if rs == nil {
 				rs = &recoveryState{}
@@ -496,6 +501,12 @@ func (a *Agent) frameWatchdog(ctx context.Context) {
 }
 
 // ---- helpers -------------------------------------------------------------------
+
+// layout is the display session's layout: which player shows which outputs
+// (ADR-0012).
+func (a *Agent) layout() session.Layout {
+	return session.Active(a.SysRoot, a.Cfg.DisplayConfigPath())
+}
 
 func osRelease(root string) map[string]string {
 	out := map[string]string{}

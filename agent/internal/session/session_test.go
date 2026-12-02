@@ -23,11 +23,13 @@ func TestConnectors(t *testing.T) {
 }
 
 func TestWestonINI(t *testing.T) {
-	ini := WestonINI([]string{"HDMI-A-1", "HDMI-A-2", "DP-1"}, map[string]api.OutputConfig{
+	conns := []string{"HDMI-A-1", "HDMI-A-2", "DP-1"}
+	d := Display{Outputs: map[string]api.OutputConfig{
 		"HDMI-A-1": {Mode: "1920x1080@60", Transform: "rotate-90", Scale: 1},
 		"HDMI-A-2": {Mode: "1920x1080\nname=evil", Transform: "sideways"},
 		"DP-1":     {Disabled: true},
-	})
+	}}
+	ini := WestonINI(conns, d, Plan(t.TempDir(), conns, d))
 	for _, want := range []string{
 		"shell=kiosk", "idle-time=0", "require-input=false",
 		"[output]\nname=HDMI-A-1\nmode=1920x1080@60\ntransform=rotate-90\nscale=1\napp-ids=castmill-output-HDMI-A-1\n",
@@ -40,12 +42,5 @@ func TestWestonINI(t *testing.T) {
 	}
 	if strings.Contains(ini, "evil") {
 		t.Fatal("unvalidated value written to weston.ini")
-	}
-}
-
-func TestDisabled(t *testing.T) {
-	got := Disabled(map[string]api.OutputConfig{"DP-1": {Disabled: true}, "HDMI-A-1": {}, "x y": {Disabled: true}})
-	if len(got) != 1 || got[0] != "DP-1" {
-		t.Fatalf("got %v", got)
 	}
 }

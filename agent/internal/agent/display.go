@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/castmill/castmill-os/agent/internal/config"
@@ -109,12 +110,28 @@ func (a *Agent) applySchedules(now time.Time) {
 	now = now.In(loc)
 
 	a.mu.Lock()
+	n := len(a.schedules)
+	a.mu.Unlock()
+	if n == 0 {
+		return
+	}
+	l := a.layout()
+
+	a.mu.Lock()
+	if a.powerOutputs == nil {
+		a.powerOutputs = map[string]string{}
+	}
 	type job struct {
 		output string
 		on     bool
 	}
 	var jobs []job
 	for output, t := range a.schedules {
+		// The other displays of a video wall follow the wall's schedule;
+		// their own schedules apply again once the wall is cleared.
+		if owner, ok := l.Owner[output]; ok && owner != output {
+			continue
+		}
 		p := a.displayPower[output]
 		if p == nil {
 			p = &state.DisplayState{}
@@ -127,7 +144,14 @@ func (a *Agent) applySchedules(now time.Time) {
 		if t.Empty() && p.Power != state.PowerOff {
 			delete(a.schedules, output) // no schedule, and we didn't switch it off
 			delete(a.displayPower, output)
+			delete(a.powerOutputs, output)
 			continue
+		}
+		// A wall formed or cleared: the displays this schedule switches
+		// changed, and their state is unknown.
+		if key := strings.Join(l.Outputs(output), " "); a.powerOutputs[output] != key {
+			a.powerOutputs[output] = key
+			p.Power = ""
 		}
 		if p.Power == want && (p.Error == "" || now.Before(p.RetryAt)) {
 			continue
@@ -141,7 +165,9 @@ func (a *Agent) applySchedules(now time.Time) {
 	a.mu.Unlock()
 
 	for _, j := range jobs {
-		method, err := a.display.SetPower(j.output, j.on)
+		// A video wall's schedule comes from its player and switches all of
+		// its displays (ADR-0012).
+		method, err := a.setPower(l.Outputs(j.output), j.on)
 		a.mu.Lock()
 		p := a.displayPower[j.output]
 		if p == nil {
@@ -166,4 +192,42 @@ func (a *Agent) applySchedules(now time.Time) {
 			a.Log.Warn("display not switched by schedule", "output", j.output, "power", st.Power, "err", st.Error)
 		}
 	}
+}
+
+// setPower switches the displays of one player (several for a video wall).
+// ErrUnsupported only when no display can be switched at all; other
+// failures, including a wall switched in part, are retried sooner.
+func (a *Agent) setPower(outputs []string, on bool) (string, error) {
+	if len(outputs) == 1 {
+		return a.display.SetPower(outputs[0], on)
+	}
+	var method string
+	var errs []error
+	for _, o := range outputs {
+		m, err := a.display.SetPower(o, on)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", o, err))
+			continue
+		}
+		method = m
+	}
+	return method, wallPowerError(len(outputs), errs)
+}
+
+// wallPowerError is the result of switching n displays with errs failing.
+func wallPowerError(n int, errs []error) error {
+	if len(errs) == 0 {
+		return nil
+	}
+	err := errors.Join(errs...)
+	unsupported := 0
+	for _, e := range errs {
+		if errors.Is(e, display.ErrUnsupported) {
+			unsupported++
+		}
+	}
+	if unsupported == n {
+		return err
+	}
+	return fmt.Errorf("%d of %d displays not switched: %v", len(errs), n, err)
 }

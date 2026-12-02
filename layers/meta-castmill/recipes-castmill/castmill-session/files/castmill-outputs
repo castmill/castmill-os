@@ -1,17 +1,60 @@
 #!/bin/sh
-# Start one player per connected output; stop players on disconnected or
-# disabled outputs. Runs as root: after the session starts and on DRM hotplug.
+# Start the players whose outputs are connected; stop the others. Runs as
+# root: after the session starts and on DRM hotplug.
+#
+# `castmill-agent session-config players` prints one line per player: the
+# output it is named after, then the other outputs of its video wall
+# (ADR-0012). A player runs while any of its outputs is connected. Outputs
+# that are disabled, or part of a wall without being its first, have no line.
 systemctl -q is-active castmill-session.service || exit 0
-disabled="$(/usr/bin/castmill-agent session-config disabled 2>/dev/null)"
-for c in /sys/class/drm/card*-*; do
-    [ -r "$c/status" ] || continue
-    name="${c##*/}"
-    name="${name#*-}"
-    case "$name" in *[!A-Za-z0-9_.-]*) continue ;; esac
-    unit="castmill-player@$name.service"
-    if [ "$(cat "$c/status")" = connected ] && ! echo "$disabled" | grep -qx "$name"; then
-        systemctl --no-block start "$unit"
-    elif systemctl -q is-active "$unit"; then
-        systemctl --no-block stop "$unit"
-    fi
+# Without the list (it shouldn't fail), fall back to one player per output.
+players="$(/usr/bin/castmill-agent session-config players)" || players=ALL
+
+connected() {
+    for s in /sys/class/drm/card*-"$1"/status; do
+        [ "$(cat "$s" 2>/dev/null)" = connected ] && return 0
+    done
+    return 1
+}
+
+states() { cat /sys/class/drm/card*-*/status 2>/dev/null; }
+
+apply() {
+    for c in /sys/class/drm/card*-*; do
+        [ -r "$c/status" ] || continue
+        name="${c##*/}"
+        name="${name#*-}"
+        case "$name" in *[!A-Za-z0-9_.-]*) continue ;; esac
+        unit="castmill-player@$name.service"
+        line=""
+        if [ "$players" = ALL ]; then
+            line="$name"
+        else
+            while read -r first rest; do
+                [ "$first" = "$name" ] && line="$first $rest"
+            done <<EOF
+$players
+EOF
+        fi
+        run=no
+        for o in $line; do
+            connected "$o" && run=yes
+        done
+        if [ "$run" = yes ]; then
+            systemctl --no-block start "$unit"
+        elif systemctl -q is-active "$unit"; then
+            systemctl --no-block stop "$unit"
+        fi
+    done
+}
+
+# A hotplug while this runs only merges into the running start job, so
+# repeat until the connectors stop changing (several screens switched on
+# at once).
+i=0
+while [ $i -lt 10 ]; do
+    before="$(states)"
+    apply
+    [ "$(states)" = "$before" ] && break
+    i=$((i + 1))
 done
