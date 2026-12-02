@@ -26,11 +26,13 @@ A QEMU window opens (the VM has two virtual screens) and the serial console stay
 
 ## Hardware (x86-64 mini PC, Raspberry Pi 5)
 
-Flash the image to a USB stick (x86-64; boot the PC from it, there's no installer yet) or an SD card or NVMe drive (Pi 5). Check the device name first:
+x86-64: write the [installer stick](install/intel-x86-64.md) and install, or write the image itself to a USB 3 stick of 8 GB or more and boot the PC from it: it runs from the stick and leaves the internal disk alone. Don't boot such a stick on a PC that already has Castmill OS installed (both disks would have the same partition IDs). Pi 5: an SD card or NVMe drive. Check the device name first:
 
 ```sh
 sudo bmaptool copy castmill-os-image-<machine>.rootfs.wic.zst /dev/<disk>
 ```
+
+For a root shell (`castmill-agent status`, video walls), use a [development image](development.md#development-images-for-hardware).
 
 Wi-Fi: put a `castmill.conf` with a `[network.wifi]` section on the boot partition before the first boot (see [spec 08](specs/08-installation-and-provisioning.md)). Ethernet works without configuration.
 
@@ -47,6 +49,10 @@ Wi-Fi: put a `castmill.conf` with a `[network.wifi]` section on the boot partiti
 | Wi-Fi from `castmill.conf` on the boot partition | – | ✓ | ✓ |
 | Unplug the network: content keeps playing, the device recovers when it's back | ✓ | ✓ | ✓ |
 | Display hotplug: unplug and replug a screen | – | ✓ | ✓ |
+| One pincode per physical screen, none for virtual outputs (`Writeback-N` on the Pi 5) | ✓ | ✓ | ✓ |
+| Several screens switched on at once: each gets a player | ✓ | ✓ | – |
+| [Video walls](operate/video-walls.md): 2×2, 2×1 next to independent screens, a cell unplugged and replugged | ✓ | ✓ | – |
+| Clock without NTP (UDP 123 blocked): the device sets it from Castmill and connects | ✓ | ✓ | ✓ |
 | Power cut during boot: the device comes back | ✓ | ✓ | ✓ |
 | Update and rollback ([development guide](development.md#test-an-update-and-a-rollback)) | ✓ | ✓ | – |
 

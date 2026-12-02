@@ -27,4 +27,11 @@ At the next boot `castmill-data-setup` deletes the flag and recreates `data`, an
 Put a new [`castmill.conf`](../setup/castmill-conf.md) next to the `factory-reset` file: the reset runs first, then the new configuration is applied.
 :::
 
-Remote factory reset from the Castmill dashboard is planned.
+## Take back a screen paired by someone else
+
+A screen belongs to whoever enters its pincode first. If someone else paired it, reset the device as above: it comes back with a new device ID and new pincodes, and the other account is left with a device that never connects again. Without a computer to edit the boot partition:
+
+- **Intel mini PC:** reinstall with the [installer stick](../install/intel-x86-64.md). It replaces the whole disk, `data` included.
+- **Raspberry Pi:** flash the SD card or SSD again.
+
+Remote factory reset from the Castmill dashboard is planned. It only helps the account the device is paired to, so it doesn't replace a reset at the device.
