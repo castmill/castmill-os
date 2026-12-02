@@ -19,6 +19,10 @@ brew install qemu zstd gh
 gh auth login
 ```
 
+## Development images for hardware
+
+The images of x86-64 and the Raspberry Pi 5 are production images: no login at all. To test hardware with a root shell, start *Actions > build > Run workflow* with **Development images** ticked. Every target is then built with `kas/dev.yml` (root login on the console and over SSH without a password, debug tools, development update keys), and the artifacts are called `image-<target>-dev`. Such a build doesn't save the build cache. Never put development images on screens in production.
+
 ## Run the development VM
 
 ```sh
