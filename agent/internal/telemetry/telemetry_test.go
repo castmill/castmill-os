@@ -72,6 +72,7 @@ func TestConnectedOutputs(t *testing.T) {
 	write(t, root, "sys/class/drm/card0-HDMI-A-1/status", "connected\n")
 	write(t, root, "sys/class/drm/card0-HDMI-A-2/status", "disconnected\n")
 	write(t, root, "sys/class/drm/card1-Virtual-1/status", "connected\n")
+	write(t, root, "sys/class/drm/card1-Writeback-2/status", "connected\n")
 	got := ConnectedOutputs(root)
 	if !got["HDMI-A-1"] || got["HDMI-A-2"] || !got["Virtual-1"] || len(got) != 3 {
 		t.Fatalf("got %v", got)

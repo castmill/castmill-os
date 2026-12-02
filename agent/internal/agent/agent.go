@@ -321,6 +321,23 @@ func (a *Agent) probe(ctx context.Context) error {
 	}
 	resp, err := a.http.Do(req)
 	if err != nil {
+		var cie x509.CertificateInvalidError
+		if errors.As(err, &cie) && cie.Reason == x509.Expired && !system.TimeTrusted(a.Cfg.Paths.RunDir) {
+			// The clock is so far off that the certificate looks expired or
+			// not yet valid (no battery-backed clock, NTP blocked, the
+			// certificate renewed since the clock was last right).
+			d, terr := a.backendTime(ctx)
+			if terr != nil {
+				a.Log.Warn("clock from backend", "err", terr)
+				return err
+			}
+			if terr := system.SetClockFromBackend(a.Cfg.Paths.RunDir, d); terr != nil {
+				a.Log.Warn("clock from backend", "err", terr)
+				return err
+			}
+			a.Log.Info("clock set from the backend's Date header", "time", d)
+			return a.probe(ctx)
+		}
 		return err
 	}
 	resp.Body.Close()
@@ -333,6 +350,64 @@ func (a *Agent) probe(ctx context.Context) error {
 		return fmt.Errorf("backend answered HTTP %d", resp.StatusCode)
 	}
 	return nil
+}
+
+// backendTime gets the time from the backend's Date header when the clock
+// is too far off for the normal TLS check. The certificate chain and host
+// name are still verified, as of the middle of the certificate's validity,
+// and the time is only accepted inside that validity.
+func (a *Agent) backendTime(ctx context.Context) (time.Time, error) {
+	base, ok := a.http.Transport.(*http.Transport)
+	if !ok {
+		return time.Time{}, errors.New("no HTTP transport")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, a.PlayerURL(), nil)
+	if err != nil {
+		return time.Time{}, err
+	}
+	host := req.URL.Hostname()
+	tr := base.Clone()
+	defer tr.CloseIdleConnections()
+	roots := base.TLSClientConfig.RootCAs
+	var leaf *x509.Certificate
+	tr.TLSClientConfig.InsecureSkipVerify = true // verified below, at the certificate's own time
+	tr.TLSClientConfig.VerifyConnection = func(cs tls.ConnectionState) error {
+		if len(cs.PeerCertificates) == 0 {
+			return errors.New("no certificate")
+		}
+		c := cs.PeerCertificates[0]
+		inter := x509.NewCertPool()
+		for _, ic := range cs.PeerCertificates[1:] {
+			inter.AddCert(ic)
+		}
+		_, err := c.Verify(x509.VerifyOptions{
+			Roots: roots, Intermediates: inter, DNSName: host,
+			CurrentTime: c.NotBefore.Add(c.NotAfter.Sub(c.NotBefore) / 2),
+		})
+		if err == nil {
+			leaf = c
+		}
+		return err
+	}
+	// No redirects: the Date must come from the response verified above.
+	client := &http.Client{Timeout: a.http.Timeout, Transport: tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
+	if err != nil {
+		return time.Time{}, err
+	}
+	resp.Body.Close()
+	if resp.TLS == nil {
+		return time.Time{}, errors.New("backend time not received over TLS")
+	}
+	d, err := http.ParseTime(resp.Header.Get("Date"))
+	if err != nil {
+		return time.Time{}, fmt.Errorf("no Date header: %w", err)
+	}
+	if leaf == nil || d.Before(leaf.NotBefore) || d.After(leaf.NotAfter) {
+		return time.Time{}, fmt.Errorf("server time %s outside its certificate's validity", d.UTC().Format(time.RFC3339))
+	}
+	return d, nil
 }
 
 // ---- updates -----------------------------------------------------------------
