@@ -10,19 +10,19 @@ Every Castmill OS update bundle is signed, and a device only installs bundles wh
 | **Root certificate** | The public half of the root CA. | `layers/meta-castmill/files/keys/production-keyring.pem` in this repository |
 | **Signing key** | Signs the bundles of each release. Valid for 2 years. | GitHub secrets `CASTMILL_PROD_RAUC_KEY` and `CASTMILL_PROD_RAUC_CERT` in the protected **production-signing** environment |
 
-Before tagging, start a build of `main` (*Actions → build → Run workflow*): it checks that every image builds, and refreshes the build cache the release starts from (caches saved by a tag can't be used by other tags).
-
-A release (`release.yml`, started by a `vX.Y.Z` tag):
+Releases are automatic: `release.yml` runs on every push to `main`. If the commits since the last release call for one (`scripts/next-version.sh`, see [CONTRIBUTING.md](../CONTRIBUTING.md#versioning)), it releases the next version:
 
 1. **build** builds all targets. Images trust only the root certificate; bundles are signed with the development key for now.
 2. **sign** waits for a maintainer's approval, then re-signs every bundle with the production key (`rauc resign`) and checks it against the root certificate. It's the only job that can read the production signing key, and it runs no build code.
-3. **publish** creates the GitHub release with the production-signed bundles.
+3. **publish** creates the GitHub release and its tag `vX.Y.Z` with the production-signed bundles.
+
+Nobody tags by hand. Until a maintainer approves **sign**, the release waits; merges in the meantime are released together by the next run. To skip a release, reject the approval.
 
 ## One-time setup
 
 You need `openssl` and the GitHub CLI (`gh`) on your own computer.
 
-1. **Create the GitHub environment.** In the repository's *Settings → Environments*, create `production-signing`. Add yourself (and your partner) as **required reviewers**, and limit it to tags matching `v*`.
+1. **Create the GitHub environment.** In the repository's *Settings → Environments*, create `production-signing`. Add yourself (and your partner) as **required reviewers**, and limit its deployment branches to `main`.
 2. **Create the keys:**
 
    ```sh

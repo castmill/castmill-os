@@ -14,12 +14,12 @@ The repository is hosted on **GitHub** (Enterprise Cloud organization). **GitHub
 
 ## Versioning
 
-- OS version: [Semantic Versioning 2.0.0](https://semver.org/) `MAJOR.MINOR.PATCH`, starting at `0.1.0`. Git tags `vX.Y.Z`; release candidates `vX.Y.Z-rc.N`.
+- OS version: [Semantic Versioning 2.0.0](https://semver.org/) `MAJOR.MINOR.PATCH`, starting at `0.1.0`. Git tags `vX.Y.Z`, created by the automatic release (earlier release candidates were `vX.Y.Z-rc.N`).
   - **MAJOR:** breaking changes for devices or integrators, for example an incompatible device API, a disk layout change that needs a reinstall, a `castmill.conf` format change, or dropping supported hardware.
   - **MINOR:** new features, new hardware support, Electron/Chromium feature upgrades.
   - **PATCH:** bug fixes and security fixes only.
   - While the version is `0.y.z`, breaking changes bump MINOR. `1.0.0` is the v1.0 release from the roadmap.
-- The next version follows from the [Conventional Commits](https://www.conventionalcommits.org/) since the last tag: `feat` → MINOR, `fix` → PATCH, `!` or a `BREAKING CHANGE:` footer → MAJOR (see [CONTRIBUTING.md](../../CONTRIBUTING.md#commit-messages)).
+- The next version follows from the [Conventional Commits](https://www.conventionalcommits.org/) since the last tag (`scripts/next-version.sh`): `feat` → MINOR; `fix`, `perf`, `build`, `revert` → PATCH; `!` or a `BREAKING CHANGE:` footer → MAJOR; a `Release-As: X.Y.Z` footer sets it. Commits that don't change the images (`docs`, `ci`, `test`, `chore`) release nothing (see [CONTRIBUTING.md](../../CONTRIBUTING.md#versioning)).
 - Untagged builds get a pre-release version from `scripts/version.sh`, for example `0.1.1-dev.5.g1a2b3c4` (5 commits after `v0.1.0`). Pre-release identifiers instead of `+build` metadata keep the version valid in `os-release`.
 - The image manifest records the Electron, player, kernel and Mesa versions. Components in this repository (`castmill-agent`, the kiosk shell) carry their own SemVer versions.
 - Branches: `main` (development) and `release/X.Y` (maintenance for security and patch releases of `X.Y`).
@@ -58,17 +58,17 @@ The repository is public and open to outside contributions, so untrusted code mu
 | Workflow | Trigger | Runner | What it does |
 |---|---|---|---|
 | `checks.yml` ✅ | every PR, push | standard | Markdown link check, `actionlint`, `zizmor`, yamllint, shellcheck, kas config resolution (later: agent unit tests); Conventional Commits + DCO sign-off on PR commits (`scripts/check-commits.sh`); to add: `reuse lint` |
-| `build.yml` ✅ | called by `release.yml`, manual (a branch, or a reviewed fork PR's SHA). Not on every push or PR: a build takes hours, and `checks.yml` guards every change | larger runners (standard for now) | kas build per target (`x86-64`, `rpi5`, `vm-arm64` dev image); images, RAUC bundles + SBOM uploaded as workflow artifacts. Runs on standard runners (x86-64 and arm64) until the larger runners exist (repository variable `CASTMILL_LARGER_RUNNERS=true`); a cold build may need two runs, since the shared-state cache is saved even when a run hits the time limit. Only manual builds of `main` save the cache (GitHub scopes caches by ref; every ref can restore `main`'s), so a build of `main` comes before each release tag. |
+| `build.yml` ✅ | called by `release.yml`, manual (a branch, or a reviewed fork PR's SHA). Not on every push or PR: a build takes hours, and `checks.yml` guards every change | larger runners (standard for now) | kas build per target (`x86-64`, `rpi5`, `vm-arm64` dev image); images, RAUC bundles + SBOM uploaded as workflow artifacts. Runs on standard runners (x86-64 and arm64) until the larger runners exist (repository variable `CASTMILL_LARGER_RUNNERS=true`); a cold build may need two runs, since the shared-state cache is saved even when a run hits the time limit. Only builds of `main` (releases and manual runs) save the cache (GitHub scopes caches by ref; every ref can restore `main`'s). |
 | `qemu-test.yml` | after `build.yml` | larger runners (KVM) | Boot the x86-64 image in QEMU: health check, A/B update, forced rollback, power-cut simulation |
 | `nightly.yml` | schedule (daily) | larger runners (static IP for the lab) | Full build from `main` → `nightly` channel → hardware lab suites |
-| `release.yml` ✅ (initial) | tag `vX.Y.Z[-rc.N]` | larger runners → standard | Builds all targets with images that trust only the production root CA, re-signs the bundles with the production key in the protected `sign` job, writes a CVE report per image (`scripts/cve-report.sh`), and publishes a GitHub pre-release (images, bundles, `manifest.json`, SBOMs, CVE reports, `SHA256SUMS`). Test gates and attestations come before v1.0. |
+| `release.yml` ✅ (initial) | every push to `main`; releases only when the commits call for a new version (`scripts/next-version.sh`). Maintenance branches (`release/X.Y`) need their own version lines first, so two branches never pick the same tag | larger runners → standard | Builds all targets with images that trust only the production root CA, re-signs the bundles with the production key in the protected `sign` job, writes a CVE report per image (`scripts/cve-report.sh`), and publishes a GitHub release with its tag `vX.Y.Z` (a pre-release until 1.0; images, bundles, `manifest.json`, SBOMs, CVE reports, `SHA256SUMS`). Test gates and attestations come before v1.0. |
 | `cve-watch.yml` | schedule (daily) | GitHub-hosted | Compares the latest release's SBOM against new CVEs; opens an issue if critical |
 | `bump-deps.yml` | schedule (weekly) | GitHub-hosted | Opens PRs for new Yocto layer revisions and Electron releases (Dependabot handles action versions) |
 
 ### Release pipeline (`release.yml`)
 
 ```
-tag vX.Y.Z(-rc.N)
+push to main ─► next version from the commits (none → stop)
    │
    ├─ 1. Build (or promote the exact artifacts already tested in nightly/RC, by content hash)
    ├─ 2. QEMU tests + hardware lab suites (required for release)
