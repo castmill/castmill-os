@@ -1,5 +1,9 @@
-# Release: tag vX.Y.Z (or vX.Y.Z-rc.N) -> build every target -> GitHub
-# pre-release with images, RAUC bundles, SBOMs, CVE reports and SHA256SUMS.
+# Release, automatic on every push to main (and release/X.Y): when the
+# commits since the last release need one (scripts/next-version.sh: feat,
+# fix, perf, build, revert or a breaking change), build every target -> GitHub
+# release vX.Y.Z with images, RAUC bundles, SBOMs, CVE reports and
+# SHA256SUMS. The tag is created when the release is published. Pushes with
+# only docs, CI, tests or chores release nothing.
 #
 # Images trust only the production root CA. Bundles are built signed with the
 # development key and re-signed with the production key by the "sign" job,
@@ -10,19 +14,51 @@ name: release
 
 on:
   push:
-    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+    branches: [main, "release/**"]
+
+# One release at a time per branch; merges during a release are released
+# together by the next run.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Next version
+        id: next
+        run: |
+          v="$(scripts/next-version.sh)"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if [ -n "$v" ]; then
+            echo "Releasing Castmill OS $v"
+          else
+            echo "Nothing to release: only docs, CI, tests or chores since the last release."
+          fi >> "$GITHUB_STEP_SUMMARY"
+
   build:
+    needs: version
+    if: needs.version.outputs.version != ''
     permissions:
       contents: read
       actions: write  # build.yml replaces each target's build cache
     uses: ./.github/workflows/build.yml  # zizmor: ignore[self-repository] actionlint lacks $/ support
     with:
       production-keyring: true
+      version: ${{ needs.version.outputs.version }}
     secrets:
       CASTMILL_DEV_RAUC_KEY: ${{ secrets.CASTMILL_DEV_RAUC_KEY }}
       CASTMILL_DEV_RAUC_CERT: ${{ secrets.CASTMILL_DEV_RAUC_CERT }}
@@ -139,7 +175,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [build, sign, cve-report]
+    needs: [version, build, sign, cve-report]
     runs-on: ubuntu-latest
     permissions:
       contents: write  # create the GitHub release
@@ -172,7 +208,7 @@ jobs:
       # Release manifest for Castmill's OS updates (ADR-0010).
       - name: Manifest
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: v${{ needs.version.outputs.version }}
           REPO: ${{ github.repository }}
         run: python3 scripts/release-manifest.py dist "$TAG" "$REPO"
 
@@ -182,17 +218,26 @@ jobs:
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
 
-      - name: Create pre-release
+      # Creates the tag on the built commit. Until 1.0, every release is a
+      # pre-release.
+      - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
+          TAG: v${{ needs.version.outputs.version }}
         run: |
           notes="$RUNNER_TEMP/notes.md"
-          cat > "$notes" <<'MD'
-          > **Pre-release for testing.** Update bundles are signed with the Castmill OS
-          > production key and these images only accept production-signed updates.
-          > The vm-arm64 image is a development image (SSH, root login).
+          kind=()
+          : > "$notes"
+          case "$TAG" in
+            v0.*|*-*)
+              kind=(--prerelease)
+              printf '> **Pre-release for testing.**\n\n' > "$notes" ;;
+          esac
+          cat >> "$notes" <<'MD'
+          Update bundles are signed with the Castmill OS production key and these
+          images only accept production-signed updates. The vm-arm64 image is a
+          development image (SSH, root login).
 
           Intel/x86-64 PCs: write `castmill-os-installer-genericx86-64.img.xz` to a USB
           stick (Raspberry Pi Imager, balenaEtcher, Rufus) and boot the PC from it.
@@ -202,5 +247,5 @@ jobs:
           Security: each image has an SBOM (`.spdx.json`) and a CVE report from the
           release day (`.cve.txt`, and `.cve.json` in Yocto's cve-check format).
           MD
-          gh release create "$TAG" dist/* --prerelease --title "Castmill OS ${TAG#v}" \
-            --notes-file "$notes" --generate-notes
+          gh release create "$TAG" dist/* "${kind[@]}" --target "$GITHUB_SHA" \
+            --title "Castmill OS ${TAG#v}" --notes-file "$notes" --generate-notes

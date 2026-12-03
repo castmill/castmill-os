@@ -5,9 +5,8 @@
 # "ref"). Every change is guarded by the fast checks of checks.yml.
 #
 # Build cache: GitHub scopes caches by ref, and every ref can restore the
-# default branch's. So only manual runs on main save it (trusted code, no
-# "ref" input). Before tagging a release, run this workflow on main: it
-# checks the images and refreshes the cache the release build starts from.
+# default branch's. So only builds of main save it (trusted code: releases,
+# and manual runs without "ref" or development images).
 #
 # Runners: standard GitHub-hosted runners (x86-64 and arm64, free for public
 # repositories) by default. A cold build is close to their 6-hour limit, so
@@ -36,6 +35,11 @@ on:
         required: false
         type: boolean
         default: false
+      version:
+        description: "Version to build (releases); default: scripts/version.sh"
+        required: false
+        type: string
+        default: ""
     secrets:
       CASTMILL_DEV_RAUC_KEY:
         required: false
@@ -92,9 +96,12 @@ jobs:
 
       - name: Version
         id: version
+        env:
+          RELEASE: ${{ inputs.version }}
         run: |
-          # SemVer: vX.Y.Z tags give release versions; other commits a -dev pre-release.
-          v="$(scripts/version.sh)"
+          # SemVer: releases get theirs from release.yml; other commits a -dev
+          # pre-release.
+          v="${RELEASE:-$(scripts/version.sh)}"
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "Castmill OS version: $v" >> "$GITHUB_STEP_SUMMARY"
 
@@ -113,7 +120,7 @@ jobs:
           mkdir -p "$WORK/sstate" "$WORK/downloads" "$WORK/kas"
           df -h / /mnt
 
-      # Yocto build cache: one entry per target, replaced by every manual
+      # Yocto build cache: one entry per target, replaced by every
       # build of main (see the top of this file); other builds restore it
       # (sstate only; the downloads directory is saved empty, see below).
       # A target's cache is about 7 GB; the repository's cache limit is
@@ -223,7 +230,7 @@ jobs:
 
       # Development builds don't save it: the trim would drop the production
       # images' objects.
-      - name: Save build cache (manual builds of main only)
+      - name: Save build cache (builds of main only)
         id: save
         if: always() && github.ref == 'refs/heads/main' && inputs.ref == '' && !inputs.dev-images
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0

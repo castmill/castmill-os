@@ -46,6 +46,8 @@ jobs:
         run: sh scripts/test-tryboot.sh
       - name: Release manifest
         run: python3 scripts/test-release-manifest.py
+      - name: Next release version
+        run: scripts/test-next-version.sh
       - name: actionlint
         run: |
           go install "github.com/rhysd/actionlint/cmd/actionlint@v${ACTIONLINT_VERSION}"

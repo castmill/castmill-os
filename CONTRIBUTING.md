@@ -51,7 +51,15 @@ CI checks every commit of a pull request (`scripts/check-commits.sh`). Run it lo
 
 ## Versioning
 
-Castmill OS releases follow [Semantic Versioning 2.0.0](https://semver.org/) (see [spec 10](docs/specs/10-build-release-testing.md#versioning)). The commit types decide the next version: `feat` → minor, `fix` → patch, a breaking change → major (minor while the version is `0.y.z`). `scripts/version.sh` prints the version of the current commit.
+Castmill OS releases follow [Semantic Versioning 2.0.0](https://semver.org/) (see [spec 10](docs/specs/10-build-release-testing.md#versioning)). Releases are automatic: every push to `main` that needs one is released (`release.yml`). The commit types since the last release decide the next version (`scripts/next-version.sh`):
+
+- `feat` → minor;
+- `fix`, `perf`, `build`, `revert` → patch (they change the images);
+- a breaking change (`!` or a `BREAKING CHANGE:` footer) → major, or minor while the version is `0.y.z`;
+- only `docs`, `ci`, `test`, `chore`, `style`, `refactor` → no release;
+- a `Release-As: X.Y.Z` footer → exactly that version, for example `Release-As: 1.0.0` for v1.0.
+
+`scripts/version.sh` prints the version of the current commit.
 
 ## Third-party code
 
@@ -62,7 +70,7 @@ Castmill OS releases follow [Semantic Versioning 2.0.0](https://semver.org/) (se
 ## Pull requests
 
 - Keep pull requests focused on one change.
-- CI checks (`checks.yml`) must pass; they take minutes. Image builds take hours and run for releases; a maintainer starts one for a pull request that needs an image to test (after review for forks).
+- CI checks (`checks.yml`) must pass; they take minutes. Image builds run for releases (automatically after merging) and on demand: a maintainer starts one for a pull request that needs an image to test (after review for forks).
 - Update the relevant spec or ADR when you change behaviour.
 
 ## Development
