@@ -1,4 +1,4 @@
-# Release, automatic on every push to main (and release/X.Y): when the
+# Release, automatic on every push to main: when the
 # commits since the last release need one (scripts/next-version.sh: feat,
 # fix, perf, build, revert or a breaking change), build every target -> GitHub
 # release vX.Y.Z with images, RAUC bundles, SBOMs, CVE reports and
@@ -14,12 +14,14 @@ name: release
 
 on:
   push:
-    branches: [main, "release/**"]
+    # Only main: maintenance branches (release/X.Y) would need their own
+    # version lines so that two branches never pick the same tag.
+    branches: [main]
 
-# One release at a time per branch; merges during a release are released
-# together by the next run.
+# One release at a time; merges during a release are released together by
+# the next run.
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 permissions:
@@ -42,6 +44,11 @@ jobs:
         id: next
         run: |
           v="$(scripts/next-version.sh)"
+          # Tags are repository-wide: never build a release that can't be published.
+          if [ -n "$v" ] && git rev-parse -q --verify "refs/tags/v$v" > /dev/null; then
+            echo "::error::Tag v$v already exists."
+            exit 1
+          fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
           if [ -n "$v" ]; then
             echo "Releasing Castmill OS $v"

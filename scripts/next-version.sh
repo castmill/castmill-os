@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Print the version to release for HEAD, or nothing if there's nothing to
-# release. Used by release.yml on every push to main (and release/X.Y).
+# release. Used by release.yml on every push to main.
 #
 # The Conventional Commits since the last release tag decide it
 # (CONTRIBUTING.md#versioning):
@@ -16,7 +16,9 @@ set -euo pipefail
 
 semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$'
 
-if last="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' 2>/dev/null)"; then
+# --first-parent: the last release of this branch, not a tag on a branch
+# merged into it.
+if last="$(git describe --tags --abbrev=0 --first-parent --match 'v[0-9]*.[0-9]*.[0-9]*' 2>/dev/null)"; then
   range="$last..HEAD"
 else
   last="v0.0.0"
