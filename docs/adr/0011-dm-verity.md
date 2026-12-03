@@ -1,6 +1,6 @@
 # ADR-0011: dm-verity on the system slots
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-11-29
 - Resolves: SEC-001 ("integrity-verified (dm-verity) at runtime", [spec 01](../specs/01-vision-and-requirements.md)); roadmap v0.4
 
@@ -49,7 +49,9 @@ On the Pi the power-cut handling doesn't change: the handler already writes the 
 
 **5. A slot without verity parameters boots as before.** If a slot has no `slot-<X>.cfg` (UEFI) or no `dm-mod.create` in its `cmdline.txt` (Pi), it boots with `root=PARTUUID=…` (on UEFI with the kernel from the slot, so without the protection described in the threat model). That is how devices move from 0.3 (see Consequences). Once no device needs it, a later release can refuse to boot without verity.
 
-**6. Corruption reboots, and boot counting falls back.** `restart_on_corruption` reboots when a read fails verification. During a trial boot, GRUB's attempts or the Pi's tryboot then go back to the previous slot (REL-001). On UEFI the same holds for a committed slot when the corrupted blocks are read during boot: the health check marks the booted slot good on every boot (which resets GRUB's attempts), so a slot that reboots before that moves to the other slot after 3 boots. Corruption in a file read only later (a reboot loop after the health check) isn't caught this way; the agent could count verity reboots (`dm-verity` logs them) and mark the slot bad. The Pi firmware only falls back during a trial boot, so a committed, corrupted slot would keep rebooting. Closing that gap (for example a boot counter in the Pi's boot partition) is left for the Pi hardware tests.
+**6. Corruption reboots, and boot counting falls back.** `restart_on_corruption` reboots when a read fails verification. During a trial boot, GRUB's attempts or the Pi's tryboot then go back to the previous slot (REL-001). On UEFI the same holds for a committed slot when the corrupted blocks are read during boot: the health check marks the booted slot good on every boot (which resets GRUB's attempts), so a slot that reboots before that moves to the other slot after 3 boots.
+
+A reboot after the health check, for example corruption in a file read later, resets GRUB's attempts every time, and the Pi firmware only falls back during a trial boot. So the health check also counts each slot's boots that end within 15 minutes (`agent/internal/health/bootloop.go`; the periodic report resets the count once the system has run that long). After 3 in a row it marks the slot bad and reboots into the other one, if that slot is good and holds a system (slot A always does; slot B once an update installed it). This works on both platforms, whatever the cause of the reboots. It can't help on the Pi when a committed slot fails before the health check runs: the firmware keeps booting it. Closing that gap needs the firmware or an initramfs and is left for the Pi hardware tests; forward error correction (Alternatives) would make it rarer.
 
 **7. ext4 stays; erofs is measured first.** erofs would make slots smaller (compression), but compressed blocks change more between versions, which works against adaptive updates (`block-hash-index`). v0.4 measures both (image size, update download size, boot time) before switching.
 
@@ -70,10 +72,10 @@ On the Pi the power-cut handling doesn't change: the handler already writes the 
   - Re-flashing with a 0.4 image gives verity on slot A right away. Slot B stays empty in the disk image (as today; writing it would double the image), so the first update fills it with verity, and from then on both slots have verity.
 - **Slot size:** the hash tree is about 0.8% of the filesystem (sha256, 4 KiB blocks). The ext4 image plus the tree must fit `CASTMILL_SLOT_SIZE`; the build checks it.
 - **Kernel:** `CONFIG_DM_INIT=y` (and `CONFIG_DM_VERITY=y`, already set).
-- **Agent:** a `verity open|close` subcommand for the handlers. Reading the boot files through verity checks only the blocks they use, so it adds little to the installation.
+- **Agent:** a `verity open|close` subcommand for the handlers (`agent/internal/verity`), and the boot-loop guard (decision 6). Reading the boot files through verity checks only the blocks they use, so it adds little to the installation.
 - **Install time:** writing the kernel and configuration to the ESP adds about a second.
 - **ESP:** about two kernels' worth of space, on a partition that is almost empty.
 - **Nothing on the device writes the root filesystem** today; dm-verity makes any such attempt fail. `systemd-remount-fs`, `fsck` on the root and anything that expects a writable `/` must stay off. The QEMU tests (v1.0) boot both slots with verity.
 - **Testing:**
-  - In CI: `scripts/test-tryboot.sh`; a new `scripts/test-verity.sh` (build the verity image of a small ext4 file, flip a byte, check that reading fails); and a new `scripts/test-boot-install.sh`, which runs `castmill-boot-install` on a FAT image, stops it after each step and checks that `grubenv` is untouched (the slot stays bad); and both handlers, run against a slot changed after it was written, must fail without writing boot files. GRUB's fallback (truncated `slot-<X>.cfg`, missing kernel, invalid kernel) runs in `grub-emu` where it can, otherwise in the VM.
+  - In CI: `scripts/test-tryboot.sh`; `scripts/test-verity.sh` (build the verity image of a small ext4 file, read it through `castmill-agent verity open`, flip a byte, check that reading fails); and a new `scripts/test-boot-install.sh`, which runs `castmill-boot-install` on a FAT image, stops it after each step and checks that `grubenv` is untouched (the slot stays bad); and both handlers, run against a slot changed after it was written, must fail without writing boot files. GRUB's fallback (truncated `slot-<X>.cfg`, missing kernel, invalid kernel) runs in `grub-emu` where it can, otherwise in the VM.
   - In the VM: power off QEMU during `castmill-boot-install` and check that the old slot boots, the new one is never tried and the agent installs the update again; replace `kernel-<X>` with a truncated file and check that GRUB moves to the other slot by itself; then on the hardware.

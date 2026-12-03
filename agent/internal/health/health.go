@@ -7,7 +7,7 @@
 //
 // Normal boot: the booted slot is marked good straight away (this also resets
 // the bootloader's try counter) and the checks run report-only. A committed
-// slot is never rejected by the health check.
+// slot is rejected only when it keeps rebooting (bootloop.go).
 package health
 
 import (
@@ -197,6 +197,26 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 	trial := upd.State == api.UpdateActivating && upd.TargetSlot == booted.Bootname
 	rep := api.HealthReport{Slot: booted.Bootname, Version: booted.BundleVersion, Trial: trial}
 
+	if reportOnly {
+		c.settle()
+	} else if !trial {
+		if n := c.countBoot(booted.Bootname); n >= loopBoots {
+			if other := st.Other(); usable(other) {
+				c.Log.Error("boot loop: rejecting slot", "slot", booted.Bootname, "boots", n, "fallback", other.Bootname)
+				rep.Checks = append(c.Check(ctx), api.HealthCheck{Name: "boot-loop", OK: false,
+					Detail: fmt.Sprintf("%d boots in a row ended within %s", n, settleAfter)})
+				rep.Result, rep.Time = "fail", c.now().UTC()
+				if err := c.save(rep, false); err != nil {
+					c.Log.Error("saving health report", "err", err)
+				}
+				if err := c.RAUC.Mark(ctx, "bad", "booted"); err != nil {
+					return &Outcome{Report: rep}, err
+				}
+				return &Outcome{Report: rep, NeedReboot: true}, nil
+			}
+			c.Log.Warn("boot loop, but the other slot can't be booted", "slot", booted.Bootname, "boots", n)
+		}
+	}
 	if reportOnly || !trial {
 		if !reportOnly {
 			if err := c.RAUC.Mark(ctx, "good", "booted"); err != nil {
