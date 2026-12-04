@@ -96,3 +96,26 @@ func TestBootLoopFactorySlotAIsUsable(t *testing.T) {
 		}
 	}
 }
+
+// Two short boots of B, then an update to A that fails before the health
+// check and GRUB falls back: B is the working slot, A (still "good" until the
+// cleanup marks it bad) isn't a fallback.
+func TestBootLoopIgnoresAFailedUpdateTarget(t *testing.T) {
+	e := newEnv(t)
+	for i := 1; i <= 2; i++ {
+		e.boot(i, "40.0")
+		if _, err := e.check.Run(context.Background(), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.trial("A")
+	e.boot(3, "40.0")
+	e.rauc.marks = nil
+	out, err := e.check.Run(context.Background(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.NeedReboot || len(e.rauc.marks) != 2 || e.rauc.marks[0] != "good:booted" || e.rauc.marks[1] != "bad:other" {
+		t.Fatalf("%+v, marks %v", out, e.rauc.marks)
+	}
+}

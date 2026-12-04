@@ -195,13 +195,16 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 	}
 	upd := state.LoadUpdate(filepath.Join(c.Cfg.StateDir(), "update.json"))
 	trial := upd.State == api.UpdateActivating && upd.TargetSlot == booted.Bootname
+	// The bootloader fell back from an update that never booted: the other
+	// slot holds it and may still read "good" until it's marked bad below.
+	fellBack := upd.State == api.UpdateActivating && upd.TargetSlot != booted.Bootname
 	rep := api.HealthReport{Slot: booted.Bootname, Version: booted.BundleVersion, Trial: trial}
 
 	if reportOnly {
 		c.settle()
 	} else if !trial {
 		if n := c.countBoot(booted.Bootname); n >= loopBoots {
-			if other := st.Other(); usable(other) {
+			if other := st.Other(); usable(other) && !fellBack {
 				c.Log.Error("boot loop: rejecting slot", "slot", booted.Bootname, "boots", n, "fallback", other.Bootname)
 				rep.Checks = append(c.Check(ctx), api.HealthCheck{Name: "boot-loop", OK: false,
 					Detail: fmt.Sprintf("%d boots in a row ended within %s", n, settleAfter)})
@@ -225,7 +228,7 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 			rep.Committed = true
 			// The new slot never booted (bootloader fell back): make sure it
 			// isn't tried again.
-			if upd.State == api.UpdateActivating && upd.TargetSlot != booted.Bootname {
+			if fellBack {
 				if err := c.RAUC.Mark(ctx, "bad", "other"); err != nil {
 					c.Log.Warn("mark-bad other failed", "err", err)
 				}
