@@ -123,7 +123,6 @@ func (a *Agent) Run(ctx context.Context) error {
 	if a.player, err = playerlink.Listen(a.Cfg.PlayerSocketPath(), a.call, a.Log.With("c", "player")); err != nil {
 		return fmt.Errorf("player socket: %w", err)
 	}
-	go a.player.Serve(ctx)
 	a.writePlayerConfig()
 	a.sampler = &telemetry.Sampler{Root: a.SysRoot, DataPath: a.Cfg.Paths.DataRoot}
 
@@ -144,6 +143,9 @@ func (a *Agent) Run(ctx context.Context) error {
 		go a.updateLoop(ctx)
 	}
 
+	// Players are served once everything their calls use is set up; until
+	// then their connections wait in the socket's backlog.
+	go a.player.Serve(ctx)
 	go a.frameWatchdog(ctx)
 	go a.probeLoop(ctx)
 	go a.displayLoop(ctx)
