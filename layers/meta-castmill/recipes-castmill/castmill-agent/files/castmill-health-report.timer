@@ -2,7 +2,8 @@
 Description=Castmill OS periodic health report
 
 [Timer]
-OnBootSec=15min
+# 5 min: also resets the boot-loop count (agent/internal/health/bootloop.go).
+OnBootSec=5min
 OnUnitActiveSec=15min
 
 [Install]

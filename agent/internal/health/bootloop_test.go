@@ -18,21 +18,21 @@ func (e *env) boot(n int, uptime string) {
 
 func TestBootLoopFallsBack(t *testing.T) {
 	e := newEnv(t)
-	for i := 1; i <= 3; i++ {
+	for i := 1; i <= loopBoots; i++ {
 		e.boot(i, "40.0")
 		e.rauc.marks = nil
 		out, err := e.check.Run(context.Background(), false)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if i < 3 {
+		if i < loopBoots {
 			if out.NeedReboot || len(e.rauc.marks) != 1 || e.rauc.marks[0] != "good:booted" {
 				t.Fatalf("boot %d: %+v, marks %v", i, out, e.rauc.marks)
 			}
 			continue
 		}
 		if !out.NeedReboot || out.Report.Result != "fail" || len(e.rauc.marks) != 1 || e.rauc.marks[0] != "bad:booted" {
-			t.Fatalf("third boot: %+v, marks %v", out, e.rauc.marks)
+			t.Fatalf("last boot: %+v, marks %v", out, e.rauc.marks)
 		}
 	}
 }
@@ -49,12 +49,12 @@ func TestBootLoopSameBootCountsOnce(t *testing.T) {
 
 func TestBootLoopSettledBootsDontCount(t *testing.T) {
 	e := newEnv(t)
-	for i := 1; i <= 6; i++ {
+	for i := 1; i <= 2*loopBoots; i++ {
 		e.boot(i, "40.0")
 		if out, err := e.check.Run(context.Background(), false); err != nil || out.NeedReboot {
 			t.Fatalf("boot %d: %+v %v", i, out, err)
 		}
-		// The periodic report after 15 minutes.
+		// The periodic report, once the system has settled.
 		e.boot(i, "1000.0")
 		if _, err := e.check.Run(context.Background(), true); err != nil {
 			t.Fatal(err)
@@ -75,7 +75,7 @@ func TestBootLoopNeedsAUsableOtherSlot(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t)
 			mod(e)
-			for i := 1; i <= 4; i++ {
+			for i := 1; i <= loopBoots+1; i++ {
 				e.boot(i, "40.0")
 				if out, err := e.check.Run(context.Background(), false); err != nil || out.NeedReboot {
 					t.Fatalf("boot %d: %+v %v", i, out, err)
@@ -88,19 +88,19 @@ func TestBootLoopNeedsAUsableOtherSlot(t *testing.T) {
 func TestBootLoopFactorySlotAIsUsable(t *testing.T) {
 	e := newEnv(t)
 	e.rauc.status.Slots[0].BundleVersion = "" // written by the disk image, not RAUC
-	for i := 1; i <= 3; i++ {
+	for i := 1; i <= loopBoots; i++ {
 		e.boot(i, "40.0")
 		out, err := e.check.Run(context.Background(), false)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if i == 3 && !out.NeedReboot {
+		if i == loopBoots && !out.NeedReboot {
 			t.Fatal("didn't fall back to slot A")
 		}
 	}
 }
 
-// Two short boots of B, then an update to A that fails before the health
+// Short boots of B, then an update to A that fails before the health
 // check and GRUB falls back: B is the working slot, A (still "good" until the
 // cleanup marks it bad) isn't a fallback. The agent starts before the health
 // check and usually records the rollback first.
@@ -108,7 +108,7 @@ func TestBootLoopIgnoresAFailedUpdateTarget(t *testing.T) {
 	for _, st := range []string{api.UpdateActivating, api.UpdateRolledBack} {
 		t.Run(st, func(t *testing.T) {
 			e := newEnv(t)
-			for i := 1; i <= 2; i++ {
+			for i := 1; i < loopBoots; i++ {
 				e.boot(i, "40.0")
 				if _, err := e.check.Run(context.Background(), false); err != nil {
 					t.Fatal(err)
@@ -118,7 +118,7 @@ func TestBootLoopIgnoresAFailedUpdateTarget(t *testing.T) {
 				state.Update{State: st, Version: "0.3.0", TargetSlot: "A"}); err != nil {
 				t.Fatal(err)
 			}
-			e.boot(3, "40.0")
+			e.boot(loopBoots, "40.0")
 			e.rauc.marks = nil
 			out, err := e.check.Run(context.Background(), false)
 			if err != nil {

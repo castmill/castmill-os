@@ -18,10 +18,11 @@ import (
 // back during a trial boot anyway. So the health check counts the boots of
 // each slot that end before the system has run for settleAfter. At
 // loopBoots of them in a row it marks the slot bad and reboots into the
-// other one.
+// other one. Strict enough that power cuts (an installer plugging the screen
+// in and out) don't look like a loop.
 const (
-	loopBoots   = 3
-	settleAfter = 15 * time.Minute
+	loopBoots   = 5
+	settleAfter = 5 * time.Minute
 )
 
 type bootLoop struct {
@@ -83,7 +84,7 @@ func (c *Checker) countBoot(slot string) int {
 }
 
 // settle resets the count once the system has run long enough (called by
-// the periodic report).
+// the periodic report, first run settleAfter after boot).
 func (c *Checker) settle() {
 	if c.uptime() < settleAfter {
 		return
