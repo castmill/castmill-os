@@ -112,6 +112,21 @@ func (u *Updater) Resume(ctx context.Context) error {
 			u.set(func(s *state.Update) { s.State, s.LastError, s.Reported = api.UpdateRolledBack, reason, false })
 			u.Log.Error("update rolled back", "version", cur.Version, "reason", reason)
 		}
+	case api.UpdateRunning, api.UpdateIdle:
+		// The update was committed, then its slot was rejected later (the
+		// health check's boot-loop guard) and the old one booted: don't
+		// install that version again either.
+		cur := u.get()
+		o := st.Other()
+		if !cur.ActivatedAt.IsZero() && o != nil && o.Bootname == cur.TargetSlot && booted.Bootname != cur.TargetSlot &&
+			o.BootStatus == "bad" && o.BundleVersion == cur.Version {
+			reason := "rejected after it was committed (boot loop)"
+			u.mu.Lock()
+			u.failed[cur.Version] = true
+			u.mu.Unlock()
+			u.set(func(s *state.Update) { s.State, s.LastError, s.Reported = api.UpdateRolledBack, reason, false })
+			u.Log.Error("update rolled back", "version", cur.Version, "reason", reason)
+		}
 	}
 	return nil
 }

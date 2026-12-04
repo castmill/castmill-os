@@ -25,6 +25,7 @@ type fakeDevice struct {
 	installs   int
 	reboots    int
 	marks      []string
+	bad        map[string]bool // bootname -> marked bad
 }
 
 func (f *fakeDevice) other() string {
@@ -40,6 +41,10 @@ func (f *fakeDevice) Status(context.Context) (*rauc.Status, error) {
 		s := rauc.Slot{Name: "rootfs." + string(rune('0'+i)), Class: "rootfs", Bootname: b, State: "inactive", BundleVersion: f.versions[b]}
 		if b == f.booted {
 			s.State = "booted"
+		}
+		s.BootStatus = "good"
+		if f.bad[b] {
+			s.BootStatus = "bad"
 		}
 		st.Slots = append(st.Slots, s)
 	}
@@ -62,6 +67,12 @@ func (f *fakeDevice) Mark(_ context.Context, st, slot string) error {
 	f.marks = append(f.marks, st+":"+slot)
 	if st == "active" && slot == "other" {
 		f.primary = f.other()
+	}
+	if st == "bad" && slot == "booted" {
+		if f.bad == nil {
+			f.bad = map[string]bool{}
+		}
+		f.bad[f.booted] = true
 	}
 	return nil
 }
@@ -183,6 +194,49 @@ func TestRollbackNotRetried(t *testing.T) {
 	step(t, u)
 	if h.dev.installs != 2 || u.Status().State != api.UpdateInstalled {
 		t.Fatalf("new version not installed: %+v", u.Status())
+	}
+}
+
+// The update passed its trial and was committed, then the health check's
+// boot-loop guard rejected its slot and the old one booted.
+func TestRejectedAfterCommitNotRetried(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "00:00", End: "00:00"}} // always
+	u := h.boot()
+	desired := &api.Desired{Version: "v-from-loops", BundleURL: "loops"}
+	u.SetDesired(desired)
+	step(t, u)
+	step(t, u)
+	h.dev.booted = "B"
+	h.health("B", true, "pass")
+	u = h.boot()
+	u.MarkReported()
+	if s := u.Status().State; s != api.UpdateIdle {
+		t.Fatalf("after commit: %s", s)
+	}
+	// An unrelated reboot of the committed slot changes nothing.
+	u = h.boot()
+	if s := u.Status().State; s != api.UpdateIdle {
+		t.Fatalf("after a reboot: %s", s)
+	}
+
+	_ = h.dev.Mark(context.Background(), "bad", "booted")
+	h.dev.booted = "A"
+	u = h.boot()
+	if s := u.Status(); s.State != api.UpdateRolledBack || s.LastError == "" {
+		t.Fatalf("expected rolled_back with reason, got %+v", s)
+	}
+	u.SetDesired(desired)
+	step(t, u)
+	if h.dev.installs != 1 {
+		t.Fatal("a rejected version was installed again")
+	}
+	// Still skipped after another restart of the agent.
+	u = h.boot()
+	u.SetDesired(desired)
+	step(t, u)
+	if h.dev.installs != 1 {
+		t.Fatal("a rejected version was installed again after a restart")
 	}
 }
 
