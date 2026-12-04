@@ -135,7 +135,16 @@ func Close(name string) error {
 		return err
 	}
 	defer ctl.Close()
-	if err := ioctl(ctl, dmDevRemove, header(name, 0, nil)); err != nil {
+	// udev probes a device briefly after it appears or is unmounted, which
+	// makes the removal fail with EBUSY for a moment (dmsetup --retry).
+	for i := 0; ; i++ {
+		err = ioctl(ctl, dmDevRemove, header(name, 0, nil))
+		if !errors.Is(err, unix.EBUSY) || i == 25 {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if err != nil {
 		return fmt.Errorf("removing %s: %w", name, err)
 	}
 	return nil
