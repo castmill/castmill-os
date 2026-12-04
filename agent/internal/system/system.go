@@ -104,8 +104,11 @@ func (m *DBusManager) UnitActive(ctx context.Context, unit string) (string, erro
 	if err := m.systemd().CallWithContext(ctx, "org.freedesktop.systemd1.Manager.LoadUnit", 0, unit).Store(&path); err != nil {
 		return "", err
 	}
-	v, err := m.conn.Object("org.freedesktop.systemd1", path).GetProperty("org.freedesktop.systemd1.Unit.ActiveState")
-	if err != nil {
+	// Not GetProperty: it takes no context, so an unanswered request would
+	// block past the caller's deadline.
+	var v dbus.Variant
+	if err := m.conn.Object("org.freedesktop.systemd1", path).CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0,
+		"org.freedesktop.systemd1.Unit", "ActiveState").Store(&v); err != nil {
 		return "", err
 	}
 	s, _ := v.Value().(string)
