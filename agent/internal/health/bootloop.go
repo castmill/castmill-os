@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -135,13 +136,16 @@ func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep 
 			c.Log.Warn("stopping the agent", "err", err)
 		}
 	}
-	keep := func(why string, err error) (*Outcome, error) {
-		c.Log.Error("boot loop: keeping the slot for now", "slot", booted.Bootname, "reason", why, "err", err)
+	restart := func() {
 		if stopped {
 			if rerr := c.Systemd.RestartUnit(ctx, agentUnit); rerr != nil {
 				c.Log.Error("starting the agent again", "err", rerr)
 			}
 		}
+	}
+	keep := func(why string, err error) (*Outcome, error) {
+		c.Log.Error("boot loop: keeping the slot for now", "slot", booted.Bootname, "reason", why, "err", err)
+		restart()
 		return nil, nil
 	}
 	st, err := c.RAUC.Status(ctx)
@@ -153,7 +157,8 @@ func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep 
 		return keep("the other slot is being installed or can't be booted", nil)
 	}
 	detail := fmt.Sprintf("%d boots in a row ended within %s", n, settleAfter)
-	if err := c.recordRejection(booted, "rejected after it was committed: "+detail); err != nil {
+	undo, err := c.recordRejection(booted, "rejected after it was committed: "+detail)
+	if err != nil {
 		// Without it an older agent on the other slot would install this
 		// version again.
 		return keep("saving the rejection", err)
@@ -165,6 +170,10 @@ func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep 
 		c.Log.Error("saving health report", "err", err)
 	}
 	if err := c.RAUC.Mark(ctx, "bad", "booted"); err != nil {
+		// The slot stays as it was: so do the update state and the agent.
+		// systemd runs the health check again (Restart=on-failure).
+		undo()
+		restart()
 		return &Outcome{Report: rep}, err
 	}
 	return &Outcome{Report: rep, NeedReboot: true}, nil
@@ -175,13 +184,20 @@ func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep 
 // that predates this guard (it already skips a rolled_back version). Called
 // with the agent stopped, which keeps the update state in memory and could
 // overwrite the file.
-func (c *Checker) recordRejection(booted *rauc.Slot, reason string) error {
+// It returns a function that puts the previous update state back.
+func (c *Checker) recordRejection(booted *rauc.Slot, reason string) (undo func(), err error) {
 	path := filepath.Join(c.Cfg.StateDir(), "update.json")
-	u := state.LoadUpdate(path)
+	prev := state.LoadUpdate(path)
 	// Only a version an update installed in this slot (not the disk image's).
-	if u.ActivatedAt.IsZero() || u.TargetSlot != booted.Bootname || u.Version != booted.BundleVersion {
-		return nil
+	if prev.ActivatedAt.IsZero() || prev.TargetSlot != booted.Bootname || prev.Version != booted.BundleVersion {
+		return func() {}, nil
 	}
+	u := prev
+	u.Rejected = slices.Clone(prev.Rejected)
 	u.Reject(reason)
-	return state.SaveUpdate(path, u)
+	return func() {
+		if err := state.SaveUpdate(path, prev); err != nil {
+			c.Log.Error("restoring the update state", "err", err)
+		}
+	}, state.SaveUpdate(path, u)
 }

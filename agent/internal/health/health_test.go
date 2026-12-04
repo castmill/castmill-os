@@ -16,8 +16,9 @@ import (
 )
 
 type fakeRAUC struct {
-	status *rauc.Status
-	marks  []string
+	status  *rauc.Status
+	marks   []string
+	markErr error // for mark-bad
 }
 
 func (f *fakeRAUC) Status(context.Context) (*rauc.Status, error) { return f.status, nil }
@@ -25,6 +26,9 @@ func (f *fakeRAUC) Install(context.Context, string, rauc.InstallOptions, func(ra
 	return nil
 }
 func (f *fakeRAUC) Mark(_ context.Context, st, slot string) error {
+	if f.markErr != nil && st == "bad" {
+		return f.markErr
+	}
 	f.marks = append(f.marks, st+":"+slot)
 	return nil
 }

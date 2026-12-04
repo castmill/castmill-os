@@ -275,3 +275,40 @@ func TestBootLoopRechecksTheFallbackSlot(t *testing.T) {
 		})
 	}
 }
+
+// Marking the slot bad fails: nothing was rejected, so the update state is
+// as before and the agent runs again; the error makes systemd retry.
+func TestBootLoopMarkBadFails(t *testing.T) {
+	e := newEnv(t)
+	path := filepath.Join(e.cfg.StateDir(), "update.json")
+	if err := state.SaveUpdate(path, state.Update{State: api.UpdateIdle, Version: "0.2.0", TargetSlot: "B",
+		ActivatedAt: e.now.Add(-time.Hour), Reported: true}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i < loopBoots; i++ {
+		e.boot(i, "40.0")
+		if _, err := e.check.Run(context.Background(), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.boot(loopBoots, "40.0")
+	e.rauc.markErr = errors.New("rauc is busy")
+	out, err := e.check.Run(context.Background(), false)
+	if err == nil || (out != nil && out.NeedReboot) {
+		t.Fatalf("%+v, %v", out, err)
+	}
+	if len(e.sd.restarted) != 1 || e.sd.restarted[0] != agentUnit {
+		t.Fatalf("agent not started again: %v", e.sd.restarted)
+	}
+	if u := state.LoadUpdate(path); u.State != api.UpdateIdle || len(u.Rejected) != 0 {
+		t.Fatalf("update state %+v", u)
+	}
+	// The retry in the same boot rejects it.
+	e.rauc.markErr = nil
+	if out, err = e.check.Run(context.Background(), false); err != nil || !out.NeedReboot {
+		t.Fatalf("retry: %+v, %v", out, err)
+	}
+	if u := state.LoadUpdate(path); u.State != api.UpdateRolledBack {
+		t.Fatalf("update state after the retry %+v", u)
+	}
+}
