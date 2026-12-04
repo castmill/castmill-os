@@ -1,7 +1,7 @@
 #!/bin/sh
 # Integration test for `castmill-agent verity open|close` (ADR-0011): a slot
-# image read through dm-verity gives back its files, and a byte changed
-# after the hash tree was built fails the read.
+# image read through dm-verity gives back its files, while a byte changed
+# after the hash tree was built, or another root hash, fails the read.
 #
 #   sudo scripts/test-verity.sh AGENT_BINARY
 #
@@ -71,9 +71,23 @@ fi
 close
 echo "ok   changed block fails the read"
 
+# Put the byte back, check the image reads again, then open it with another
+# root hash: only the hash can make this one fail.
+printf 'M' | dd of="$work/slot.img" bs=1 seek="$off" conv=notrunc 2>/dev/null
+open "$hash"
+cmp -s "$work/root/kernel" "$work/mnt/kernel" || fail "restored image doesn't read back"
+close
 other="$(printf '%064d' 0)"
-open "$other" 2>/dev/null || true
-if [ -n "$loop" ] && cat "$work/mnt/kernel" >/dev/null 2>&1; then
-    fail "read with the wrong root hash"
+loop="$(losetup -f --show -r "$work/slot.img")"
+node="$("$AGENT" verity open castmill-test "$loop" "$other" "$salt" "$blocks")" ||
+    fail "verity open refused a well-formed table"
+# The kernel checks blocks when they're read: the mount (superblock) or the
+# file read must fail.
+if mount -o ro "$node" "$work/mnt" 2>/dev/null; then
+    cat "$work/mnt/kernel" >/dev/null 2>&1 && fail "read with the wrong root hash"
+    umount "$work/mnt"
 fi
+"$AGENT" verity close castmill-test
+losetup -d "$loop"
+loop=""
 echo "ok   wrong root hash fails"
