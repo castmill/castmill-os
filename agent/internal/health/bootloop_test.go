@@ -312,3 +312,27 @@ func TestBootLoopMarkBadFails(t *testing.T) {
 		t.Fatalf("update state after the retry %+v", u)
 	}
 }
+
+// The health check runs late in a boot that has already settled (started
+// late, or run again by systemd): that boot doesn't count, whatever the
+// count was.
+func TestBootLoopLateHealthCheckDoesNotCount(t *testing.T) {
+	e := newEnv(t)
+	for i := 1; i < loopBoots; i++ {
+		e.boot(i, "40.0")
+		if _, err := e.check.Run(context.Background(), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.boot(loopBoots, "400.0")
+	e.rauc.marks = nil
+	out, err := e.check.Run(context.Background(), false)
+	if err != nil || out.NeedReboot || len(e.rauc.marks) != 1 || e.rauc.marks[0] != "good:booted" {
+		t.Fatalf("%+v, %v, marks %v", out, err, e.rauc.marks)
+	}
+	// The count starts again.
+	e.boot(loopBoots+1, "40.0")
+	if out, err = e.check.Run(context.Background(), false); err != nil || out.NeedReboot {
+		t.Fatalf("next boot: %+v, %v", out, err)
+	}
+}

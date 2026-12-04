@@ -205,6 +205,10 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 
 	if reportOnly {
 		c.settle()
+	} else if !trial && c.uptime() >= settleAfter {
+		// A health check that runs this late (started late, or run again by
+		// systemd): this boot has settled, it isn't part of a loop.
+		c.settle()
 	} else if !trial {
 		if n := c.countBoot(booted.Bootname); n >= loopBoots {
 			if other := st.Other(); !usable(other) || fellBack {
