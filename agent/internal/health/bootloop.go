@@ -122,22 +122,25 @@ const agentUnit = "castmill-agent.service"
 // RAUC's own state is then read again, since an install already in flight
 // continues without the agent.
 func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep api.HealthReport) (*Outcome, error) {
-	stopped := false
+	// stopping: a stop was asked for. Even one that failed or timed out may
+	// still happen, so every path that doesn't reboot starts the agent again.
+	stopping := false
 	if s, ok := c.Systemd.(interface {
 		StopUnit(context.Context, string) error
 	}); ok {
+		stopping = true
 		sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		err := s.StopUnit(sctx, agentUnit)
 		cancel()
 		// Not stopped: go on. Leaving the device in its loop would be worse
 		// than the small chance of the agent acting in the moment before
 		// the reboot, and RAUC refuses to mark slots during an install.
-		if stopped = err == nil; !stopped {
+		if err != nil {
 			c.Log.Warn("stopping the agent", "err", err)
 		}
 	}
 	restart := func() {
-		if stopped {
+		if stopping {
 			if rerr := c.Systemd.RestartUnit(ctx, agentUnit); rerr != nil {
 				c.Log.Error("starting the agent again", "err", rerr)
 			}
@@ -176,7 +179,11 @@ func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep 
 		restart()
 		return &Outcome{Report: rep}, err
 	}
-	return &Outcome{Report: rep, NeedReboot: true}, nil
+	out := &Outcome{Report: rep, NeedReboot: true}
+	if stopping {
+		out.RestartIfNoReboot = agentUnit
+	}
+	return out, nil
 }
 
 // recordRejection saves the rejected update as rolled back before the reboot,

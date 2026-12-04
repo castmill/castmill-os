@@ -200,7 +200,14 @@ func runHealth(ctx context.Context, cfg *config.Agent, log *slog.Logger, reportO
 	}
 	if out.NeedReboot {
 		log.Error("rebooting into the previous slot")
-		return m.Reboot(ctx)
+		err := m.Reboot(ctx)
+		if err != nil && out.RestartIfNoReboot != "" {
+			// Stopped for the reboot: without it, the device needs it again.
+			if rerr := m.RestartUnit(ctx, out.RestartIfNoReboot); rerr != nil {
+				log.Error("starting the unit again", "unit", out.RestartIfNoReboot, "err", rerr)
+			}
+		}
+		return err
 	}
 	return nil
 }

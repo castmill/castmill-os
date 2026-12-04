@@ -174,6 +174,9 @@ func AllOK(cs []api.HealthCheck) bool {
 type Outcome struct {
 	Report     api.HealthReport
 	NeedReboot bool
+	// RestartIfNoReboot is a unit the check stopped for the reboot; the
+	// caller starts it again if the reboot can't be requested.
+	RestartIfNoReboot string
 }
 
 // Run performs the post-boot health check. reportOnly never marks slots.

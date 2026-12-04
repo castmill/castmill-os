@@ -156,6 +156,9 @@ func TestBootLoopRecordsTheRejectedUpdate(t *testing.T) {
 	if !out.NeedReboot || len(e.sd.stopped) != 1 || e.sd.stopped[0] != "castmill-agent.service" {
 		t.Fatalf("%+v, stopped %v", out, e.sd.stopped)
 	}
+	if out.RestartIfNoReboot != agentUnit {
+		t.Fatalf("a failed reboot wouldn't start the agent again: %+v", out)
+	}
 	u := state.LoadUpdate(path)
 	if u.State != api.UpdateRolledBack || u.Version != "0.2.0" || u.Reported || u.LastError == "" ||
 		len(u.Rejected) != 2 || u.Rejected[1] != "0.2.0" {
@@ -334,5 +337,18 @@ func TestBootLoopLateHealthCheckDoesNotCount(t *testing.T) {
 	e.boot(loopBoots+1, "40.0")
 	if out, err = e.check.Run(context.Background(), false); err != nil || out.NeedReboot {
 		t.Fatalf("next boot: %+v, %v", out, err)
+	}
+}
+
+// The stop timed out (it may still happen) and the rejection is aborted: the
+// agent is started again anyway.
+func TestBootLoopAbortAfterAnUnconfirmedStopRestartsTheAgent(t *testing.T) {
+	e := newEnv(t)
+	out, _ := loopCommitted(t, e, func() {
+		e.sd.stopErr = context.DeadlineExceeded
+		e.sd.onStop = func() { e.rauc.status.Operation = "installing" }
+	})
+	if out.NeedReboot || len(e.sd.restarted) != 1 || e.sd.restarted[0] != agentUnit {
+		t.Fatalf("%+v, restarted %v", out, e.sd.restarted)
 	}
 }
