@@ -2,7 +2,9 @@ package health
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -183,5 +185,66 @@ func TestBootLoopLeavesOtherUpdateStateAlone(t *testing.T) {
 	}
 	if u := state.LoadUpdate(path); u.State != prev.State || u.Version != prev.Version || len(u.Rejected) != 0 {
 		t.Fatalf("update state changed: %+v", u)
+	}
+}
+
+// loopCommitted runs loopBoots short boots of slot B holding a committed
+// update; before runs before the last one.
+func loopCommitted(t *testing.T, e *env, before func()) (*Outcome, string) {
+	t.Helper()
+	path := filepath.Join(e.cfg.StateDir(), "update.json")
+	if err := state.SaveUpdate(path, state.Update{State: api.UpdateIdle, Version: "0.2.0", TargetSlot: "B",
+		ActivatedAt: e.now.Add(-time.Hour), Reported: true}); err != nil {
+		t.Fatal(err)
+	}
+	var out *Outcome
+	for i := 1; i <= loopBoots; i++ {
+		e.boot(i, "40.0")
+		if i == loopBoots {
+			before()
+			e.rauc.marks = nil
+		}
+		var err error
+		if out, err = e.check.Run(context.Background(), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return out, path
+}
+
+// The rejection can't be saved: the slot is kept (an older agent on the
+// other slot would install the version again) and the agent runs again.
+func TestBootLoopKeepsTheSlotIfTheRejectionIsNotSaved(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	e := newEnv(t)
+	dir := e.cfg.StateDir()
+	out, path := loopCommitted(t, e, func() {
+		if err := os.Chmod(dir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+	})
+	os.Chmod(dir, 0o755)
+	if out.NeedReboot || len(e.rauc.marks) != 1 || e.rauc.marks[0] != "good:booted" {
+		t.Fatalf("%+v, marks %v", out, e.rauc.marks)
+	}
+	if len(e.sd.restarted) != 1 || e.sd.restarted[0] != "castmill-agent.service" {
+		t.Fatalf("agent not started again: %v", e.sd.restarted)
+	}
+	if u := state.LoadUpdate(path); u.State != api.UpdateIdle {
+		t.Fatalf("update state %+v", u)
+	}
+}
+
+// The agent can't be stopped: still better to leave the loop.
+func TestBootLoopFallsBackIfTheAgentCannotBeStopped(t *testing.T) {
+	e := newEnv(t)
+	out, path := loopCommitted(t, e, func() { e.sd.stopErr = errors.New("no bus") })
+	if !out.NeedReboot || len(e.rauc.marks) != 1 || e.rauc.marks[0] != "bad:booted" {
+		t.Fatalf("%+v, marks %v", out, e.rauc.marks)
+	}
+	if u := state.LoadUpdate(path); u.State != api.UpdateRolledBack {
+		t.Fatalf("update state %+v", u)
 	}
 }

@@ -113,25 +113,42 @@ func usable(s *rauc.Slot) bool {
 // that predates this guard (it already skips a rolled_back version). The
 // running agent keeps the update state in memory and could overwrite the
 // file, so it's stopped first; we're rebooting anyway.
-func (c *Checker) recordRejection(ctx context.Context, booted *rauc.Slot, reason string) {
+//
+// An error means nothing durable was saved and the slot must not be rejected
+// now (the next boot tries again). A failed stop isn't one: the agent only
+// writes the file when the update state changes, and leaving the device in
+// its loop would be worse.
+func (c *Checker) recordRejection(ctx context.Context, booted *rauc.Slot, reason string) error {
+	path := filepath.Join(c.Cfg.StateDir(), "update.json")
+	// Only a version an update installed in this slot (not the disk image's).
+	mine := func(u state.Update) bool {
+		return !u.ActivatedAt.IsZero() && u.TargetSlot == booted.Bootname && u.Version == booted.BundleVersion
+	}
+	if !mine(state.LoadUpdate(path)) {
+		return nil
+	}
+	const agent = "castmill-agent.service"
+	stopped := false
 	if s, ok := c.Systemd.(interface {
 		StopUnit(context.Context, string) error
 	}); ok {
 		sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		err := s.StopUnit(sctx, "castmill-agent.service")
+		err := s.StopUnit(sctx, agent)
 		cancel()
-		if err != nil {
+		if stopped = err == nil; !stopped {
 			c.Log.Warn("stopping the agent", "err", err)
 		}
 	}
-	path := filepath.Join(c.Cfg.StateDir(), "update.json")
-	u := state.LoadUpdate(path)
-	// Only a version an update installed in this slot (not the disk image's).
-	if u.ActivatedAt.IsZero() || u.TargetSlot != booted.Bootname || u.Version != booted.BundleVersion {
-		return
+	u := state.LoadUpdate(path) // again: the agent may have written it until it stopped
+	if !mine(u) {
+		return nil
 	}
 	u.Reject(reason)
-	if err := state.SaveUpdate(path, u); err != nil {
-		c.Log.Error("saving the rejected update", "err", err)
+	err := state.SaveUpdate(path, u)
+	if err != nil && stopped {
+		if rerr := c.Systemd.RestartUnit(ctx, agent); rerr != nil {
+			c.Log.Error("starting the agent again", "err", rerr)
+		}
 	}
+	return err
 }
