@@ -209,8 +209,9 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 		if n := c.countBoot(booted.Bootname); n >= loopBoots {
 			if other := st.Other(); usable(other) && !fellBack {
 				c.Log.Error("boot loop: rejecting slot", "slot", booted.Bootname, "boots", n, "fallback", other.Bootname)
-				rep.Checks = append(c.Check(ctx), api.HealthCheck{Name: "boot-loop", OK: false,
-					Detail: fmt.Sprintf("%d boots in a row ended within %s", n, settleAfter)})
+				detail := fmt.Sprintf("%d boots in a row ended within %s", n, settleAfter)
+				c.recordRejection(ctx, booted, "rejected after it was committed: "+detail)
+				rep.Checks = append(c.Check(ctx), api.HealthCheck{Name: "boot-loop", OK: false, Detail: detail})
 				rep.Result, rep.Time = "fail", c.now().UTC()
 				if err := c.save(rep, false); err != nil {
 					c.Log.Error("saving health report", "err", err)

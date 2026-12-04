@@ -29,7 +29,15 @@ func (f *fakeRAUC) Mark(_ context.Context, st, slot string) error {
 	return nil
 }
 
-type fakeSystemd struct{ states map[string]string }
+type fakeSystemd struct {
+	states  map[string]string
+	stopped []string
+}
+
+func (f *fakeSystemd) StopUnit(_ context.Context, u string) error {
+	f.stopped = append(f.stopped, u)
+	return nil
+}
 
 func (f *fakeSystemd) RestartUnit(context.Context, string) error { return nil }
 func (f *fakeSystemd) Reboot(context.Context) error              { return nil }

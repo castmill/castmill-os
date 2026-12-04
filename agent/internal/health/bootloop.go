@@ -1,6 +1,7 @@
 package health
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/castmill/castmill-os/agent/internal/config"
 	"github.com/castmill/castmill-os/agent/internal/rauc"
+	"github.com/castmill/castmill-os/agent/internal/state"
 )
 
 // Boot-loop guard (ADR-0011 decision 6). The health check commits the booted
@@ -104,4 +106,32 @@ func (c *Checker) settle() {
 // after an update installed it).
 func usable(s *rauc.Slot) bool {
 	return s != nil && s.BootStatus == "good" && (s.BundleVersion != "" || s.Bootname == "A")
+}
+
+// recordRejection saves the rejected update as rolled back before the reboot,
+// so the agent on the other slot never installs it again, even an older agent
+// that predates this guard (it already skips a rolled_back version). The
+// running agent keeps the update state in memory and could overwrite the
+// file, so it's stopped first; we're rebooting anyway.
+func (c *Checker) recordRejection(ctx context.Context, booted *rauc.Slot, reason string) {
+	if s, ok := c.Systemd.(interface {
+		StopUnit(context.Context, string) error
+	}); ok {
+		sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		err := s.StopUnit(sctx, "castmill-agent.service")
+		cancel()
+		if err != nil {
+			c.Log.Warn("stopping the agent", "err", err)
+		}
+	}
+	path := filepath.Join(c.Cfg.StateDir(), "update.json")
+	u := state.LoadUpdate(path)
+	// Only a version an update installed in this slot (not the disk image's).
+	if u.ActivatedAt.IsZero() || u.TargetSlot != booted.Bootname || u.Version != booted.BundleVersion {
+		return
+	}
+	u.Reject(reason)
+	if err := state.SaveUpdate(path, u); err != nil {
+		c.Log.Error("saving the rejected update", "err", err)
+	}
 }

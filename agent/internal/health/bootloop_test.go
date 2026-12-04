@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/castmill/castmill-os/agent/internal/api"
 	"github.com/castmill/castmill-os/agent/internal/state"
@@ -128,5 +129,59 @@ func TestBootLoopIgnoresAFailedUpdateTarget(t *testing.T) {
 				t.Fatalf("%+v, marks %v", out, e.rauc.marks)
 			}
 		})
+	}
+}
+
+// A committed update loops: the rejection is saved as rolled_back (which
+// older agents on the other slot already skip) after stopping the agent.
+func TestBootLoopRecordsTheRejectedUpdate(t *testing.T) {
+	e := newEnv(t)
+	path := filepath.Join(e.cfg.StateDir(), "update.json")
+	committed := state.Update{State: api.UpdateIdle, Version: "0.2.0", TargetSlot: "B",
+		ActivatedAt: e.now.Add(-time.Hour), Reported: true, Rejected: []string{"0.1.5"}}
+	if err := state.SaveUpdate(path, committed); err != nil {
+		t.Fatal(err)
+	}
+	var out *Outcome
+	for i := 1; i <= loopBoots; i++ {
+		e.boot(i, "40.0")
+		var err error
+		if out, err = e.check.Run(context.Background(), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !out.NeedReboot || len(e.sd.stopped) != 1 || e.sd.stopped[0] != "castmill-agent.service" {
+		t.Fatalf("%+v, stopped %v", out, e.sd.stopped)
+	}
+	u := state.LoadUpdate(path)
+	if u.State != api.UpdateRolledBack || u.Version != "0.2.0" || u.Reported || u.LastError == "" ||
+		len(u.Rejected) != 2 || u.Rejected[1] != "0.2.0" {
+		t.Fatalf("update state %+v", u)
+	}
+}
+
+// The update state refers to another slot (the booted one runs what it ran
+// before): nothing to record.
+func TestBootLoopLeavesOtherUpdateStateAlone(t *testing.T) {
+	e := newEnv(t)
+	path := filepath.Join(e.cfg.StateDir(), "update.json")
+	prev := state.Update{State: api.UpdateIdle, Version: "0.1.0", TargetSlot: "A",
+		ActivatedAt: e.now.Add(-time.Hour), Reported: true}
+	if err := state.SaveUpdate(path, prev); err != nil {
+		t.Fatal(err)
+	}
+	var out *Outcome
+	for i := 1; i <= loopBoots; i++ {
+		e.boot(i, "40.0")
+		var err error
+		if out, err = e.check.Run(context.Background(), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !out.NeedReboot {
+		t.Fatal("didn't fall back")
+	}
+	if u := state.LoadUpdate(path); u.State != prev.State || u.Version != prev.Version || len(u.Rejected) != 0 {
+		t.Fatalf("update state changed: %+v", u)
 	}
 }

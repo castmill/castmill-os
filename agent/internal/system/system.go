@@ -74,6 +74,24 @@ func (m *DBusManager) RestartUnit(ctx context.Context, unit string) error {
 	return m.systemd().CallWithContext(ctx, "org.freedesktop.systemd1.Manager.RestartUnit", 0, unit, "replace").Store(&job)
 }
 
+// StopUnit stops a unit and waits until it's no longer active.
+func (m *DBusManager) StopUnit(ctx context.Context, unit string) error {
+	var job dbus.ObjectPath
+	if err := m.systemd().CallWithContext(ctx, "org.freedesktop.systemd1.Manager.StopUnit", 0, unit, "replace").Store(&job); err != nil {
+		return err
+	}
+	for {
+		if st, err := m.UnitActive(ctx, unit); err != nil || st == "inactive" || st == "failed" {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
 // Reboot asks logind for a reboot.
 func (m *DBusManager) Reboot(ctx context.Context) error {
 	return m.conn.Object("org.freedesktop.login1", "/org/freedesktop/login1").

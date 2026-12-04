@@ -121,23 +121,11 @@ func (u *Updater) Resume(ctx context.Context) error {
 	return nil
 }
 
-// maxRejected bounds the rejected versions kept; the backend offers newer
-// ones anyway.
-const maxRejected = 10
-
 // rollBack records that the current version rolled back: it's never
 // installed again automatically, even after other versions were tried.
 func (u *Updater) rollBack(reason string) {
 	v := u.get().Version
-	u.set(func(s *state.Update) {
-		s.State, s.LastError, s.Reported = api.UpdateRolledBack, reason, false
-		if !slices.Contains(s.Rejected, v) {
-			s.Rejected = append(s.Rejected, v)
-			if len(s.Rejected) > maxRejected {
-				s.Rejected = s.Rejected[len(s.Rejected)-maxRejected:]
-			}
-		}
-	})
+	u.set(func(s *state.Update) { s.Reject(reason) })
 	u.Log.Error("update rolled back", "version", v, "reason", reason)
 }
 
