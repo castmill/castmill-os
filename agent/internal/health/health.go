@@ -195,9 +195,12 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 	}
 	upd := state.LoadUpdate(filepath.Join(c.Cfg.StateDir(), "update.json"))
 	trial := upd.State == api.UpdateActivating && upd.TargetSlot == booted.Bootname
-	// The bootloader fell back from an update that never booted: the other
-	// slot holds it and may still read "good" until it's marked bad below.
-	fellBack := upd.State == api.UpdateActivating && upd.TargetSlot != booted.Bootname
+	// Booted the old slot after activating an update (the agent, which starts
+	// first, may already have recorded the rollback): the other slot holds
+	// the failed update and may still read "good" (bootloader fallback) until
+	// it's marked bad below.
+	fellBack := (upd.State == api.UpdateActivating || upd.State == api.UpdateRolledBack) &&
+		upd.TargetSlot != "" && upd.TargetSlot != booted.Bootname
 	rep := api.HealthReport{Slot: booted.Bootname, Version: booted.BundleVersion, Trial: trial}
 
 	if reportOnly {
