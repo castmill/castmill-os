@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/castmill/castmill-os/agent/internal/api"
+	"github.com/castmill/castmill-os/agent/internal/rauc"
 	"github.com/castmill/castmill-os/agent/internal/state"
 )
 
@@ -246,5 +247,31 @@ func TestBootLoopFallsBackIfTheAgentCannotBeStopped(t *testing.T) {
 	}
 	if u := state.LoadUpdate(path); u.State != api.UpdateRolledBack {
 		t.Fatalf("update state %+v", u)
+	}
+}
+
+// The updater started installing into the other slot after the health check
+// read the slot status: rejecting the booted one would leave no bootable
+// slot.
+func TestBootLoopRechecksTheFallbackSlot(t *testing.T) {
+	for name, change := range map[string]func(st *rauc.Status){
+		"install in flight":  func(st *rauc.Status) { st.Operation = "installing" },
+		"other slot now bad": func(st *rauc.Status) { st.Slots[0].BootStatus = "bad" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			out, path := loopCommitted(t, e, func() {
+				e.sd.onStop = func() { change(e.rauc.status) }
+			})
+			if out.NeedReboot || len(e.rauc.marks) != 1 || e.rauc.marks[0] != "good:booted" {
+				t.Fatalf("%+v, marks %v", out, e.rauc.marks)
+			}
+			if len(e.sd.restarted) != 1 || e.sd.restarted[0] != agentUnit {
+				t.Fatalf("agent not started again: %v", e.sd.restarted)
+			}
+			if u := state.LoadUpdate(path); u.State != api.UpdateIdle {
+				t.Fatalf("update state %+v", u)
+			}
+		})
 	}
 }

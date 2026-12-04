@@ -31,7 +31,9 @@ type Slot struct {
 type Status struct {
 	Compatible string
 	BootSlot   string // bootname of the booted slot
-	Slots      []Slot
+	// Operation is "idle" unless RAUC is busy ("installing"); "" if unknown.
+	Operation string
+	Slots     []Slot
 }
 
 // Booted returns the booted rootfs slot.
@@ -102,6 +104,11 @@ func (d *DBus) Status(ctx context.Context) (*Status, error) {
 	}
 	if v, err := o.GetProperty(installer + ".BootSlot"); err == nil {
 		st.BootSlot, _ = v.Value().(string)
+	}
+	// With the context: an unanswered request mustn't block the caller.
+	var op dbus.Variant
+	if err := o.CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0, installer, "Operation").Store(&op); err == nil {
+		st.Operation, _ = op.Value().(string)
 	}
 	var raw []struct {
 		Name  string

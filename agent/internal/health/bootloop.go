@@ -2,12 +2,14 @@ package health
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/castmill/castmill-os/agent/internal/api"
 	"github.com/castmill/castmill-os/agent/internal/config"
 	"github.com/castmill/castmill-os/agent/internal/rauc"
 	"github.com/castmill/castmill-os/agent/internal/state"
@@ -108,47 +110,78 @@ func usable(s *rauc.Slot) bool {
 	return s != nil && s.BootStatus == "good" && (s.BundleVersion != "" || s.Bootname == "A")
 }
 
-// recordRejection saves the rejected update as rolled back before the reboot,
-// so the agent on the other slot never installs it again, even an older agent
-// that predates this guard (it already skips a rolled_back version). The
-// running agent keeps the update state in memory and could overwrite the
-// file, so it's stopped first; we're rebooting anyway.
+const agentUnit = "castmill-agent.service"
+
+// rejectLoop marks the looping booted slot bad and asks for a reboot into the
+// other one. It returns a nil Outcome when that isn't safe right now: the
+// slot is kept and the next boot tries again.
 //
-// An error means nothing durable was saved and the slot must not be rejected
-// now (the next boot tries again). A failed stop isn't one: the agent only
-// writes the file when the update state changes, and leaving the device in
-// its loop would be worse.
-func (c *Checker) recordRejection(ctx context.Context, booted *rauc.Slot, reason string) error {
-	path := filepath.Join(c.Cfg.StateDir(), "update.json")
-	// Only a version an update installed in this slot (not the disk image's).
-	mine := func(u state.Update) bool {
-		return !u.ActivatedAt.IsZero() && u.TargetSlot == booted.Bootname && u.Version == booted.BundleVersion
-	}
-	if !mine(state.LoadUpdate(path)) {
-		return nil
-	}
-	const agent = "castmill-agent.service"
+// The agent is stopped first: its updater could start installing into the
+// other slot (which makes it unbootable) or overwrite the update state.
+// RAUC's own state is then read again, since an install already in flight
+// continues without the agent.
+func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep api.HealthReport) (*Outcome, error) {
 	stopped := false
 	if s, ok := c.Systemd.(interface {
 		StopUnit(context.Context, string) error
 	}); ok {
 		sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		err := s.StopUnit(sctx, agent)
+		err := s.StopUnit(sctx, agentUnit)
 		cancel()
+		// Not stopped: go on. Leaving the device in its loop would be worse
+		// than the small chance of the agent acting in the moment before
+		// the reboot, and RAUC refuses to mark slots during an install.
 		if stopped = err == nil; !stopped {
 			c.Log.Warn("stopping the agent", "err", err)
 		}
 	}
-	u := state.LoadUpdate(path) // again: the agent may have written it until it stopped
-	if !mine(u) {
+	keep := func(why string, err error) (*Outcome, error) {
+		c.Log.Error("boot loop: keeping the slot for now", "slot", booted.Bootname, "reason", why, "err", err)
+		if stopped {
+			if rerr := c.Systemd.RestartUnit(ctx, agentUnit); rerr != nil {
+				c.Log.Error("starting the agent again", "err", rerr)
+			}
+		}
+		return nil, nil
+	}
+	st, err := c.RAUC.Status(ctx)
+	if err != nil {
+		return keep("reading the slot status", err)
+	}
+	other := st.Other()
+	if (st.Operation != "" && st.Operation != "idle") || !usable(other) {
+		return keep("the other slot is being installed or can't be booted", nil)
+	}
+	detail := fmt.Sprintf("%d boots in a row ended within %s", n, settleAfter)
+	if err := c.recordRejection(booted, "rejected after it was committed: "+detail); err != nil {
+		// Without it an older agent on the other slot would install this
+		// version again.
+		return keep("saving the rejection", err)
+	}
+	c.Log.Error("boot loop: rejecting slot", "slot", booted.Bootname, "boots", n, "fallback", other.Bootname)
+	rep.Checks = append(c.Check(ctx), api.HealthCheck{Name: "boot-loop", OK: false, Detail: detail})
+	rep.Result, rep.Time = "fail", c.now().UTC()
+	if err := c.save(rep, false); err != nil {
+		c.Log.Error("saving health report", "err", err)
+	}
+	if err := c.RAUC.Mark(ctx, "bad", "booted"); err != nil {
+		return &Outcome{Report: rep}, err
+	}
+	return &Outcome{Report: rep, NeedReboot: true}, nil
+}
+
+// recordRejection saves the rejected update as rolled back before the reboot,
+// so the agent on the other slot never installs it again, even an older agent
+// that predates this guard (it already skips a rolled_back version). Called
+// with the agent stopped, which keeps the update state in memory and could
+// overwrite the file.
+func (c *Checker) recordRejection(booted *rauc.Slot, reason string) error {
+	path := filepath.Join(c.Cfg.StateDir(), "update.json")
+	u := state.LoadUpdate(path)
+	// Only a version an update installed in this slot (not the disk image's).
+	if u.ActivatedAt.IsZero() || u.TargetSlot != booted.Bootname || u.Version != booted.BundleVersion {
 		return nil
 	}
 	u.Reject(reason)
-	err := state.SaveUpdate(path, u)
-	if err != nil && stopped {
-		if rerr := c.Systemd.RestartUnit(ctx, agent); rerr != nil {
-			c.Log.Error("starting the agent again", "err", rerr)
-		}
-	}
-	return err
+	return state.SaveUpdate(path, u)
 }

@@ -207,24 +207,10 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 		c.settle()
 	} else if !trial {
 		if n := c.countBoot(booted.Bootname); n >= loopBoots {
-			detail := fmt.Sprintf("%d boots in a row ended within %s", n, settleAfter)
 			if other := st.Other(); !usable(other) || fellBack {
 				c.Log.Warn("boot loop, but the other slot can't be booted", "slot", booted.Bootname, "boots", n)
-			} else if err := c.recordRejection(ctx, booted, "rejected after it was committed: "+detail); err != nil {
-				// Without it an older agent on the other slot would install
-				// this version again. The next boot tries again.
-				c.Log.Error("boot loop: can't save the rejection, keeping the slot for now", "slot", booted.Bootname, "err", err)
-			} else {
-				c.Log.Error("boot loop: rejecting slot", "slot", booted.Bootname, "boots", n, "fallback", other.Bootname)
-				rep.Checks = append(c.Check(ctx), api.HealthCheck{Name: "boot-loop", OK: false, Detail: detail})
-				rep.Result, rep.Time = "fail", c.now().UTC()
-				if err := c.save(rep, false); err != nil {
-					c.Log.Error("saving health report", "err", err)
-				}
-				if err := c.RAUC.Mark(ctx, "bad", "booted"); err != nil {
-					return &Outcome{Report: rep}, err
-				}
-				return &Outcome{Report: rep, NeedReboot: true}, nil
+			} else if out, err := c.rejectLoop(ctx, booted, n, rep); out != nil || err != nil {
+				return out, err
 			}
 		}
 	}

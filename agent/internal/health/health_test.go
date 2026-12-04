@@ -34,9 +34,13 @@ type fakeSystemd struct {
 	stopped   []string
 	restarted []string
 	stopErr   error
+	onStop    func() // what happened until the unit stopped
 }
 
 func (f *fakeSystemd) StopUnit(_ context.Context, u string) error {
+	if f.onStop != nil {
+		f.onStop()
+	}
 	if f.stopErr != nil {
 		return f.stopErr
 	}
