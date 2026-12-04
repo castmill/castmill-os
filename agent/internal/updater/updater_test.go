@@ -197,6 +197,35 @@ func TestRollbackNotRetried(t *testing.T) {
 	}
 }
 
+// A rolled-back version stays rejected after other versions were installed
+// and the agent restarted.
+func TestRejectedVersionRemembered(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "00:00", End: "00:00"}} // always
+	u := h.boot()
+	bad := &api.Desired{Version: "v-from-bad", BundleURL: "bad"}
+	u.SetDesired(bad)
+	step(t, u)
+	step(t, u)
+	h.health("B", false, "fail")
+	h.dev.booted = "A"
+	u = h.boot()
+	// Another version installs (and waits for activation), then the backend
+	// offers the bad one again.
+	u.SetDesired(&api.Desired{Version: "v-from-other", BundleURL: "other"})
+	h.pol.Windows = nil
+	step(t, u)
+	if u.Status().State != api.UpdateInstalled {
+		t.Fatalf("other version: %+v", u.Status())
+	}
+	u = h.boot()
+	u.SetDesired(bad)
+	step(t, u)
+	if h.dev.installs != 2 {
+		t.Fatalf("a rejected version was installed again (%d installs)", h.dev.installs)
+	}
+}
+
 // The update passed its trial and was committed, then the health check's
 // boot-loop guard rejected its slot and the old one booted.
 func TestRejectedAfterCommitNotRetried(t *testing.T) {

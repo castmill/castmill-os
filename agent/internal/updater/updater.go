@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -50,8 +51,6 @@ type Updater struct {
 	st       state.Update
 	desired  *api.Desired
 	progress int
-	// failed remembers versions that rolled back, so they aren't retried.
-	failed map[string]bool
 	// Back-off after failed installs.
 	nextAttempt time.Time
 	backoff     time.Duration
@@ -69,9 +68,8 @@ func (u *Updater) now() time.Time {
 func (u *Updater) Resume(ctx context.Context) error {
 	u.mu.Lock()
 	u.st = state.LoadUpdate(u.StatePath)
-	u.failed = map[string]bool{}
-	if u.st.State == api.UpdateRolledBack {
-		u.failed[u.st.Version] = true
+	if u.st.State == api.UpdateRolledBack && !slices.Contains(u.st.Rejected, u.st.Version) {
+		u.st.Rejected = append(u.st.Rejected, u.st.Version) // state saved before the list existed
 	}
 	u.mu.Unlock()
 
@@ -106,11 +104,7 @@ func (u *Updater) Resume(ctx context.Context) error {
 			if err := config.ReadJSON(u.HealthPath, &rep); err == nil && rep.Slot == cur.TargetSlot && rep.Result == "fail" {
 				reason = "health check failed: " + summarize(rep.Checks)
 			}
-			u.mu.Lock()
-			u.failed[cur.Version] = true
-			u.mu.Unlock()
-			u.set(func(s *state.Update) { s.State, s.LastError, s.Reported = api.UpdateRolledBack, reason, false })
-			u.Log.Error("update rolled back", "version", cur.Version, "reason", reason)
+			u.rollBack(reason)
 		}
 	case api.UpdateRunning, api.UpdateIdle:
 		// The update was committed, then its slot was rejected later (the
@@ -121,14 +115,30 @@ func (u *Updater) Resume(ctx context.Context) error {
 		if !cur.ActivatedAt.IsZero() && o != nil && o.Bootname == cur.TargetSlot && booted.Bootname != cur.TargetSlot &&
 			o.BootStatus == "bad" && o.BundleVersion == cur.Version {
 			reason := "rejected after it was committed (boot loop)"
-			u.mu.Lock()
-			u.failed[cur.Version] = true
-			u.mu.Unlock()
-			u.set(func(s *state.Update) { s.State, s.LastError, s.Reported = api.UpdateRolledBack, reason, false })
-			u.Log.Error("update rolled back", "version", cur.Version, "reason", reason)
+			u.rollBack(reason)
 		}
 	}
 	return nil
+}
+
+// maxRejected bounds the rejected versions kept; the backend offers newer
+// ones anyway.
+const maxRejected = 10
+
+// rollBack records that the current version rolled back: it's never
+// installed again automatically, even after other versions were tried.
+func (u *Updater) rollBack(reason string) {
+	v := u.get().Version
+	u.set(func(s *state.Update) {
+		s.State, s.LastError, s.Reported = api.UpdateRolledBack, reason, false
+		if !slices.Contains(s.Rejected, v) {
+			s.Rejected = append(s.Rejected, v)
+			if len(s.Rejected) > maxRejected {
+				s.Rejected = s.Rejected[len(s.Rejected)-maxRejected:]
+			}
+		}
+	})
+	u.Log.Error("update rolled back", "version", v, "reason", reason)
 }
 
 // RefreshCommit checks whether a pending trial boot has been committed by
@@ -232,10 +242,7 @@ func (u *Updater) Step(ctx context.Context) error {
 	if d.Version == booted.BundleVersion {
 		return nil
 	}
-	u.mu.Lock()
-	skip := u.failed[d.Version]
-	u.mu.Unlock()
-	if skip {
+	if slices.Contains(cur.Rejected, d.Version) {
 		return nil // rolled back before; the backend must offer a different version
 	}
 	if d.BundleURL == "" {
@@ -266,7 +273,8 @@ func (u *Updater) install(ctx context.Context, d *api.Desired, from, target stri
 	u.mu.Unlock()
 	u.set(func(s *state.Update) {
 		*s = state.Update{State: api.UpdateInstalling, Version: d.Version, BundleURL: d.BundleURL,
-			ActivatePolicy: d.ActivatePolicy, Security: d.Security, TargetSlot: target, FromVersion: from}
+			ActivatePolicy: d.ActivatePolicy, Security: d.Security, TargetSlot: target, FromVersion: from,
+			Rejected: s.Rejected}
 	})
 	var opts rauc.InstallOptions
 	if u.InstallOpts != nil {

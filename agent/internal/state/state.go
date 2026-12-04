@@ -87,6 +87,9 @@ type Update struct {
 	// Reported is set once the final outcome (running / rolled back) has been
 	// acknowledged by the backend.
 	Reported bool `json:"reported,omitempty"`
+	// Rejected lists the versions that rolled back (oldest first), so they
+	// aren't installed again whatever was tried since.
+	Rejected []string `json:"rejected,omitempty"`
 }
 
 // LoadUpdate reads the update state; missing file returns an idle state.
