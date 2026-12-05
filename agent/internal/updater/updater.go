@@ -216,6 +216,29 @@ func (u *Updater) set(f func(*state.Update)) {
 	}
 }
 
+// begin saves that target is being installed, unless installations are on
+// hold (nil error, false) or the state can't be saved: the health check
+// relies on reading it before it rejects the booted slot.
+func (u *Updater) begin(st state.Update) (bool, error) {
+	if u.Hold != nil {
+		held, release := u.Hold()
+		defer release()
+		if held {
+			return false, nil
+		}
+	}
+	if err := state.SaveUpdate(u.StatePath, st); err != nil {
+		return false, fmt.Errorf("saving update state: %w", err)
+	}
+	u.mu.Lock()
+	u.st, u.progress = st, 0
+	u.mu.Unlock()
+	if u.OnChange != nil {
+		u.OnChange(u.Status())
+	}
+	return true, nil
+}
+
 // Step performs at most one action (install or activate). It blocks while
 // installing.
 func (u *Updater) Step(ctx context.Context) error {
@@ -287,24 +310,12 @@ func (u *Updater) Step(ctx context.Context) error {
 }
 
 func (u *Updater) install(ctx context.Context, d *api.Desired, from, target string) error {
-	release := func() {}
-	if u.Hold != nil {
-		var held bool
-		if held, release = u.Hold(); held {
-			release()
-			return nil
-		}
+	if ok, err := u.begin(state.Update{State: api.UpdateInstalling, Version: d.Version, BundleURL: d.BundleURL,
+		ActivatePolicy: d.ActivatePolicy, Security: d.Security, TargetSlot: target, FromVersion: from,
+		Rejected: u.get().Rejected}); !ok {
+		return err
 	}
 	u.Log.Info("installing update", "version", d.Version, "url", d.BundleURL, "slot", target)
-	u.mu.Lock()
-	u.progress = 0
-	u.mu.Unlock()
-	u.set(func(s *state.Update) {
-		*s = state.Update{State: api.UpdateInstalling, Version: d.Version, BundleURL: d.BundleURL,
-			ActivatePolicy: d.ActivatePolicy, Security: d.Security, TargetSlot: target, FromVersion: from,
-			Rejected: s.Rejected}
-	})
-	release() // the health check now reads "installing"
 	var opts rauc.InstallOptions
 	if u.InstallOpts != nil {
 		opts = u.InstallOpts()

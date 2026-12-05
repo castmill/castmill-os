@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -400,5 +401,20 @@ func TestRejectionRecordedOnceRAUCAnswers(t *testing.T) {
 	step(t, u)
 	if s := u.Status(); s.State != api.UpdateRolledBack || h.dev.installs != 1 {
 		t.Fatalf("%+v, installs %d", s, h.dev.installs)
+	}
+}
+
+// The "installing" state can't be saved: nothing is installed (the health
+// check relies on reading it) and the state stays as it was.
+func TestNoInstallWithoutTheSavedState(t *testing.T) {
+	h := newHarness(t)
+	u := h.boot()
+	if err := os.WriteFile(filepath.Join(h.dir, "file"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	u.StatePath = filepath.Join(h.dir, "file", "update.json")
+	u.SetDesired(&api.Desired{Version: "v-from-url1", BundleURL: "url1"})
+	if err := u.Step(context.Background()); err == nil || h.dev.installs != 0 || u.Status().State != api.UpdateIdle {
+		t.Fatalf("err %v, installs %d, state %s", err, h.dev.installs, u.Status().State)
 	}
 }

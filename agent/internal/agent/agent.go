@@ -144,13 +144,15 @@ func (a *Agent) Run(ctx context.Context) error {
 			StatePath:  filepath.Join(a.Cfg.StateDir(), "update.json"),
 			HealthPath: a.Cfg.HealthReportPath(),
 			Policy:     a.policy,
+			// Held unless the lock is taken and the file isn't there.
 			Hold: func() (bool, func()) {
 				release, err := a.Cfg.LockUpdateHold()
 				if err != nil {
-					release = func() {}
+					a.Log.Error("update hold", "err", err)
+					return true, func() {}
 				}
 				_, err = os.Stat(a.Cfg.UpdateHoldPath())
-				return err == nil, release
+				return !os.IsNotExist(err), release
 			},
 		}
 		if err := a.upd.Resume(ctx); err != nil {
