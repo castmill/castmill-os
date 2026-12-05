@@ -190,10 +190,13 @@ func updateTarget(u state.Update, slot *rauc.Slot) bool {
 func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep api.HealthReport) (*Outcome, error) {
 	// A stop that failed or timed out may still happen, so every path that
 	// keeps the slot starts the agent again.
+	// Not when giving up: the agent then stays as it is (Run started it if
+	// it was stopped), its updater on hold until the rejection is cleared.
+	giveUp := c.uptime() >= giveUpAfter
 	stopping := false
 	if s, ok := c.Systemd.(interface {
 		StopUnit(context.Context, string) error
-	}); ok {
+	}); ok && !giveUp {
 		stopping = true
 		// Noted first, so any later health check starts it again if this
 		// one can't (startAgent).
@@ -233,7 +236,7 @@ func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep 
 		}
 		return nil, nil // Run goes on (and marks the slot good)
 	}
-	if c.uptime() >= giveUpAfter {
+	if giveUp {
 		return keep("the rejection couldn't be completed", nil)
 	}
 	// With a deadline from here on: the agent is stopped, and an unanswered
@@ -332,17 +335,10 @@ func (c *Checker) startAgent(ctx context.Context) error {
 // pendingWithoutRAUC handles a saved rejection when RAUC can't be reached:
 // always an error, so systemd keeps running the health check until RAUC is
 // back and the rejection can be completed or given up properly (the slot may
-// be marked bad already, and only RAUC can mark it good again). After
-// giveUpAfter the agent is started anyway, for remote management: its
-// updater stays on hold while the rejection is pending.
-func (c *Checker) pendingWithoutRAUC(ctx context.Context) error {
+// be marked bad already, and only RAUC can mark it good again).
+func (c *Checker) pendingWithoutRAUC() error {
 	if c.pendingRejection() == nil {
 		return nil
-	}
-	if _, err := os.Stat(c.agentStoppedPath()); err == nil && c.uptime() >= giveUpAfter && c.Systemd != nil {
-		if err := c.startAgent(ctx); err != nil {
-			return err
-		}
 	}
 	return errors.New("a slot rejection is pending and RAUC isn't available")
 }

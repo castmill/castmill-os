@@ -183,10 +183,14 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 		// RAUC can be reached or answers.
 		c.settle()
 	}
-	if !reportOnly && c.Systemd != nil && c.pendingRejection() == nil {
-		// An earlier run stopped the agent for a rejection, gave it up and
-		// couldn't start the agent again.
-		if _, err := os.Stat(c.agentStoppedPath()); err == nil {
+	if !reportOnly && c.Systemd != nil {
+		// An earlier run stopped the agent for a rejection and couldn't
+		// start it again after giving the rejection up. Or the rejection
+		// can't be completed or given up (RAUC doesn't answer): after
+		// giveUpAfter the agent runs anyway, for remote management, with
+		// its updater on hold while the rejection is pending.
+		if _, err := os.Stat(c.agentStoppedPath()); err == nil &&
+			(c.pendingRejection() == nil || c.uptime() >= giveUpAfter) {
 			if err := c.startAgent(ctx); err != nil {
 				return nil, err
 			}
@@ -195,7 +199,7 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 	if c.RAUC == nil {
 		if !reportOnly {
 			// A rejection waiting to be completed mustn't end here.
-			if err := c.pendingWithoutRAUC(ctx); err != nil {
+			if err := c.pendingWithoutRAUC(); err != nil {
 				return nil, err
 			}
 		}

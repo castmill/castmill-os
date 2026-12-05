@@ -345,14 +345,18 @@ func TestBootLoopRejectionGivenUp(t *testing.T) {
 	// The reboot never happens; the health check runs again much later.
 	e.boot(loopBoots, "1000.0")
 	e.rauc.marks = nil
-	// The slot can't be marked good again: the agent stays stopped (it
-	// could install into the only good slot) and the rejection stays.
+	// The slot can't be marked good again: the rejection stays, which holds
+	// the updater (it could install into the only good slot). The agent
+	// runs again all the same, for remote management.
 	e.rauc.markGoodErr = errors.New("rauc is busy")
-	if out, err := e.check.Run(context.Background(), false); err == nil {
-		t.Fatalf("no error: %+v", out)
+	e.sd.stopped = nil
+	for i := 0; i < 2; i++ {
+		if out, err := e.check.Run(context.Background(), false); err == nil {
+			t.Fatalf("no error: %+v", out)
+		}
 	}
-	if e.check.pendingRejection() == nil || len(e.sd.restarted) != 0 {
-		t.Fatalf("rejection dropped, or restarted %v", e.sd.restarted)
+	if e.check.pendingRejection() == nil || len(e.sd.restarted) != 1 || len(e.sd.stopped) != 0 {
+		t.Fatalf("rejection dropped, or restarted %v, stopped %v", e.sd.restarted, e.sd.stopped)
 	}
 	e.rauc.markGoodErr = nil
 	out, err := e.check.Run(context.Background(), false)
