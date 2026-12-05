@@ -40,9 +40,32 @@ type bootLoop struct {
 	// Boots of Slot in a row that haven't (yet) run for settleAfter,
 	// this one included.
 	Boots int `json:"boots"`
-	// Rejecting: the slot's rejection was decided and saved but the device
-	// hasn't left the slot yet.
-	Rejecting bool `json:"rejecting,omitempty"`
+}
+
+// rejection is a slot's rejection that was decided and saved while the device
+// hasn't left the slot yet. It has its own file: the periodic report, a
+// separate service, rewrites the count and would otherwise lose it.
+type rejection struct {
+	Slot    string `json:"slot"`
+	Version string `json:"version,omitempty"`
+}
+
+func (c *Checker) rejectionPath() string {
+	return filepath.Join(c.Cfg.StateDir(), "boot-loop-rejecting.json")
+}
+
+func (c *Checker) pendingRejection() *rejection {
+	var r rejection
+	if err := config.ReadJSON(c.rejectionPath(), &r); err != nil || r.Slot == "" {
+		return nil
+	}
+	return &r
+}
+
+func (c *Checker) clearRejection() {
+	if err := os.Remove(c.rejectionPath()); err != nil && !os.IsNotExist(err) {
+		c.Log.Error("clearing the rejection", "err", err)
+	}
 }
 
 func (c *Checker) bootLoopPath() string { return filepath.Join(c.Cfg.StateDir(), "boot-loop.json") }
@@ -156,7 +179,7 @@ func updateTarget(u state.Update, slot *rauc.Slot) bool {
 // other slot (which makes it unbootable), activate an update or overwrite
 // the update state. RAUC's and the updater's state are then read again.
 //
-// Once the rejection is saved (boot-loop.json, and update.json for an
+// Once the rejection is saved (boot-loop-rejecting.json, and update.json for an
 // update), it's a decision to complete: when mark-bad or the reboot fails,
 // their outcome is unknown, so nothing is undone and the agent stays
 // stopped; the error makes systemd run the health check again, which comes
@@ -183,7 +206,7 @@ func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep 
 	updPath := filepath.Join(c.Cfg.StateDir(), "update.json")
 	keep := func(why string, err error) (*Outcome, error) {
 		c.Log.Error("boot loop: keeping the slot", "slot", booted.Bootname, "reason", why, "err", err)
-		if c.loadBootLoop().Rejecting {
+		if c.pendingRejection() != nil {
 			// An earlier attempt may have marked the slot bad. It's good
 			// again before the updater runs, which could otherwise install
 			// into the only good slot; if not, the rejection stays for the
@@ -238,18 +261,17 @@ func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep 
 	return &Outcome{Report: rep, NeedReboot: true}, nil
 }
 
-// recordRejection saves the rejection: in boot-loop.json, so a health check
+// recordRejection saves the rejection: in its own file, so a health check
 // run again completes it, and for an update as rolled back, so the agent on
 // the other slot never installs it again, even an older agent that predates
 // this guard (it already skips a rolled_back version). Called with the agent
 // stopped, which keeps the update state in memory and could overwrite the
 // file. Doing it again changes nothing.
 func (c *Checker) recordRejection(updPath string, booted *rauc.Slot, reason string) error {
-	// The flag first: if the second write fails, unreject (which needs the
-	// flag) still finds what to put back.
-	b := c.loadBootLoop()
-	b.Rejecting = true
-	if err := config.WriteJSONAtomic(c.bootLoopPath(), b, 0o644); err != nil {
+	// This file first: if the second write fails, unreject (which needs it)
+	// still finds what to put back.
+	if err := config.WriteJSONAtomic(c.rejectionPath(),
+		rejection{Slot: booted.Bootname, Version: booted.BundleVersion}, 0o644); err != nil {
 		return err
 	}
 	u := state.LoadUpdate(updPath)
@@ -276,7 +298,7 @@ func (c *Checker) startAgent(ctx context.Context) {
 // an error, so systemd runs the health check again, until giveUpAfter; then
 // the rejection is dropped (nothing can be marked) and the agent started.
 func (c *Checker) pendingWithoutRAUC(ctx context.Context) error {
-	if !c.loadBootLoop().Rejecting {
+	if c.pendingRejection() == nil {
 		return nil
 	}
 	if c.uptime() < giveUpAfter {
@@ -293,21 +315,19 @@ func (c *Checker) pendingWithoutRAUC(ctx context.Context) error {
 // unreject puts back what recordRejection saved and starts the count again.
 func (c *Checker) unreject() {
 	updPath := filepath.Join(c.Cfg.StateDir(), "update.json")
-	b := c.loadBootLoop()
-	if !b.Rejecting {
+	p := c.pendingRejection()
+	if p == nil {
 		return
 	}
 	// A rolled-back update whose slot is the rejected (booted) one is what
 	// recordRejection wrote: the updater never leaves that state behind.
-	if u := state.LoadUpdate(updPath); u.State == api.UpdateRolledBack && u.TargetSlot == b.Slot {
+	if u := state.LoadUpdate(updPath); u.State == api.UpdateRolledBack && u.TargetSlot == p.Slot {
 		u.State, u.LastError, u.Reported = api.UpdateIdle, "", true
 		u.Rejected = slices.DeleteFunc(u.Rejected, func(v string) bool { return v == u.Version })
 		if err := state.SaveUpdate(updPath, u); err != nil {
 			c.Log.Error("restoring the update state", "err", err)
 		}
 	}
-	b.Rejecting, b.Boots = false, 0
-	if err := config.WriteJSONAtomic(c.bootLoopPath(), b, 0o644); err != nil {
-		c.Log.Error("clearing the rejection", "err", err)
-	}
+	c.clearRejection()
+	c.resetBootCount()
 }

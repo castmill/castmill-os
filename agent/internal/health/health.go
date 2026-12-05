@@ -221,8 +221,11 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 	// A rejection that was saved but not completed (mark-bad or the reboot
 	// failed): it's completed whatever the uptime.
 	rejecting := false
-	if b := c.loadBootLoop(); !reportOnly && !trial {
-		rejecting = b.Rejecting && b.Slot == booted.Bootname && b.Version == booted.BundleVersion
+	if p := c.pendingRejection(); p != nil && !reportOnly {
+		rejecting = !trial && p.Slot == booted.Bootname && p.Version == booted.BundleVersion
+		if !rejecting {
+			c.clearRejection() // completed: the device left that slot
+		}
 	}
 	if reportOnly {
 		// Settled above.

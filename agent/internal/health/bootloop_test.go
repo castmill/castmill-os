@@ -350,8 +350,8 @@ func TestBootLoopRejectionGivenUp(t *testing.T) {
 	if out, err := e.check.Run(context.Background(), false); err == nil {
 		t.Fatalf("no error: %+v", out)
 	}
-	if b := e.check.loadBootLoop(); !b.Rejecting || len(e.sd.restarted) != 0 {
-		t.Fatalf("boot count %+v, restarted %v", b, e.sd.restarted)
+	if e.check.pendingRejection() == nil || len(e.sd.restarted) != 0 {
+		t.Fatalf("rejection dropped, or restarted %v", e.sd.restarted)
 	}
 	e.rauc.markGoodErr = nil
 	out, err := e.check.Run(context.Background(), false)
@@ -364,8 +364,8 @@ func TestBootLoopRejectionGivenUp(t *testing.T) {
 	if u := state.LoadUpdate(path); u.State != api.UpdateIdle || len(u.Rejected) != 0 || u.LastError != "" {
 		t.Fatalf("update state %+v", u)
 	}
-	if b := e.check.loadBootLoop(); b.Rejecting || b.Boots != 0 {
-		t.Fatalf("boot count %+v", b)
+	if b := e.check.loadBootLoop(); e.check.pendingRejection() != nil || b.Boots != 0 {
+		t.Fatalf("boot count %+v, pending %+v", b, e.check.pendingRejection())
 	}
 }
 
@@ -552,16 +552,42 @@ func TestBootLoopUnrejectAfterAPartialSave(t *testing.T) {
 	}
 	e.boot(1, "40.0")
 	e.check.countBoot("B", "0.2.0")
-	b := e.check.loadBootLoop()
-	b.Rejecting = true
-	if err := config.WriteJSONAtomic(e.check.bootLoopPath(), b, 0o644); err != nil {
+	if err := config.WriteJSONAtomic(e.check.rejectionPath(), rejection{Slot: "B", Version: "0.2.0"}, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	e.check.unreject()
-	if b := e.check.loadBootLoop(); b.Rejecting {
-		t.Fatalf("boot count %+v", b)
+	if p := e.check.pendingRejection(); p != nil {
+		t.Fatalf("still pending: %+v", p)
 	}
 	if u := state.LoadUpdate(path); u.State != api.UpdateIdle || !u.Reported {
 		t.Fatalf("update state %+v", u)
+	}
+}
+
+// The periodic report (another service) resets the count while a rejection
+// is pending: the rejection isn't lost. Once the device has left the slot,
+// it's cleared.
+func TestBootLoopReportKeepsThePendingRejection(t *testing.T) {
+	e := newEnv(t)
+	if out, _ := loopCommitted(t, e, func() {}); !out.NeedReboot {
+		t.Fatal("not rejected")
+	}
+	e.boot(loopBoots, "400.0")
+	if _, err := e.check.Run(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if p := e.check.pendingRejection(); p == nil || p.Slot != "B" {
+		t.Fatalf("pending %+v", p)
+	}
+	// The reboot happened: slot A runs.
+	e.rauc.status.BootSlot = "A"
+	e.rauc.status.Slots[0].State, e.rauc.status.Slots[1].State = "booted", "inactive"
+	e.rauc.status.Slots[1].BootStatus = "bad"
+	e.boot(loopBoots+1, "40.0")
+	if out, err := e.check.Run(context.Background(), false); err != nil || out.NeedReboot {
+		t.Fatalf("%+v, %v", out, err)
+	}
+	if p := e.check.pendingRejection(); p != nil {
+		t.Fatalf("still pending on the other slot: %+v", p)
 	}
 }
