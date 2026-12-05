@@ -1,9 +1,7 @@
 [Unit]
 Description=Castmill OS post-boot health check (commit or roll back the slot)
 Documentation=https://github.com/castmill/castmill-os/blob/main/docs/specs/05-reliability.md
-# No Wants=castmill-agent.service (it's enabled by itself): this service
-# stops the agent to reject a looping slot and is run again on failure, which
-# mustn't start the agent again (agent/internal/health/bootloop.go).
+Wants=castmill-agent.service
 After=castmill-agent.service castmill-session.service rauc.service
 RequiresMountsFor=/data /boot
 

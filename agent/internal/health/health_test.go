@@ -50,35 +50,10 @@ func (f *fakeRAUC) Mark(_ context.Context, st, slot string) error {
 	return nil
 }
 
-type fakeSystemd struct {
-	states    map[string]string
-	stopped   []string
-	restarted []string
-	stopErr   error
-	// restartErr: RestartUnit fails.
-	restartErr error
-	onStop     func() // what happened until the unit stopped
-}
+type fakeSystemd struct{ states map[string]string }
 
-func (f *fakeSystemd) StopUnit(_ context.Context, u string) error {
-	if f.onStop != nil {
-		f.onStop()
-	}
-	if f.stopErr != nil {
-		return f.stopErr
-	}
-	f.stopped = append(f.stopped, u)
-	return nil
-}
-
-func (f *fakeSystemd) RestartUnit(_ context.Context, u string) error {
-	if f.restartErr != nil {
-		return f.restartErr
-	}
-	f.restarted = append(f.restarted, u)
-	return nil
-}
-func (f *fakeSystemd) Reboot(context.Context) error { return nil }
+func (f *fakeSystemd) RestartUnit(context.Context, string) error { return nil }
+func (f *fakeSystemd) Reboot(context.Context) error              { return nil }
 func (f *fakeSystemd) UnitActive(_ context.Context, u string) (string, error) {
 	if s, ok := f.states[u]; ok {
 		return s, nil

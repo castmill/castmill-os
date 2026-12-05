@@ -111,11 +111,9 @@ func (a *Agent) RuntimeStatePath() string { return filepath.Join(a.Paths.RunDir,
 // PlayerSocketPath is the Unix socket the player connects to.
 func (a *Agent) PlayerSocketPath() string { return filepath.Join(a.Paths.RunDir, "player.sock") }
 
-// BootLoopRejectingPath exists while the health check is rejecting the
-// booted slot (health/bootloop.go); the updater does nothing meanwhile.
-func (a *Agent) BootLoopRejectingPath() string {
-	return filepath.Join(a.StateDir(), "boot-loop-rejecting.json")
-}
+// UpdateHoldPath exists while the health check is rejecting the booted slot
+// (health/bootloop.go): the updater installs and activates nothing meanwhile.
+func (a *Agent) UpdateHoldPath() string { return filepath.Join(a.Paths.RunDir, "update-hold") }
 
 // HealthReportPath is the latest health report (persistent, small).
 func (a *Agent) HealthReportPath() string { return filepath.Join(a.Paths.LogDir, "health.json") }

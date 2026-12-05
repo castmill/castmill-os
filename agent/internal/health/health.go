@@ -13,7 +13,6 @@ package health
 import (
 	"bufio"
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -179,43 +178,12 @@ type Outcome struct {
 
 // Run performs the post-boot health check. reportOnly never marks slots.
 func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
-	out, err := c.run(ctx, reportOnly)
-	if err != nil && !reportOnly && c.Systemd != nil && c.pendingRejection() != nil && c.uptime() >= giveUpAfter {
-		// A rejection that can be neither completed nor given up (RAUC
-		// doesn't answer or refuses): the agent runs anyway from here on,
-		// for remote management. Its updater is on hold while the
-		// rejection is pending.
-		if _, serr := os.Stat(c.agentStoppedPath()); serr == nil {
-			if serr := c.startAgent(ctx); serr != nil {
-				c.Log.Error("boot loop: starting the agent", "err", serr)
-			}
-		}
-	}
-	return out, err
-}
-
-func (c *Checker) run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 	if reportOnly {
 		// Before anything about RAUC: the boot has settled whether or not
 		// RAUC can be reached or answers.
 		c.settle()
 	}
-	if !reportOnly && c.Systemd != nil && c.pendingRejection() == nil {
-		// An earlier run stopped the agent for a rejection, gave it up and
-		// couldn't start the agent again.
-		if _, err := os.Stat(c.agentStoppedPath()); err == nil {
-			if err := c.startAgent(ctx); err != nil {
-				return nil, err
-			}
-		}
-	}
 	if c.RAUC == nil {
-		if !reportOnly {
-			// A rejection waiting to be completed mustn't end here.
-			if err := c.pendingWithoutRAUC(); err != nil {
-				return nil, err
-			}
-		}
 		// No A/B updates on this platform yet (e.g. Raspberry Pi 5 until the
 		// boot mechanism is decided): checks are informational only.
 		rep := api.HealthReport{Checks: c.Check(ctx), Time: c.now().UTC()}
@@ -244,30 +212,16 @@ func (c *Checker) run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 		upd.TargetSlot != "" && upd.TargetSlot != booted.Bootname
 	rep := api.HealthReport{Slot: booted.Bootname, Version: booted.BundleVersion, Trial: trial}
 
-	// A rejection that was saved but not completed (mark-bad or the reboot
-	// failed): it's completed whatever the uptime.
-	rejecting := false
-	var clearErr, markErr error
-	if p := c.pendingRejection(); p != nil && !reportOnly {
-		rejecting = !trial && p.Slot == booted.Bootname && p.Version == booted.BundleVersion
-		if !rejecting {
-			// Completed: the device left that slot. If the file can't be
-			// removed the updater stays on hold: an error in the end (not
-			// during a trial, which must be committed).
-			clearErr = c.clearRejection()
-		}
-	}
+	var markErr error
 	if reportOnly {
 		// Settled above.
-	} else if !trial && !rejecting && c.uptime() >= settleAfter {
+	} else if !trial && c.uptime() >= settleAfter {
 		// A health check that runs this late (started late, or run again by
 		// systemd): this boot has settled, it isn't part of a loop.
 		c.settle()
 	} else if !trial {
-		if n := c.countBoot(booted.Bootname, booted.BundleVersion); rejecting || n >= loopBoots {
-			if other := st.Other(); !rejecting && (!usable(other) || updateTarget(upd, other)) {
-				c.Log.Warn("boot loop, but the other slot can't be booted", "slot", booted.Bootname, "boots", n)
-			} else if out, err := c.rejectLoop(ctx, booted, n, rep); out != nil || err != nil {
+		if n := c.countBoot(booted.Bootname, booted.BundleVersion); n >= loopBoots {
+			if out, err := c.rejectLoop(ctx, booted, n, rep); out != nil || err != nil {
 				return out, err
 			}
 		}
@@ -281,6 +235,9 @@ func (c *Checker) run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 				markErr = fmt.Errorf("mark-good: %w", err)
 			}
 			rep.Committed = markErr == nil
+			if markErr == nil {
+				c.holdUpdates(false) // of a rejection that wasn't completed
+			}
 			// The new slot never booted (bootloader fell back): make sure it
 			// isn't tried again.
 			// The agent runs meanwhile and may have installed another
@@ -301,7 +258,7 @@ func (c *Checker) run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 		if err := c.save(rep, reportOnly); err != nil {
 			return &Outcome{Report: rep}, err
 		}
-		return &Outcome{Report: rep}, errors.Join(markErr, clearErr)
+		return &Outcome{Report: rep}, markErr
 	}
 
 	// Trial boot: wait for all checks to pass.

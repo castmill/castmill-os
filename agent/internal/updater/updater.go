@@ -288,6 +288,11 @@ func (u *Updater) Step(ctx context.Context) error {
 }
 
 func (u *Updater) install(ctx context.Context, d *api.Desired, from, target string) error {
+	// Again, as late as possible: the health check holds updates and then
+	// reads RAUC's state, so an installation mustn't start after that.
+	if u.Hold != nil && u.Hold() {
+		return nil
+	}
 	u.Log.Info("installing update", "version", d.Version, "url", d.BundleURL, "slot", target)
 	u.mu.Lock()
 	u.progress = 0
