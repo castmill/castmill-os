@@ -91,9 +91,9 @@ func (c *Checker) countBoot(slot, version string) int {
 	return b.Boots
 }
 
-// settle resets the count once the system has run long enough (called by
+// Settle resets the count once the system has run long enough (called by
 // the periodic report, first run settleAfter after boot).
-func (c *Checker) settle() {
+func (c *Checker) Settle() {
 	if c.uptime() < settleAfter {
 		return
 	}
@@ -201,7 +201,7 @@ func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep 
 		// Getting here took long enough (RAUC's answer, the checks) for
 		// this boot to settle: not a loop after all. Checked last, right
 		// before the slot is marked.
-		c.settle()
+		c.Settle()
 		return nil, nil
 	}
 	c.Log.Error("boot loop: rejecting slot", "slot", booted.Bootname, "boots", n, "fallback", other.Bootname)

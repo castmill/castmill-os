@@ -181,8 +181,9 @@ type Outcome struct {
 func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 	if reportOnly {
 		// Before anything about RAUC: the boot has settled whether or not
-		// RAUC can be reached or answers.
-		c.settle()
+		// RAUC can be reached or answers. (The command has already done it,
+		// before its probe of RAUC.)
+		c.Settle()
 	}
 	if c.RAUC == nil {
 		if _, err := os.Stat(c.Cfg.UpdateHoldPath()); err == nil && !reportOnly {
@@ -227,7 +228,7 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 	} else if !trial && c.uptime() >= settleAfter {
 		// A health check that runs this late (started late, or run again by
 		// systemd): this boot has settled, it isn't part of a loop.
-		c.settle()
+		c.Settle()
 	} else if !trial {
 		if n := c.countBoot(booted.Bootname, booted.BundleVersion); n >= loopBoots {
 			if out, err := c.rejectLoop(ctx, booted, n, rep); out != nil || err != nil {

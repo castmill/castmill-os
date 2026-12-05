@@ -190,6 +190,11 @@ func runHealth(ctx context.Context, cfg *config.Agent, log *slog.Logger, reportO
 		return err
 	}
 	c := &health.Checker{Cfg: cfg, Systemd: m, Log: log, SysRoot: "/"}
+	if reportOnly {
+		// Before RAUC is asked anything (it may take its 30 s to not
+		// answer): the boot has settled whatever it says.
+		c.Settle()
+	}
 	if r, err := rauc.Connect(); err != nil {
 		log.Warn("RAUC not available; health check is report-only", "err", err)
 	} else if late, err := raucProbe(ctx, r); err != nil {
