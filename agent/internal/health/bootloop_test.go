@@ -364,7 +364,7 @@ func TestBootLoopRejectionGivenUp(t *testing.T) {
 		t.Fatalf("%+v, %v, marks %v", out, err, e.rauc.marks)
 	}
 	// Restarted: it loaded the update state of the rejection.
-	if len(e.sd.restarted) != 2 || len(e.sd.stopped) != 0 {
+	if len(e.sd.restarted) != 2 || len(e.sd.stopped) != 1 {
 		t.Fatalf("agent not restarted: %v, stopped %v", e.sd.restarted, e.sd.stopped)
 	}
 	if u := state.LoadUpdate(path); u.State != api.UpdateIdle || len(u.Rejected) != 0 || u.LastError != "" {
@@ -742,5 +742,18 @@ func TestBootLoopPendingRejectionRAUCFails(t *testing.T) {
 	}
 	if len(e.sd.restarted) != 1 || e.check.pendingRejection() == nil {
 		t.Fatalf("restarted %v, pending %+v", e.sd.restarted, e.check.pendingRejection())
+	}
+}
+
+// The note that the agent is stopped can't be written: the agent isn't
+// stopped (nothing would start it again), the slot is rejected all the same.
+func TestBootLoopAgentNotStoppedWithoutTheNote(t *testing.T) {
+	e := newEnv(t)
+	out, _ := loopCommitted(t, e, func() {
+		write(t, filepath.Join(e.root, "norun"), "")
+		e.cfg.Paths.RunDir = filepath.Join(e.root, "norun", "x")
+	})
+	if !out.NeedReboot || len(e.sd.stopped) != 0 {
+		t.Fatalf("%+v, stopped %v", out, e.sd.stopped)
 	}
 }

@@ -190,20 +190,24 @@ func updateTarget(u state.Update, slot *rauc.Slot) bool {
 func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep api.HealthReport) (*Outcome, error) {
 	// A stop that failed or timed out may still happen, so every path that
 	// keeps the slot starts the agent again.
-	// Not when giving up: the agent may run again already (Run), its
-	// updater on hold until the rejection is cleared.
-	giveUp := c.uptime() >= giveUpAfter
 	stopping := false
-	if s, ok := c.Systemd.(interface {
-		StopUnit(context.Context, string) error
-	}); ok && !giveUp {
-		stopping = true
-		// Noted first, so any later health check starts it again if this
-		// one can't (startAgent).
-		if err := os.WriteFile(c.agentStoppedPath(), nil, 0o644); err != nil {
-			c.Log.Warn("noting that the agent is stopped", "err", err)
+	stop := func() {
+		s, ok := c.Systemd.(interface {
+			StopUnit(context.Context, string) error
+		})
+		if !ok {
+			return
 		}
-		sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		// Noted first, so any later health check starts it again if this
+		// one can't (startAgent). Without the note it isn't stopped: nothing
+		// would start it again. Its updater is held anyway once the
+		// rejection is saved.
+		if err := os.WriteFile(c.agentStoppedPath(), nil, 0o644); err != nil {
+			c.Log.Warn("not stopping the agent: can't note it", "err", err)
+			return
+		}
+		stopping = true
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		err := s.StopUnit(sctx, agentUnit)
 		cancel()
 		// Not stopped: go on. Leaving the device in its loop would be worse
@@ -212,6 +216,12 @@ func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep 
 		if err != nil {
 			c.Log.Warn("stopping the agent", "err", err)
 		}
+	}
+	// Not yet when giving up: the agent may run again already (Run), its
+	// updater on hold until the rejection is cleared.
+	giveUp := c.uptime() >= giveUpAfter
+	if !giveUp {
+		stop()
 	}
 	updPath := filepath.Join(c.Cfg.StateDir(), "update.json")
 	keep := func(why string, err error) (*Outcome, error) {
@@ -229,9 +239,14 @@ func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep 
 				return nil, fmt.Errorf("giving up the rejection of slot %s: %w", booted.Bootname, merr)
 			}
 		}
+		// An agent that runs already (started while the rejection couldn't
+		// be given up) holds the update state of the rejection and would
+		// write it back: stopped before that state is put back and the
+		// hold released, started again after.
+		if pending && !stopping {
+			stop()
+		}
 		c.unreject()
-		// Also an agent that runs already (started while the rejection
-		// couldn't be given up): it holds the update state of before.
 		if stopping || pending {
 			if err := c.startAgent(ctx); err != nil {
 				return nil, err // the next run starts it (Run)
