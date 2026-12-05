@@ -55,7 +55,9 @@ type fakeSystemd struct {
 	stopped   []string
 	restarted []string
 	stopErr   error
-	onStop    func() // what happened until the unit stopped
+	// restartErr: RestartUnit fails.
+	restartErr error
+	onStop     func() // what happened until the unit stopped
 }
 
 func (f *fakeSystemd) StopUnit(_ context.Context, u string) error {
@@ -70,6 +72,9 @@ func (f *fakeSystemd) StopUnit(_ context.Context, u string) error {
 }
 
 func (f *fakeSystemd) RestartUnit(_ context.Context, u string) error {
+	if f.restartErr != nil {
+		return f.restartErr
+	}
 	f.restarted = append(f.restarted, u)
 	return nil
 }

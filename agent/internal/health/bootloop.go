@@ -159,14 +159,15 @@ var raucTimeout = time.Minute
 const giveUpAfter = 3 * settleAfter
 
 // updateTarget reports whether slot holds an update that hasn't been
-// committed (installing, waiting for activation, on trial or failed):
+// committed (installing or its installation failed, waiting for activation,
+// on trial or rolled back):
 // never a slot to fall back to, even while RAUC still calls it good.
 func updateTarget(u state.Update, slot *rauc.Slot) bool {
 	if slot == nil || u.TargetSlot != slot.Bootname {
 		return false
 	}
 	switch u.State {
-	case api.UpdateInstalling, api.UpdateInstalled, api.UpdateActivating, api.UpdateRolledBack:
+	case api.UpdateInstalling, api.UpdateInstalled, api.UpdateActivating, api.UpdateRolledBack, api.UpdateFailed:
 		return true
 	}
 	return false
@@ -193,6 +194,11 @@ func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep 
 		StopUnit(context.Context, string) error
 	}); ok {
 		stopping = true
+		// Noted first, so any later health check starts it again if this
+		// one can't (startAgent).
+		if err := os.WriteFile(c.agentStoppedPath(), nil, 0o644); err != nil {
+			c.Log.Warn("noting that the agent is stopped", "err", err)
+		}
 		sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		err := s.StopUnit(sctx, agentUnit)
 		cancel()
@@ -220,7 +226,9 @@ func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep 
 		}
 		c.unreject()
 		if stopping {
-			c.startAgent(ctx)
+			if err := c.startAgent(ctx); err != nil {
+				return nil, err // the next run starts it (Run)
+			}
 		}
 		return nil, nil // Run goes on (and marks the slot good)
 	}
@@ -284,14 +292,25 @@ func (c *Checker) recordRejection(updPath string, booted *rauc.Slot, reason stri
 	return nil
 }
 
+// agentStoppedPath marks that a rejection stopped the agent and it hasn't
+// been started again. Under /run: gone after any reboot, like the stop.
+func (c *Checker) agentStoppedPath() string {
+	return filepath.Join(c.Cfg.Paths.RunDir, "agent-stopped-by-health")
+}
+
 // startAgent starts the agent stopped for a rejection, with its own
-// deadline: the rejection's may have passed already.
-func (c *Checker) startAgent(ctx context.Context) {
+// deadline: the rejection's may have passed already. On an error the mark
+// stays and every later health check tries again (Run).
+func (c *Checker) startAgent(ctx context.Context) error {
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	if err := c.Systemd.RestartUnit(sctx, agentUnit); err != nil {
-		c.Log.Error("starting the agent again", "err", err)
+		return fmt.Errorf("starting the agent again: %w", err)
 	}
+	if err := os.Remove(c.agentStoppedPath()); err != nil && !os.IsNotExist(err) {
+		c.Log.Warn("clearing the stopped-agent mark", "err", err)
+	}
+	return nil
 }
 
 // pendingWithoutRAUC handles a saved rejection when RAUC can't be reached:
@@ -307,7 +326,7 @@ func (c *Checker) pendingWithoutRAUC(ctx context.Context) error {
 	c.Log.Error("boot loop: giving up the rejection, RAUC isn't available")
 	c.unreject()
 	if c.Systemd != nil {
-		c.startAgent(ctx)
+		return c.startAgent(ctx)
 	}
 	return nil
 }

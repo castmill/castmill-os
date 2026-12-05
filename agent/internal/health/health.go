@@ -183,6 +183,15 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 		// RAUC can be reached or answers.
 		c.settle()
 	}
+	if !reportOnly && c.Systemd != nil && c.pendingRejection() == nil {
+		// An earlier run stopped the agent for a rejection, gave it up and
+		// couldn't start the agent again.
+		if _, err := os.Stat(c.agentStoppedPath()); err == nil {
+			if err := c.startAgent(ctx); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if c.RAUC == nil {
 		if !reportOnly {
 			// A rejection waiting to be completed mustn't end here.

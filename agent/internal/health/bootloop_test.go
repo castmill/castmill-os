@@ -591,3 +591,59 @@ func TestBootLoopReportKeepsThePendingRejection(t *testing.T) {
 		t.Fatalf("still pending on the other slot: %+v", p)
 	}
 }
+
+// The agent can't be started again after a rejection was given up: an
+// error, and later runs (also in a settled boot) keep trying.
+func TestBootLoopAgentRestartIsRetried(t *testing.T) {
+	e := newEnv(t)
+	e.sd.restartErr = errors.New("no bus")
+	path := filepath.Join(e.cfg.StateDir(), "update.json")
+	if err := state.SaveUpdate(path, state.Update{State: api.UpdateIdle, Version: "0.2.0", TargetSlot: "B",
+		ActivatedAt: e.now.Add(-time.Hour), Reported: true}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i < loopBoots; i++ {
+		e.boot(i, "40.0")
+		if _, err := e.check.Run(context.Background(), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.boot(loopBoots, "40.0")
+	e.sd.onStop = func() { e.rauc.status.Operation = "installing" } // the slot is kept
+	if out, err := e.check.Run(context.Background(), false); err == nil {
+		t.Fatalf("no error: %+v", out)
+	}
+	e.sd.onStop = nil
+	e.rauc.status.Operation = "idle"
+	e.boot(loopBoots, "400.0") // settled: no rejection any more
+	if out, err := e.check.Run(context.Background(), false); err == nil {
+		t.Fatalf("no error in the settled boot: %+v", out)
+	}
+	e.sd.restartErr = nil
+	if _, err := e.check.Run(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.sd.restarted) != 1 || e.sd.restarted[0] != agentUnit {
+		t.Fatalf("restarted %v", e.sd.restarted)
+	}
+	// Started: later runs leave it alone.
+	if _, err := e.check.Run(context.Background(), false); err != nil || len(e.sd.restarted) != 1 {
+		t.Fatalf("restarted again: %v, %v", e.sd.restarted, err)
+	}
+}
+
+func TestUpdateTarget(t *testing.T) {
+	a := &rauc.Slot{Bootname: "A"}
+	for st, want := range map[string]bool{
+		api.UpdateInstalling: true, api.UpdateFailed: true, api.UpdateInstalled: true,
+		api.UpdateActivating: true, api.UpdateRolledBack: true,
+		api.UpdateRunning: false, api.UpdateIdle: false,
+	} {
+		if got := updateTarget(state.Update{State: st, TargetSlot: "A"}, a); got != want {
+			t.Errorf("%s: %v", st, got)
+		}
+	}
+	if updateTarget(state.Update{State: api.UpdateFailed, TargetSlot: "B"}, a) {
+		t.Error("another slot's update")
+	}
+}
