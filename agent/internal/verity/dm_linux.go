@@ -105,7 +105,7 @@ func Open(name, dev string, p Params) (string, error) {
 		return "", fmt.Errorf("creating %s: %w", name, err)
 	}
 	fail := func(what string, err error) (string, error) {
-		_ = ioctl(ctl, dmDevRemove, header(name, 0, nil))
+		_ = remove(ctl, name)
 		return "", fmt.Errorf("%s %s: %w", what, name, err)
 	}
 	if err := ioctl(ctl, dmTableLoad, header(name, dmReadonlyFlag, target(p.Sectors(), "verity", p.Table(d)))); err != nil {
@@ -137,17 +137,20 @@ func Close(name string) error {
 		return err
 	}
 	defer ctl.Close()
-	// udev probes a device briefly after it appears or is unmounted, which
-	// makes the removal fail with EBUSY for a moment (dmsetup --retry).
-	for i := 0; ; i++ {
-		err = ioctl(ctl, dmDevRemove, header(name, 0, nil))
-		if !errors.Is(err, unix.EBUSY) || i == 25 {
-			break
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	if err != nil {
+	if err := remove(ctl, name); err != nil {
 		return fmt.Errorf("removing %s: %w", name, err)
 	}
 	return nil
+}
+
+// remove retries while the device is busy: udev probes a device briefly
+// after it appears or is unmounted (dmsetup --retry).
+func remove(ctl *os.File, name string) error {
+	for i := 0; ; i++ {
+		err := ioctl(ctl, dmDevRemove, header(name, 0, nil))
+		if !errors.Is(err, unix.EBUSY) || i == 25 {
+			return err
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 }
