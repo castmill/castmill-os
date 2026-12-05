@@ -175,13 +175,13 @@ func run(ctx context.Context, cfg *config.Agent, log *slog.Logger) error {
 	return a.Run(ctx)
 }
 
-// raucStatus is the health command's probe of RAUC, bounded: if RAUC doesn't
-// answer, the check runs without it (and the periodic report still resets
-// the boot-loop count).
-func raucStatus(ctx context.Context, r rauc.Client) (*rauc.Status, error) {
+// raucProbe asks RAUC for its status, for at most 30 s; late reports that it
+// didn't answer in that time (it's there, unlike on a device without A/B).
+func raucProbe(ctx context.Context, r rauc.Client) (late bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	return r.Status(ctx)
+	_, err = r.Status(ctx)
+	return err != nil && ctx.Err() != nil, err
 }
 
 func runHealth(ctx context.Context, cfg *config.Agent, log *slog.Logger, reportOnly bool) error {
@@ -192,9 +192,13 @@ func runHealth(ctx context.Context, cfg *config.Agent, log *slog.Logger, reportO
 	c := &health.Checker{Cfg: cfg, Systemd: m, Log: log, SysRoot: "/"}
 	if r, err := rauc.Connect(); err != nil {
 		log.Warn("RAUC not available; health check is report-only", "err", err)
-	} else if _, err := raucStatus(ctx, r); err != nil {
-		log.Warn("RAUC has no slot status; health check is report-only", "err", err)
+	} else if late, err := raucProbe(ctx, r); err != nil {
 		r.Close()
+		if late && !reportOnly {
+			// Not a device without RAUC: systemd runs the check again.
+			return fmt.Errorf("RAUC doesn't answer: %w", err)
+		}
+		log.Warn("RAUC has no slot status; health check is report-only", "err", err)
 	} else {
 		defer r.Close()
 		c.RAUC = r
