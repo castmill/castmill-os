@@ -461,3 +461,23 @@ func TestUnrecordedActivationIsATrial(t *testing.T) {
 		t.Fatalf("after commit: %s", s)
 	}
 }
+
+// When the hold's lock is released, "installing" is already saved and RAUC
+// hasn't been asked yet: the health check, which takes the lock before it
+// reads the state, can't miss an installation.
+func TestInstallingIsSavedUnderTheHoldLock(t *testing.T) {
+	h := newHarness(t)
+	u := h.boot()
+	var saved string
+	installs := -1
+	u.Hold = func() (bool, func()) {
+		return false, func() {
+			saved, installs = state.LoadUpdate(u.StatePath).State, h.dev.installs
+		}
+	}
+	u.SetDesired(&api.Desired{Version: "v-from-url1", BundleURL: "url1"})
+	step(t, u)
+	if saved != api.UpdateInstalling || installs != 0 || h.dev.installs != 1 {
+		t.Fatalf("at release: state %q, installs %d; installs after %d", saved, installs, h.dev.installs)
+	}
+}
