@@ -19,7 +19,9 @@ type fakeRAUC struct {
 	status  *rauc.Status
 	marks   []string
 	markErr error // for mark-bad
-	hang    bool  // Status waits for its context
+	// markGoodErr: for mark-good.
+	markGoodErr error
+	hang        bool // Status waits for its context
 	// statusErr: RAUC is down.
 	statusErr error
 }
@@ -40,6 +42,9 @@ func (f *fakeRAUC) Install(context.Context, string, rauc.InstallOptions, func(ra
 func (f *fakeRAUC) Mark(_ context.Context, st, slot string) error {
 	if f.markErr != nil && st == "bad" {
 		return f.markErr
+	}
+	if f.markGoodErr != nil && st == "good" {
+		return f.markGoodErr
 	}
 	f.marks = append(f.marks, st+":"+slot)
 	return nil

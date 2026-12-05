@@ -184,13 +184,23 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 		c.settle()
 	}
 	if c.RAUC == nil {
+		if !reportOnly {
+			// A rejection waiting to be completed mustn't end here.
+			if err := c.pendingWithoutRAUC(ctx); err != nil {
+				return nil, err
+			}
+		}
 		// No A/B updates on this platform yet (e.g. Raspberry Pi 5 until the
 		// boot mechanism is decided): checks are informational only.
 		rep := api.HealthReport{Checks: c.Check(ctx), Time: c.now().UTC()}
 		rep.Result = result(rep.Checks)
 		return &Outcome{Report: rep}, c.save(rep, reportOnly)
 	}
-	st, err := c.RAUC.Status(ctx)
+	// Bounded (not the whole check, a trial waits much longer): an
+	// unanswered request ends in an error and systemd runs the check again.
+	sctx, cancel := context.WithTimeout(ctx, raucTimeout)
+	st, err := c.RAUC.Status(sctx)
+	cancel()
 	if err != nil {
 		return nil, err
 	}

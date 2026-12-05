@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/castmill/castmill-os/agent/internal/api"
+	"github.com/castmill/castmill-os/agent/internal/config"
 	"github.com/castmill/castmill-os/agent/internal/rauc"
 	"github.com/castmill/castmill-os/agent/internal/state"
 )
@@ -342,8 +344,18 @@ func TestBootLoopRejectionGivenUp(t *testing.T) {
 	// The reboot never happens; the health check runs again much later.
 	e.boot(loopBoots, "1000.0")
 	e.rauc.marks = nil
+	// The slot can't be marked good again: the agent stays stopped (it
+	// could install into the only good slot) and the rejection stays.
+	e.rauc.markGoodErr = errors.New("rauc is busy")
+	if out, err := e.check.Run(context.Background(), false); err == nil {
+		t.Fatalf("no error: %+v", out)
+	}
+	if b := e.check.loadBootLoop(); !b.Rejecting || len(e.sd.restarted) != 0 {
+		t.Fatalf("boot count %+v, restarted %v", b, e.sd.restarted)
+	}
+	e.rauc.markGoodErr = nil
 	out, err := e.check.Run(context.Background(), false)
-	if err != nil || out.NeedReboot || len(e.rauc.marks) != 1 || e.rauc.marks[0] != "good:booted" {
+	if err != nil || out.NeedReboot || len(e.rauc.marks) == 0 || slices.Contains(e.rauc.marks, "bad:booted") {
 		t.Fatalf("%+v, %v, marks %v", out, err, e.rauc.marks)
 	}
 	if len(e.sd.restarted) != 1 || e.sd.restarted[0] != agentUnit {
@@ -494,5 +506,62 @@ func TestBootLoopCountIsPerImage(t *testing.T) {
 	}
 	if b := e.check.loadBootLoop(); b.Boots != 0 {
 		t.Fatalf("count after the trial %+v", b)
+	}
+}
+
+// A saved rejection and RAUC can't be reached (the health command then runs
+// without it): an error, so systemd runs the check again; given up later.
+func TestBootLoopPendingRejectionWithoutRAUC(t *testing.T) {
+	e := newEnv(t)
+	out, path := loopCommitted(t, e, func() {})
+	if !out.NeedReboot {
+		t.Fatal("not rejected")
+	}
+	e.check.RAUC = nil
+	e.boot(loopBoots, "60.0")
+	if out, err := e.check.Run(context.Background(), false); err == nil {
+		t.Fatalf("the retries would end: %+v", out)
+	}
+	// The periodic report is never an error for this.
+	if _, err := e.check.Run(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.sd.restarted) != 0 {
+		t.Fatalf("restarted %v", e.sd.restarted)
+	}
+	e.boot(loopBoots, "1000.0")
+	if _, err := e.check.Run(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.sd.restarted) != 1 || e.sd.restarted[0] != agentUnit {
+		t.Fatalf("agent not started again: %v", e.sd.restarted)
+	}
+	if u := state.LoadUpdate(path); u.State != api.UpdateIdle || len(u.Rejected) != 0 {
+		t.Fatalf("update state %+v", u)
+	}
+}
+
+// The flag was saved but not the update state (the second write failed):
+// keeping the slot clears it and leaves the update state alone.
+func TestBootLoopUnrejectAfterAPartialSave(t *testing.T) {
+	e := newEnv(t)
+	path := filepath.Join(e.cfg.StateDir(), "update.json")
+	prev := state.Update{State: api.UpdateIdle, Version: "0.2.0", TargetSlot: "B", ActivatedAt: e.now, Reported: true}
+	if err := state.SaveUpdate(path, prev); err != nil {
+		t.Fatal(err)
+	}
+	e.boot(1, "40.0")
+	e.check.countBoot("B", "0.2.0")
+	b := e.check.loadBootLoop()
+	b.Rejecting = true
+	if err := config.WriteJSONAtomic(e.check.bootLoopPath(), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.check.unreject()
+	if b := e.check.loadBootLoop(); b.Rejecting {
+		t.Fatalf("boot count %+v", b)
+	}
+	if u := state.LoadUpdate(path); u.State != api.UpdateIdle || !u.Reported {
+		t.Fatalf("update state %+v", u)
 	}
 }
