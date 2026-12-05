@@ -50,9 +50,7 @@ type rejection struct {
 	Version string `json:"version,omitempty"`
 }
 
-func (c *Checker) rejectionPath() string {
-	return filepath.Join(c.Cfg.StateDir(), "boot-loop-rejecting.json")
-}
+func (c *Checker) rejectionPath() string { return c.Cfg.BootLoopRejectingPath() }
 
 func (c *Checker) pendingRejection() *rejection {
 	var r rejection
@@ -149,6 +147,9 @@ func usable(s *rauc.Slot) bool {
 }
 
 const agentUnit = "castmill-agent.service"
+
+// startPoll: how often startAgent looks at the unit (a variable for the tests).
+var startPoll = 200 * time.Millisecond
 
 // raucTimeout bounds RAUC's answers while the agent is stopped (a variable
 // for the tests).
@@ -306,6 +307,21 @@ func (c *Checker) startAgent(ctx context.Context) error {
 	defer cancel()
 	if err := c.Systemd.RestartUnit(sctx, agentUnit); err != nil {
 		return fmt.Errorf("starting the agent again: %w", err)
+	}
+	// That only queued the job: wait until the agent runs.
+	for {
+		st, err := c.Systemd.UnitActive(sctx, agentUnit)
+		if err == nil && st == "active" {
+			break
+		}
+		if err == nil && st == "failed" {
+			return errors.New("starting the agent again: the unit failed")
+		}
+		select {
+		case <-sctx.Done():
+			return fmt.Errorf("starting the agent again: %w (state %q)", sctx.Err(), st)
+		case <-time.After(startPoll):
+		}
 	}
 	if err := os.Remove(c.agentStoppedPath()); err != nil && !os.IsNotExist(err) {
 		c.Log.Warn("clearing the stopped-agent mark", "err", err)

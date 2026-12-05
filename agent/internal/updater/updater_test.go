@@ -226,6 +226,28 @@ func TestRejectedVersionRemembered(t *testing.T) {
 	}
 }
 
+// While the health check is rejecting the booted slot, nothing is installed
+// or activated.
+func TestHoldBlocksUpdates(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "00:00", End: "00:00"}} // always
+	u := h.boot()
+	hold := true
+	u.Hold = func() bool { return hold }
+	u.SetDesired(&api.Desired{Version: "v-from-url1", BundleURL: "url1"})
+	step(t, u)
+	if h.dev.installs != 0 {
+		t.Fatal("installed while held")
+	}
+	hold = false
+	step(t, u)
+	hold = true
+	step(t, u)
+	if h.dev.installs != 1 || h.dev.reboots != 0 {
+		t.Fatalf("installs %d, reboots %d", h.dev.installs, h.dev.reboots)
+	}
+}
+
 // The update passed its trial and was committed, then the health check's
 // boot-loop guard rejected its slot and the old one booted.
 func TestRejectedAfterCommitNotRetried(t *testing.T) {

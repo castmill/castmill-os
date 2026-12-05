@@ -144,6 +144,9 @@ func (a *Agent) Run(ctx context.Context) error {
 			StatePath:  filepath.Join(a.Cfg.StateDir(), "update.json"),
 			HealthPath: a.Cfg.HealthReportPath(),
 			Policy:     a.policy,
+			// Also after a restart of the agent or the device: the file
+			// stays until the health check has dealt with it.
+			Hold: func() bool { _, err := os.Stat(a.Cfg.BootLoopRejectingPath()); return err == nil },
 		}
 		if err := a.upd.Resume(ctx); err != nil {
 			a.Log.Error("update state", "err", err)

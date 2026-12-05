@@ -259,9 +259,15 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 			rep.Committed = true
 			// The new slot never booted (bootloader fell back): make sure it
 			// isn't tried again.
-			if fellBack {
-				if err := c.RAUC.Mark(ctx, "bad", "other"); err != nil {
-					c.Log.Warn("mark-bad other failed", "err", err)
+			// The agent runs meanwhile and may have installed another
+			// version there since the state was read above: only if the
+			// state still says so and the slot still holds that update.
+			if o := st.Other(); fellBack && o != nil && o.BootStatus != "bad" && o.BundleVersion == upd.Version {
+				if now := state.LoadUpdate(filepath.Join(c.Cfg.StateDir(), "update.json")); now.State == upd.State &&
+					now.Version == upd.Version && now.TargetSlot == upd.TargetSlot {
+					if err := c.RAUC.Mark(ctx, "bad", "other"); err != nil {
+						c.Log.Warn("mark-bad other failed", "err", err)
+					}
 				}
 			}
 		}

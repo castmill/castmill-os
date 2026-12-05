@@ -233,7 +233,8 @@ func TestCommittedSlotNeverRejected(t *testing.T) {
 
 func TestFallbackAfterFailedBootMarksOtherBad(t *testing.T) {
 	e := newEnv(t)
-	e.trial("A") // A was activated, but the bootloader fell back to B
+	e.trial("A")                                   // A was activated, but the bootloader fell back to B
+	e.rauc.status.Slots[0].BundleVersion = "0.2.0" // what trial() installed there
 	out, _ := e.check.Run(context.Background(), false)
 	if out.Report.Trial || out.NeedReboot {
 		t.Fatalf("unexpected: %+v", out.Report)

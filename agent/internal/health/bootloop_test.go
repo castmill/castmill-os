@@ -124,6 +124,7 @@ func TestBootLoopIgnoresAFailedUpdateTarget(t *testing.T) {
 				state.Update{State: st, Version: "0.3.0", TargetSlot: "A"}); err != nil {
 				t.Fatal(err)
 			}
+			e.rauc.status.Slots[0].BundleVersion = "0.3.0" // installed into A
 			e.boot(loopBoots, "40.0")
 			e.rauc.marks = nil
 			out, err := e.check.Run(context.Background(), false)
@@ -645,5 +646,57 @@ func TestUpdateTarget(t *testing.T) {
 	}
 	if updateTarget(state.Update{State: api.UpdateFailed, TargetSlot: "B"}, a) {
 		t.Error("another slot's update")
+	}
+}
+
+// Restarting the agent only queues a job: the mark stays until it runs.
+func TestBootLoopWaitsForTheAgentToRun(t *testing.T) {
+	old := startPoll
+	startPoll = time.Millisecond
+	defer func() { startPoll = old }()
+	e := newEnv(t)
+	e.sd.states[agentUnit] = "failed"
+	if err := os.WriteFile(e.check.agentStoppedPath(), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.boot(1, "40.0")
+	if out, err := e.check.Run(context.Background(), false); err == nil {
+		t.Fatalf("no error although the agent failed to start: %+v", out)
+	}
+	if _, err := os.Stat(e.check.agentStoppedPath()); err != nil {
+		t.Fatal("the mark was cleared")
+	}
+	e.sd.states[agentUnit] = "active"
+	if _, err := e.check.Run(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(e.check.agentStoppedPath()); err == nil {
+		t.Fatal("the mark is still there")
+	}
+}
+
+// The cleanup after a failed update marks its slot bad once, and not when
+// another version was installed there since.
+func TestFailedUpdateCleanupChecksTheSlot(t *testing.T) {
+	e := newEnv(t)
+	e.trial("A") // version 0.2.0 was activated into A, B is booted
+	e.rauc.status.Slots[0].BundleVersion = "0.2.0"
+	e.boot(1, "40.0")
+	if _, err := e.check.Run(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.rauc.marks) != 2 || e.rauc.marks[1] != "bad:other" {
+		t.Fatalf("marks %v", e.rauc.marks)
+	}
+	// Already bad: not marked again.
+	e.rauc.marks, e.rauc.status.Slots[0].BootStatus = nil, "bad"
+	if _, err := e.check.Run(context.Background(), false); err != nil || len(e.rauc.marks) != 1 {
+		t.Fatalf("marks %v, %v", e.rauc.marks, err)
+	}
+	// The slot holds another version by now.
+	e.rauc.marks, e.rauc.status.Slots[0].BootStatus = nil, "good"
+	e.rauc.status.Slots[0].BundleVersion = "0.4.0"
+	if _, err := e.check.Run(context.Background(), false); err != nil || len(e.rauc.marks) != 1 {
+		t.Fatalf("marks %v, %v", e.rauc.marks, err)
 	}
 }

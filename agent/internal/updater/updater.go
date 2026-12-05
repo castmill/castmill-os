@@ -43,6 +43,9 @@ type Updater struct {
 	// trust); ActivatePolicy/InstalledAt are filled in by the updater.
 	Policy      func() maintenance.Policy
 	InstallOpts func() rauc.InstallOptions
+	// Hold reports that updates must wait: the health check is rejecting
+	// the booted slot and needs the other one untouched.
+	Hold func() bool
 	// OnChange is called after every state change (to report to the backend).
 	OnChange func(api.UpdateStatus)
 	Now      func() time.Time
@@ -199,6 +202,9 @@ func (u *Updater) set(f func(*state.Update)) {
 // Step performs at most one action (install or activate). It blocks while
 // installing.
 func (u *Updater) Step(ctx context.Context) error {
+	if u.Hold != nil && u.Hold() {
+		return nil
+	}
 	u.mu.Lock()
 	d := u.desired
 	u.mu.Unlock()
