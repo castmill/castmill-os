@@ -75,6 +75,9 @@ func (f *fakeDevice) Mark(_ context.Context, st, slot string) error {
 		}
 		f.bad[f.booted] = true
 	}
+	if st == "good" && slot == "booted" {
+		delete(f.bad, f.booted)
+	}
 	return nil
 }
 
