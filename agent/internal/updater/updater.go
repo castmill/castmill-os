@@ -104,7 +104,13 @@ func (u *Updater) Resume(ctx context.Context) error {
 		// incomplete. Start again from idle.
 		u.set(func(s *state.Update) { s.State, s.LastError = api.UpdateIdle, "installation interrupted" })
 	case api.UpdateInstalled:
-		if o := st.Other(); o == nil || o.BundleVersion != u.get().Version {
+		if booted.Bootname == u.get().TargetSlot {
+			// Activated without it being recorded (RAUC answered after
+			// raucTimeout, or power was cut right then): it's on trial, the
+			// health check treats it the same.
+			u.set(func(s *state.Update) { s.State, s.ActivatedAt = api.UpdateActivating, u.now().UTC() })
+			u.RefreshCommit(booted.Bootname)
+		} else if o := st.Other(); o == nil || o.BundleVersion != u.get().Version {
 			u.set(func(s *state.Update) { s.State = api.UpdateIdle })
 		}
 	case api.UpdateActivating:

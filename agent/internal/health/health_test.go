@@ -161,6 +161,24 @@ func TestTrialFailRejects(t *testing.T) {
 	}
 }
 
+// The slot of an update that is only "installed" booted: activated without
+// the agent recording it. Still a trial.
+func TestUnrecordedActivationIsATrial(t *testing.T) {
+	e := newEnv(t)
+	if err := state.SaveUpdate(filepath.Join(e.cfg.StateDir(), "update.json"),
+		state.Update{State: api.UpdateInstalled, Version: "0.2.0", TargetSlot: "B"}); err != nil {
+		t.Fatal(err)
+	}
+	e.runtime(func(r *state.Runtime) { r.Outputs = nil })
+	out, err := e.check.Run(context.Background(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.Report.Trial || !out.NeedReboot || out.Report.Committed {
+		t.Fatalf("unexpected outcome: %+v", out.Report)
+	}
+}
+
 func TestTrialBackendFaultRejects(t *testing.T) {
 	e := newEnv(t)
 	e.trial("B")

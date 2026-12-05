@@ -210,7 +210,9 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 		return nil, fmt.Errorf("cannot determine the booted slot (BootSlot=%q)", st.BootSlot)
 	}
 	upd := state.LoadUpdate(filepath.Join(c.Cfg.StateDir(), "update.json"))
-	trial := upd.State == api.UpdateActivating && upd.TargetSlot == booted.Bootname
+	// "installed" with its slot booted: activated, but the agent didn't get
+	// to record it (RAUC answered late, or power was cut right then).
+	trial := (upd.State == api.UpdateActivating || upd.State == api.UpdateInstalled) && upd.TargetSlot == booted.Bootname
 	// Booted the old slot after activating an update (the agent, which starts
 	// first, may already have recorded the rollback): the other slot holds
 	// the failed update and may still read "good" (bootloader fallback) until

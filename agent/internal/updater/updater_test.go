@@ -439,3 +439,25 @@ func TestNoInstallWhileTheBootedSlotIsBad(t *testing.T) {
 		t.Fatalf("installs %d", h.dev.installs)
 	}
 }
+
+// RAUC switched slots but the agent never recorded the activation (its
+// answer came late, then a power cut): the update is still on trial.
+func TestUnrecordedActivationIsATrial(t *testing.T) {
+	h := newHarness(t)
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v-from-url1", BundleURL: "url1"})
+	step(t, u)
+	if s := u.Status().State; s != api.UpdateInstalled {
+		t.Fatalf("after install: %s", s)
+	}
+	h.dev.primary, h.dev.booted = "B", "B"
+	u = h.boot()
+	if s := u.Status().State; s != api.UpdateActivating {
+		t.Fatalf("booted the installed slot: %s", s)
+	}
+	h.health("B", true, "pass")
+	u.RefreshCommit("B")
+	if s := u.Status().State; s != api.UpdateRunning {
+		t.Fatalf("after commit: %s", s)
+	}
+}
