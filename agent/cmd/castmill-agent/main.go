@@ -175,6 +175,15 @@ func run(ctx context.Context, cfg *config.Agent, log *slog.Logger) error {
 	return a.Run(ctx)
 }
 
+// raucStatus is the health command's probe of RAUC, bounded: if RAUC doesn't
+// answer, the check runs without it (and the periodic report still resets
+// the boot-loop count).
+func raucStatus(ctx context.Context, r rauc.Client) (*rauc.Status, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	return r.Status(ctx)
+}
+
 func runHealth(ctx context.Context, cfg *config.Agent, log *slog.Logger, reportOnly bool) error {
 	m, err := system.NewManager()
 	if err != nil {
@@ -183,7 +192,7 @@ func runHealth(ctx context.Context, cfg *config.Agent, log *slog.Logger, reportO
 	c := &health.Checker{Cfg: cfg, Systemd: m, Log: log, SysRoot: "/"}
 	if r, err := rauc.Connect(); err != nil {
 		log.Warn("RAUC not available; health check is report-only", "err", err)
-	} else if _, err := r.Status(ctx); err != nil {
+	} else if _, err := raucStatus(ctx, r); err != nil {
 		log.Warn("RAUC has no slot status; health check is report-only", "err", err)
 		r.Close()
 	} else {

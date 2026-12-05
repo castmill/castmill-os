@@ -218,7 +218,7 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 		// systemd): this boot has settled, it isn't part of a loop.
 		c.settle()
 	} else if !trial {
-		if n := c.countBoot(booted.Bootname); n >= loopBoots {
+		if n := c.countBoot(booted.Bootname, booted.BundleVersion); n >= loopBoots {
 			if other := st.Other(); !usable(other) || fellBack {
 				c.Log.Warn("boot loop, but the other slot can't be booted", "slot", booted.Bootname, "boots", n)
 			} else if out, err := c.rejectLoop(ctx, booted, n, rep); out != nil || err != nil {
@@ -263,6 +263,7 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 				c.Log.Error("mark-good failed", "err", err)
 			} else {
 				rep.Result, rep.Committed = "pass", true
+				c.resetBootCount() // a new image: earlier boots of this slot don't count
 				c.Log.Info("slot committed", "slot", booted.Bootname)
 				return &Outcome{Report: rep}, c.save(rep, false)
 			}

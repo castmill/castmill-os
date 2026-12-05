@@ -399,7 +399,7 @@ func TestBootLoopSettlesWithoutRAUC(t *testing.T) {
 	// Likewise when RAUC can't even be reached (the health command then
 	// runs without it).
 	e.boot(100, "40.0")
-	if n := e.check.countBoot("B"); n != 1 {
+	if n := e.check.countBoot("B", "0.2.0"); n != 1 {
 		t.Fatalf("count %d", n)
 	}
 	e.boot(100, "1000.0")
@@ -414,5 +414,44 @@ func TestBootLoopSettlesWithoutRAUC(t *testing.T) {
 	e.boot(loopBoots, "40.0")
 	if out, err := e.check.Run(context.Background(), false); err != nil || out.NeedReboot {
 		t.Fatalf("a settled slot was rejected: %+v, %v", out, err)
+	}
+}
+
+// The count is about one image: another version in the slot, or a trial
+// boot that commits a new image, starts it again.
+func TestBootLoopCountIsPerImage(t *testing.T) {
+	e := newEnv(t)
+	short := func(i int) *Outcome {
+		t.Helper()
+		e.boot(i, "40.0")
+		out, err := e.check.Run(context.Background(), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	for i := 1; i < loopBoots; i++ {
+		short(i)
+	}
+	// An update replaced B's image (seen as another version).
+	e.rauc.status.Slots[1].BundleVersion = "0.3.0"
+	if out := short(10); out.NeedReboot {
+		t.Fatal("the new image inherited the old one's count")
+	}
+	if b := e.check.loadBootLoop(); b.Boots != 1 || b.Version != "0.3.0" {
+		t.Fatalf("count %+v", b)
+	}
+	// The same version installed again: its trial boot commits and resets.
+	for i := 11; i < 10+loopBoots-1; i++ {
+		short(i)
+	}
+	e.trial("B")
+	e.rauc.status.Slots[1].BundleVersion = "0.2.0" // what trial() activates
+	e.boot(20, "40.0")
+	if out, err := e.check.Run(context.Background(), false); err != nil || !out.Report.Committed {
+		t.Fatalf("trial: %+v, %v", out, err)
+	}
+	if b := e.check.loadBootLoop(); b.Boots != 0 {
+		t.Fatalf("count after the trial %+v", b)
 	}
 }

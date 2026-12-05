@@ -31,8 +31,11 @@ const (
 )
 
 type bootLoop struct {
-	Slot   string `json:"slot"`
-	BootID string `json:"boot_id"`
+	Slot string `json:"slot"`
+	// Version of the image in Slot: the count is about that image, not one
+	// installed into the slot since.
+	Version string `json:"version,omitempty"`
+	BootID  string `json:"boot_id"`
 	// Boots of Slot in a row that haven't (yet) run for settleAfter,
 	// this one included.
 	Boots int `json:"boots"`
@@ -67,19 +70,20 @@ func (c *Checker) loadBootLoop() bootLoop {
 	return b
 }
 
-// countBoot records this boot of slot and returns how many boots of it in a
-// row ended (or may still end) before settling. A restarted health check
-// doesn't count the same boot twice.
-func (c *Checker) countBoot(slot string) int {
+// countBoot records this boot of slot (holding version) and returns how many
+// boots of it in a row ended (or may still end) before settling. A restarted
+// health check doesn't count the same boot twice.
+func (c *Checker) countBoot(slot, version string) int {
 	b := c.loadBootLoop()
 	id := c.bootID()
-	if b.BootID == id && b.Slot == slot && id != "" {
+	same := b.Slot == slot && b.Version == version
+	if b.BootID == id && same && id != "" {
 		return b.Boots
 	}
-	if b.Slot == slot {
+	if same {
 		b.Boots++
 	} else {
-		b = bootLoop{Slot: slot, Boots: 1}
+		b = bootLoop{Slot: slot, Version: version, Boots: 1}
 	}
 	b.BootID = id
 	if err := config.WriteJSONAtomic(c.bootLoopPath(), b, 0o644); err != nil {
@@ -94,6 +98,12 @@ func (c *Checker) settle() {
 	if c.uptime() < settleAfter {
 		return
 	}
+	c.resetBootCount()
+}
+
+// resetBootCount starts the count again (also when a trial boot commits a
+// newly installed image).
+func (c *Checker) resetBootCount() {
 	b := c.loadBootLoop()
 	if b.Boots == 0 {
 		return
