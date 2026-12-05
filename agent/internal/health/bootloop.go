@@ -190,8 +190,8 @@ func updateTarget(u state.Update, slot *rauc.Slot) bool {
 func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep api.HealthReport) (*Outcome, error) {
 	// A stop that failed or timed out may still happen, so every path that
 	// keeps the slot starts the agent again.
-	// Not when giving up: the agent then stays as it is (Run started it if
-	// it was stopped), its updater on hold until the rejection is cleared.
+	// Not when giving up: the agent may run again already (Run), its
+	// updater on hold until the rejection is cleared.
 	giveUp := c.uptime() >= giveUpAfter
 	stopping := false
 	if s, ok := c.Systemd.(interface {
@@ -216,7 +216,8 @@ func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep 
 	updPath := filepath.Join(c.Cfg.StateDir(), "update.json")
 	keep := func(why string, err error) (*Outcome, error) {
 		c.Log.Error("boot loop: keeping the slot", "slot", booted.Bootname, "reason", why, "err", err)
-		if c.pendingRejection() != nil {
+		pending := c.pendingRejection() != nil
+		if pending {
 			// An earlier attempt may have marked the slot bad. It's good
 			// again before the updater runs, which could otherwise install
 			// into the only good slot; if not, the rejection stays for the
@@ -229,7 +230,9 @@ func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep 
 			}
 		}
 		c.unreject()
-		if stopping {
+		// Also an agent that runs already (started while the rejection
+		// couldn't be given up): it holds the update state of before.
+		if stopping || pending {
 			if err := c.startAgent(ctx); err != nil {
 				return nil, err // the next run starts it (Run)
 			}

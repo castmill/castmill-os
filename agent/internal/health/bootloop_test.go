@@ -363,8 +363,9 @@ func TestBootLoopRejectionGivenUp(t *testing.T) {
 	if err != nil || out.NeedReboot || len(e.rauc.marks) == 0 || slices.Contains(e.rauc.marks, "bad:booted") {
 		t.Fatalf("%+v, %v, marks %v", out, err, e.rauc.marks)
 	}
-	if len(e.sd.restarted) != 1 || e.sd.restarted[0] != agentUnit {
-		t.Fatalf("agent not started again: %v", e.sd.restarted)
+	// Restarted: it loaded the update state of the rejection.
+	if len(e.sd.restarted) != 2 || len(e.sd.stopped) != 0 {
+		t.Fatalf("agent not restarted: %v, stopped %v", e.sd.restarted, e.sd.stopped)
 	}
 	if u := state.LoadUpdate(path); u.State != api.UpdateIdle || len(u.Rejected) != 0 || u.LastError != "" {
 		t.Fatalf("update state %+v", u)
@@ -718,5 +719,28 @@ func TestFailedUpdateCleanupChecksTheSlot(t *testing.T) {
 	e.rauc.status.Slots[0].BundleVersion = "0.4.0"
 	if _, err := e.check.Run(context.Background(), false); err != nil || len(e.rauc.marks) != 1 {
 		t.Fatalf("marks %v, %v", e.rauc.marks, err)
+	}
+}
+
+// RAUC is connected but doesn't answer any more, with a rejection pending:
+// after the give-up time the agent runs again, and the rejection stays.
+func TestBootLoopPendingRejectionRAUCFails(t *testing.T) {
+	e := newEnv(t)
+	if out, _ := loopCommitted(t, e, func() {}); !out.NeedReboot {
+		t.Fatal("not rejected")
+	}
+	e.rauc.statusErr = errors.New("no answer")
+	e.boot(loopBoots, "400.0")
+	if _, err := e.check.Run(context.Background(), false); err == nil || len(e.sd.restarted) != 0 {
+		t.Fatalf("err %v, restarted %v", err, e.sd.restarted)
+	}
+	e.boot(loopBoots, "1000.0")
+	for i := 0; i < 2; i++ {
+		if _, err := e.check.Run(context.Background(), false); err == nil {
+			t.Fatal("the retries would end")
+		}
+	}
+	if len(e.sd.restarted) != 1 || e.check.pendingRejection() == nil {
+		t.Fatalf("restarted %v, pending %+v", e.sd.restarted, e.check.pendingRejection())
 	}
 }

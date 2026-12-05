@@ -178,19 +178,31 @@ type Outcome struct {
 
 // Run performs the post-boot health check. reportOnly never marks slots.
 func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
+	out, err := c.run(ctx, reportOnly)
+	if err != nil && !reportOnly && c.Systemd != nil && c.pendingRejection() != nil && c.uptime() >= giveUpAfter {
+		// A rejection that can be neither completed nor given up (RAUC
+		// doesn't answer or refuses): the agent runs anyway from here on,
+		// for remote management. Its updater is on hold while the
+		// rejection is pending.
+		if _, serr := os.Stat(c.agentStoppedPath()); serr == nil {
+			if serr := c.startAgent(ctx); serr != nil {
+				c.Log.Error("boot loop: starting the agent", "err", serr)
+			}
+		}
+	}
+	return out, err
+}
+
+func (c *Checker) run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 	if reportOnly {
 		// Before anything about RAUC: the boot has settled whether or not
 		// RAUC can be reached or answers.
 		c.settle()
 	}
-	if !reportOnly && c.Systemd != nil {
-		// An earlier run stopped the agent for a rejection and couldn't
-		// start it again after giving the rejection up. Or the rejection
-		// can't be completed or given up (RAUC doesn't answer): after
-		// giveUpAfter the agent runs anyway, for remote management, with
-		// its updater on hold while the rejection is pending.
-		if _, err := os.Stat(c.agentStoppedPath()); err == nil &&
-			(c.pendingRejection() == nil || c.uptime() >= giveUpAfter) {
+	if !reportOnly && c.Systemd != nil && c.pendingRejection() == nil {
+		// An earlier run stopped the agent for a rejection, gave it up and
+		// couldn't start the agent again.
+		if _, err := os.Stat(c.agentStoppedPath()); err == nil {
 			if err := c.startAgent(ctx); err != nil {
 				return nil, err
 			}
@@ -257,7 +269,7 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 	}
 	if reportOnly || !trial {
 		if !reportOnly {
-			if err := c.RAUC.Mark(ctx, "good", "booted"); err != nil {
+			if err := c.mark(ctx, "good", "booted"); err != nil {
 				c.Log.Error("mark-good failed", "err", err)
 			}
 			rep.Committed = true
@@ -269,7 +281,7 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 			if o := st.Other(); fellBack && o != nil && o.BootStatus != "bad" && o.BundleVersion == upd.Version {
 				if now := state.LoadUpdate(filepath.Join(c.Cfg.StateDir(), "update.json")); now.State == upd.State &&
 					now.Version == upd.Version && now.TargetSlot == upd.TargetSlot {
-					if err := c.RAUC.Mark(ctx, "bad", "other"); err != nil {
+					if err := c.mark(ctx, "bad", "other"); err != nil {
 						c.Log.Warn("mark-bad other failed", "err", err)
 					}
 				}
@@ -293,7 +305,7 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 		rep.Checks = c.Check(ctx)
 		rep.Time = c.now().UTC()
 		if AllOK(rep.Checks) {
-			if err := c.RAUC.Mark(ctx, "good", "booted"); err != nil {
+			if err := c.mark(ctx, "good", "booted"); err != nil {
 				// Retry: committing is essential, the next attempt may work.
 				c.Log.Error("mark-good failed", "err", err)
 			} else {
@@ -319,10 +331,18 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 	if err := c.save(rep, false); err != nil {
 		c.Log.Error("saving health report", "err", err)
 	}
-	if err := c.RAUC.Mark(ctx, "bad", "booted"); err != nil {
+	if err := c.mark(ctx, "bad", "booted"); err != nil {
 		return &Outcome{Report: rep}, err
 	}
 	return &Outcome{Report: rep, NeedReboot: true}, nil
+}
+
+// mark bounds RAUC's answer: an unanswered request is an error (during a
+// trial the next attempt, or systemd running the check again, retries it).
+func (c *Checker) mark(ctx context.Context, state, slot string) error {
+	ctx, cancel := context.WithTimeout(ctx, raucTimeout)
+	defer cancel()
+	return c.RAUC.Mark(ctx, state, slot)
 }
 
 func (c *Checker) save(rep api.HealthReport, reportOnly bool) error {
