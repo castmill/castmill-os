@@ -156,7 +156,7 @@ func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep 
 		return nil, nil
 	}
 	// With a deadline from here on: the agent is stopped, and an unanswered
-	// RAUC request mustn't leave it so.
+	// request (RAUC, or systemd for the report's checks) mustn't leave it so.
 	rctx, cancel := context.WithTimeout(ctx, raucTimeout)
 	defer cancel()
 	st, err := c.RAUC.Status(rctx)
@@ -175,7 +175,7 @@ func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep 
 		return keep("saving the rejection", err)
 	}
 	c.Log.Error("boot loop: rejecting slot", "slot", booted.Bootname, "boots", n, "fallback", other.Bootname)
-	rep.Checks = append(c.Check(ctx), api.HealthCheck{Name: "boot-loop", OK: false, Detail: detail})
+	rep.Checks = append(c.Check(rctx), api.HealthCheck{Name: "boot-loop", OK: false, Detail: detail})
 	rep.Result, rep.Time = "fail", c.now().UTC()
 	if err := c.save(rep, false); err != nil {
 		c.Log.Error("saving health report", "err", err)
