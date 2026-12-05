@@ -174,9 +174,6 @@ func AllOK(cs []api.HealthCheck) bool {
 type Outcome struct {
 	Report     api.HealthReport
 	NeedReboot bool
-	// RestartIfNoReboot is a unit the check stopped for the reboot; the
-	// caller starts it again if the reboot can't be requested.
-	RestartIfNoReboot string
 }
 
 // Run performs the post-boot health check. reportOnly never marks slots.
@@ -211,15 +208,21 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 		upd.TargetSlot != "" && upd.TargetSlot != booted.Bootname
 	rep := api.HealthReport{Slot: booted.Bootname, Version: booted.BundleVersion, Trial: trial}
 
+	// A rejection that was saved but not completed (mark-bad or the reboot
+	// failed): it's completed whatever the uptime.
+	rejecting := false
+	if b := c.loadBootLoop(); !reportOnly && !trial {
+		rejecting = b.Rejecting && b.Slot == booted.Bootname && b.Version == booted.BundleVersion
+	}
 	if reportOnly {
 		// Settled above.
-	} else if !trial && c.uptime() >= settleAfter {
+	} else if !trial && !rejecting && c.uptime() >= settleAfter {
 		// A health check that runs this late (started late, or run again by
 		// systemd): this boot has settled, it isn't part of a loop.
 		c.settle()
 	} else if !trial {
-		if n := c.countBoot(booted.Bootname, booted.BundleVersion); n >= loopBoots {
-			if other := st.Other(); !usable(other) || fellBack {
+		if n := c.countBoot(booted.Bootname, booted.BundleVersion); rejecting || n >= loopBoots {
+			if other := st.Other(); !rejecting && (!usable(other) || updateTarget(upd, other)) {
 				c.Log.Warn("boot loop, but the other slot can't be booted", "slot", booted.Bootname, "boots", n)
 			} else if out, err := c.rejectLoop(ctx, booted, n, rep); out != nil || err != nil {
 				return out, err

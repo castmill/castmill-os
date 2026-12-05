@@ -210,20 +210,13 @@ func runHealth(ctx context.Context, cfg *config.Agent, log *slog.Logger, reportO
 	}
 	if out.NeedReboot {
 		log.Error("rebooting into the previous slot")
-		// Bounded: a request that isn't answered must still reach the
-		// recovery below (and systemd runs the health check again).
+		// Bounded, so an unanswered request ends in an error: systemd then
+		// runs the health check again, which asks again (the rejection is
+		// saved; health/bootloop.go). Nothing is undone: the reboot may
+		// still happen.
 		rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		err := m.Reboot(rctx)
-		cancel()
-		if err != nil && out.RestartIfNoReboot != "" {
-			// Stopped for the reboot: without it, the device needs it again.
-			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-			defer cancel()
-			if rerr := m.RestartUnit(rctx, out.RestartIfNoReboot); rerr != nil {
-				log.Error("starting the unit again", "unit", out.RestartIfNoReboot, "err", rerr)
-			}
-		}
-		return err
+		defer cancel()
+		return m.Reboot(rctx)
 	}
 	return nil
 }

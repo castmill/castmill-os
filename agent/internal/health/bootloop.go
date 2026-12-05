@@ -39,6 +39,9 @@ type bootLoop struct {
 	// Boots of Slot in a row that haven't (yet) run for settleAfter,
 	// this one included.
 	Boots int `json:"boots"`
+	// Rejecting: the slot's rejection was decided and saved but the device
+	// hasn't left the slot yet.
+	Rejecting bool `json:"rejecting,omitempty"`
 }
 
 func (c *Checker) bootLoopPath() string { return filepath.Join(c.Cfg.StateDir(), "boot-loop.json") }
@@ -127,17 +130,40 @@ const agentUnit = "castmill-agent.service"
 // for the tests).
 var raucTimeout = time.Minute
 
+// giveUpAfter bounds the retries of a rejection that can't be completed
+// (mark-bad or the reboot keep failing): the slot is then kept after all.
+const giveUpAfter = 3 * settleAfter
+
+// updateTarget reports whether slot holds an update that hasn't been
+// committed (installing, waiting for activation, on trial or failed):
+// never a slot to fall back to, even while RAUC still calls it good.
+func updateTarget(u state.Update, slot *rauc.Slot) bool {
+	if slot == nil || u.TargetSlot != slot.Bootname {
+		return false
+	}
+	switch u.State {
+	case api.UpdateInstalling, api.UpdateInstalled, api.UpdateActivating, api.UpdateRolledBack:
+		return true
+	}
+	return false
+}
+
 // rejectLoop marks the looping booted slot bad and asks for a reboot into the
-// other one. It returns a nil Outcome when that isn't safe right now: the
-// slot is kept and the next boot tries again.
+// other one. It returns a nil Outcome when the slot is kept after all.
 //
 // The agent is stopped first: its updater could start installing into the
-// other slot (which makes it unbootable) or overwrite the update state.
-// RAUC's own state is then read again, since an install already in flight
-// continues without the agent.
+// other slot (which makes it unbootable), activate an update or overwrite
+// the update state. RAUC's and the updater's state are then read again.
+//
+// Once the rejection is saved (boot-loop.json, and update.json for an
+// update), it's a decision to complete: when mark-bad or the reboot fails,
+// their outcome is unknown, so nothing is undone and the agent stays
+// stopped; the error makes systemd run the health check again, which comes
+// back here (Run, "rejecting"). It only gives up when the other slot can't
+// be booted any more or after giveUpAfter, and then puts everything back.
 func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep api.HealthReport) (*Outcome, error) {
-	// stopping: a stop was asked for. Even one that failed or timed out may
-	// still happen, so every path that doesn't reboot starts the agent again.
+	// A stop that failed or timed out may still happen, so every path that
+	// keeps the slot starts the agent again.
 	stopping := false
 	if s, ok := c.Systemd.(interface {
 		StopUnit(context.Context, string) error
@@ -153,7 +179,10 @@ func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep 
 			c.Log.Warn("stopping the agent", "err", err)
 		}
 	}
-	restart := func() {
+	updPath := filepath.Join(c.Cfg.StateDir(), "update.json")
+	keep := func(why string, err error) (*Outcome, error) {
+		c.Log.Error("boot loop: keeping the slot", "slot", booted.Bootname, "reason", why, "err", err)
+		c.unreject(updPath, booted)
 		if stopping {
 			// Its own deadline: the rejection's may have passed already.
 			sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
@@ -162,11 +191,10 @@ func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep 
 				c.Log.Error("starting the agent again", "err", rerr)
 			}
 		}
+		return nil, nil // Run goes on and marks the slot good
 	}
-	keep := func(why string, err error) (*Outcome, error) {
-		c.Log.Error("boot loop: keeping the slot for now", "slot", booted.Bootname, "reason", why, "err", err)
-		restart()
-		return nil, nil
+	if c.uptime() >= giveUpAfter {
+		return keep("the rejection couldn't be completed", nil)
 	}
 	// With a deadline from here on: the agent is stopped, and an unanswered
 	// request (RAUC, or systemd for the report's checks) mustn't leave it so.
@@ -177,12 +205,13 @@ func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep 
 		return keep("reading the slot status", err)
 	}
 	other := st.Other()
-	if (st.Operation != "" && st.Operation != "idle") || !usable(other) {
-		return keep("the other slot is being installed or can't be booted", nil)
+	// The update state again: the updater may have activated or installed
+	// an update until it stopped.
+	if (st.Operation != "" && st.Operation != "idle") || !usable(other) || updateTarget(state.LoadUpdate(updPath), other) {
+		return keep("the other slot is being installed, holds an untried update or can't be booted", nil)
 	}
 	detail := fmt.Sprintf("%d boots in a row ended within %s", n, settleAfter)
-	undo, err := c.recordRejection(booted, "rejected after it was committed: "+detail)
-	if err != nil {
+	if err := c.recordRejection(updPath, booted, "rejected after it was committed: "+detail); err != nil {
 		// Without it an older agent on the other slot would install this
 		// version again.
 		return keep("saving the rejection", err)
@@ -194,38 +223,51 @@ func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep 
 		c.Log.Error("saving health report", "err", err)
 	}
 	if err := c.RAUC.Mark(rctx, "bad", "booted"); err != nil {
-		// The slot stays as it was: so do the update state and the agent.
-		// systemd runs the health check again (Restart=on-failure).
-		undo()
-		restart()
+		// It may have taken effect in part (the Pi backend writes two
+		// files): retried, not undone.
 		return &Outcome{Report: rep}, err
 	}
-	out := &Outcome{Report: rep, NeedReboot: true}
-	if stopping {
-		out.RestartIfNoReboot = agentUnit
-	}
-	return out, nil
+	return &Outcome{Report: rep, NeedReboot: true}, nil
 }
 
-// recordRejection saves the rejected update as rolled back before the reboot,
-// so the agent on the other slot never installs it again, even an older agent
-// that predates this guard (it already skips a rolled_back version). Called
-// with the agent stopped, which keeps the update state in memory and could
-// overwrite the file.
-// It returns a function that puts the previous update state back.
-func (c *Checker) recordRejection(booted *rauc.Slot, reason string) (undo func(), err error) {
-	path := filepath.Join(c.Cfg.StateDir(), "update.json")
-	prev := state.LoadUpdate(path)
+// recordRejection saves the rejection: in boot-loop.json, so a health check
+// run again completes it, and for an update as rolled back, so the agent on
+// the other slot never installs it again, even an older agent that predates
+// this guard (it already skips a rolled_back version). Called with the agent
+// stopped, which keeps the update state in memory and could overwrite the
+// file. Doing it again changes nothing.
+func (c *Checker) recordRejection(updPath string, booted *rauc.Slot, reason string) error {
+	u := state.LoadUpdate(updPath)
 	// Only a version an update installed in this slot (not the disk image's).
-	if prev.ActivatedAt.IsZero() || prev.TargetSlot != booted.Bootname || prev.Version != booted.BundleVersion {
-		return func() {}, nil
+	if !u.ActivatedAt.IsZero() && u.TargetSlot == booted.Bootname && u.Version == booted.BundleVersion &&
+		u.State != api.UpdateRolledBack {
+		u.Reject(reason)
+		if err := state.SaveUpdate(updPath, u); err != nil {
+			return err
+		}
 	}
-	u := prev
-	u.Rejected = slices.Clone(prev.Rejected)
-	u.Reject(reason)
-	return func() {
-		if err := state.SaveUpdate(path, prev); err != nil {
+	b := c.loadBootLoop()
+	b.Rejecting = true
+	return config.WriteJSONAtomic(c.bootLoopPath(), b, 0o644)
+}
+
+// unreject puts back what recordRejection saved and starts the count again.
+func (c *Checker) unreject(updPath string, booted *rauc.Slot) {
+	b := c.loadBootLoop()
+	if !b.Rejecting {
+		return
+	}
+	// A rolled-back update whose slot is booted is one recordRejection
+	// wrote: the updater never leaves that state behind.
+	if u := state.LoadUpdate(updPath); u.State == api.UpdateRolledBack && u.TargetSlot == booted.Bootname {
+		u.State, u.LastError, u.Reported = api.UpdateIdle, "", true
+		u.Rejected = slices.DeleteFunc(u.Rejected, func(v string) bool { return v == u.Version })
+		if err := state.SaveUpdate(updPath, u); err != nil {
 			c.Log.Error("restoring the update state", "err", err)
 		}
-	}, state.SaveUpdate(path, u)
+	}
+	b.Rejecting, b.Boots = false, 0
+	if err := config.WriteJSONAtomic(c.bootLoopPath(), b, 0o644); err != nil {
+		c.Log.Error("clearing the rejection", "err", err)
+	}
 }

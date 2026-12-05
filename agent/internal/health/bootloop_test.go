@@ -156,9 +156,6 @@ func TestBootLoopRecordsTheRejectedUpdate(t *testing.T) {
 	if !out.NeedReboot || len(e.sd.stopped) != 1 || e.sd.stopped[0] != "castmill-agent.service" {
 		t.Fatalf("%+v, stopped %v", out, e.sd.stopped)
 	}
-	if out.RestartIfNoReboot != agentUnit {
-		t.Fatalf("a failed reboot wouldn't start the agent again: %+v", out)
-	}
 	u := state.LoadUpdate(path)
 	if u.State != api.UpdateRolledBack || u.Version != "0.2.0" || u.Reported || u.LastError == "" ||
 		len(u.Rejected) != 2 || u.Rejected[1] != "0.2.0" {
@@ -279,64 +276,108 @@ func TestBootLoopRechecksTheFallbackSlot(t *testing.T) {
 	}
 }
 
-// Marking the slot bad fails: nothing was rejected, so the update state is
-// as before and the agent runs again; the error makes systemd retry.
-func TestBootLoopMarkBadFails(t *testing.T) {
+// Marking the slot bad fails (it may have taken effect in part), or the
+// reboot isn't answered: the rejection stays saved and the agent stopped, and
+// the health check run again by systemd completes it, also after the
+// settling time.
+func TestBootLoopRejectionIsRetried(t *testing.T) {
 	e := newEnv(t)
-	path := filepath.Join(e.cfg.StateDir(), "update.json")
+	e.rauc.markErr = errors.New("boot partition is read-only")
+	var path string
+	run := func() (*Outcome, error) { return e.check.Run(context.Background(), false) }
+	// loopCommitted fails the test on an error: run the last boot here.
+	path = filepath.Join(e.cfg.StateDir(), "update.json")
 	if err := state.SaveUpdate(path, state.Update{State: api.UpdateIdle, Version: "0.2.0", TargetSlot: "B",
 		ActivatedAt: e.now.Add(-time.Hour), Reported: true}); err != nil {
 		t.Fatal(err)
 	}
+	e.rauc.markErr = nil
 	for i := 1; i < loopBoots; i++ {
 		e.boot(i, "40.0")
-		if _, err := e.check.Run(context.Background(), false); err != nil {
+		if _, err := run(); err != nil {
 			t.Fatal(err)
 		}
 	}
 	e.boot(loopBoots, "40.0")
-	e.rauc.markErr = errors.New("rauc is busy")
-	out, err := e.check.Run(context.Background(), false)
+	e.rauc.markErr = errors.New("boot partition is read-only")
+	e.rauc.marks = nil
+	out, err := run()
 	if err == nil || (out != nil && out.NeedReboot) {
 		t.Fatalf("%+v, %v", out, err)
 	}
-	if len(e.sd.restarted) != 1 || e.sd.restarted[0] != agentUnit {
-		t.Fatalf("agent not started again: %v", e.sd.restarted)
-	}
-	if u := state.LoadUpdate(path); u.State != api.UpdateIdle || len(u.Rejected) != 0 {
-		t.Fatalf("update state %+v", u)
-	}
-	// The retry in the same boot rejects it.
-	e.rauc.markErr = nil
-	if out, err = e.check.Run(context.Background(), false); err != nil || !out.NeedReboot {
-		t.Fatalf("retry: %+v, %v", out, err)
+	if len(e.sd.restarted) != 0 || len(e.rauc.marks) != 0 {
+		t.Fatalf("restarted %v, marks %v", e.sd.restarted, e.rauc.marks)
 	}
 	if u := state.LoadUpdate(path); u.State != api.UpdateRolledBack {
-		t.Fatalf("update state after the retry %+v", u)
+		t.Fatalf("the rejection was undone: %+v", u)
+	}
+	// Run again later in the same boot, past the settling time (and after a
+	// periodic report): still completed.
+	e.boot(loopBoots, "400.0")
+	if _, err := e.check.Run(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	e.rauc.markErr = nil
+	if out, err = run(); err != nil || !out.NeedReboot || len(e.rauc.marks) != 1 || e.rauc.marks[0] != "bad:booted" {
+		t.Fatalf("retry: %+v, %v, marks %v", out, err, e.rauc.marks)
+	}
+	// The reboot request failed too: asked again by the next run.
+	e.rauc.marks = nil
+	if out, err = run(); err != nil || !out.NeedReboot || len(e.rauc.marks) != 1 {
+		t.Fatalf("second retry: %+v, %v, marks %v", out, err, e.rauc.marks)
+	}
+	if u := state.LoadUpdate(path); u.State != api.UpdateRolledBack || len(u.Rejected) != 1 {
+		t.Fatalf("update state %+v", u)
 	}
 }
 
-// The health check runs late in a boot that has already settled (started
-// late, or run again by systemd): that boot doesn't count, whatever the
-// count was.
-func TestBootLoopLateHealthCheckDoesNotCount(t *testing.T) {
+// A rejection that can't be completed is given up: everything is put back
+// and the agent runs again.
+func TestBootLoopRejectionGivenUp(t *testing.T) {
 	e := newEnv(t)
-	for i := 1; i < loopBoots; i++ {
-		e.boot(i, "40.0")
-		if _, err := e.check.Run(context.Background(), false); err != nil {
-			t.Fatal(err)
-		}
+	out, path := loopCommitted(t, e, func() {})
+	if !out.NeedReboot {
+		t.Fatal("not rejected")
 	}
-	e.boot(loopBoots, "400.0")
+	// The reboot never happens; the health check runs again much later.
+	e.boot(loopBoots, "1000.0")
 	e.rauc.marks = nil
 	out, err := e.check.Run(context.Background(), false)
 	if err != nil || out.NeedReboot || len(e.rauc.marks) != 1 || e.rauc.marks[0] != "good:booted" {
 		t.Fatalf("%+v, %v, marks %v", out, err, e.rauc.marks)
 	}
-	// The count starts again.
-	e.boot(loopBoots+1, "40.0")
-	if out, err = e.check.Run(context.Background(), false); err != nil || out.NeedReboot {
-		t.Fatalf("next boot: %+v, %v", out, err)
+	if len(e.sd.restarted) != 1 || e.sd.restarted[0] != agentUnit {
+		t.Fatalf("agent not started again: %v", e.sd.restarted)
+	}
+	if u := state.LoadUpdate(path); u.State != api.UpdateIdle || len(u.Rejected) != 0 || u.LastError != "" {
+		t.Fatalf("update state %+v", u)
+	}
+	if b := e.check.loadBootLoop(); b.Rejecting || b.Boots != 0 {
+		t.Fatalf("boot count %+v", b)
+	}
+}
+
+// The updater activated an update into the other slot after the health check
+// read the update state: that slot is untried, not a fallback.
+func TestBootLoopActivationRace(t *testing.T) {
+	e := newEnv(t)
+	var path string
+	out, path := loopCommitted(t, e, func() {
+		e.sd.onStop = func() {
+			if err := state.SaveUpdate(filepath.Join(e.cfg.StateDir(), "update.json"),
+				state.Update{State: api.UpdateActivating, Version: "0.3.0", TargetSlot: "A", ActivatedAt: e.now}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	if out.NeedReboot || len(e.rauc.marks) != 1 || e.rauc.marks[0] != "good:booted" {
+		t.Fatalf("%+v, marks %v", out, e.rauc.marks)
+	}
+	if u := state.LoadUpdate(path); u.State != api.UpdateActivating || u.TargetSlot != "A" {
+		t.Fatalf("update state %+v", u)
+	}
+	if len(e.sd.restarted) != 1 {
+		t.Fatalf("agent not started again: %v", e.sd.restarted)
 	}
 }
 
