@@ -411,3 +411,29 @@ func TestBootLoopPendingRejectionWithoutRAUC(t *testing.T) {
 		t.Fatalf("%+v, %v, held %v", out, err, held(e))
 	}
 }
+
+// The update state can't be read: the other slot may hold a failed update,
+// so the booted one is kept.
+func TestBootLoopKeepsTheSlotWithoutTheUpdateState(t *testing.T) {
+	e := newEnv(t)
+	out, err := loop(t, e, func() { write(t, filepath.Join(e.cfg.StateDir(), "update.json"), "{") })
+	if err != nil || out.NeedReboot || !slices.Equal(e.rauc.marks, []string{"good:booted"}) {
+		t.Fatalf("%+v, %v, marks %v", out, err, e.rauc.marks)
+	}
+}
+
+// The hold replaces whatever is at its path: the directory belongs to the
+// agent's user, and a symbolic link there mustn't be written through.
+func TestBootLoopHoldDoesNotFollowLinks(t *testing.T) {
+	e := newEnv(t)
+	target := filepath.Join(e.root, "target")
+	write(t, target, "keep")
+	out, err := loop(t, e, func() {
+		if err := os.Symlink(target, e.cfg.UpdateHoldPath()); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if b, _ := os.ReadFile(target); err != nil || !out.NeedReboot || string(b) != "keep" {
+		t.Fatalf("%+v, %v, target %q", out, err, b)
+	}
+}

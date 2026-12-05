@@ -143,7 +143,9 @@ func updateTarget(u state.Update, slot *rauc.Slot) bool {
 // returns, an installation either shows in the update state or won't start.
 // Under /run: gone after the reboot.
 func (c *Checker) holdUpdates() error {
-	if err := os.WriteFile(c.Cfg.UpdateHoldPath(), nil, 0o644); err != nil {
+	// Not written in place: the directory belongs to the agent's user, and
+	// this runs as root (a symbolic link there would be followed).
+	if err := config.WriteFileAtomic(c.Cfg.UpdateHoldPath(), nil, 0o644); err != nil {
 		return err
 	}
 	release, err := c.Cfg.LockUpdateHold()
@@ -182,7 +184,13 @@ func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep 
 		return nil, err
 	}
 	other := st.Other()
-	upd := state.LoadUpdate(filepath.Join(c.Cfg.StateDir(), "update.json"))
+	// Not LoadUpdate: a state that can't be read isn't "no update", the
+	// other slot may hold one that failed.
+	var upd state.Update
+	if err := config.ReadJSON(filepath.Join(c.Cfg.StateDir(), "update.json"), &upd); err != nil && !os.IsNotExist(err) {
+		c.Log.Error("boot loop: can't read the update state, keeping the slot", "slot", booted.Bootname, "err", err)
+		return nil, nil
+	}
 	if (st.Operation != "" && st.Operation != "idle") || !usable(other) || updateTarget(upd, other) {
 		c.Log.Warn("boot loop, but the other slot can't be booted", "slot", booted.Bootname, "boots", n)
 		return nil, nil
