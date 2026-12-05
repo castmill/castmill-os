@@ -98,18 +98,17 @@ func (d *DBus) obj() dbus.BusObject { return d.conn.Object(busName, objPath) }
 // Status implements Client.
 func (d *DBus) Status(ctx context.Context) (*Status, error) {
 	o := d.obj()
-	st := &Status{}
-	if v, err := o.GetProperty(installer + ".Compatible"); err == nil {
-		st.Compatible, _ = v.Value().(string)
+	// Not GetProperty: it takes no context, so an unanswered request would
+	// block the caller past its deadline.
+	prop := func(name string) string {
+		var v dbus.Variant
+		if err := o.CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0, installer, name).Store(&v); err != nil {
+			return ""
+		}
+		s, _ := v.Value().(string)
+		return s
 	}
-	if v, err := o.GetProperty(installer + ".BootSlot"); err == nil {
-		st.BootSlot, _ = v.Value().(string)
-	}
-	// With the context: an unanswered request mustn't block the caller.
-	var op dbus.Variant
-	if err := o.CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0, installer, "Operation").Store(&op); err == nil {
-		st.Operation, _ = op.Value().(string)
-	}
+	st := &Status{Compatible: prop("Compatible"), BootSlot: prop("BootSlot"), Operation: prop("Operation")}
 	var raw []struct {
 		Name  string
 		Props map[string]dbus.Variant

@@ -19,9 +19,16 @@ type fakeRAUC struct {
 	status  *rauc.Status
 	marks   []string
 	markErr error // for mark-bad
+	hang    bool  // Status waits for its context
 }
 
-func (f *fakeRAUC) Status(context.Context) (*rauc.Status, error) { return f.status, nil }
+func (f *fakeRAUC) Status(ctx context.Context) (*rauc.Status, error) {
+	if f.hang {
+		<-ctx.Done() // RAUC doesn't answer
+		return nil, ctx.Err()
+	}
+	return f.status, nil
+}
 func (f *fakeRAUC) Install(context.Context, string, rauc.InstallOptions, func(rauc.Progress)) error {
 	return nil
 }

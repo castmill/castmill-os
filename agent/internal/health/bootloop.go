@@ -113,6 +113,10 @@ func usable(s *rauc.Slot) bool {
 
 const agentUnit = "castmill-agent.service"
 
+// raucTimeout bounds RAUC's answers while the agent is stopped (a variable
+// for the tests).
+var raucTimeout = time.Minute
+
 // rejectLoop marks the looping booted slot bad and asks for a reboot into the
 // other one. It returns a nil Outcome when that isn't safe right now: the
 // slot is kept and the next boot tries again.
@@ -151,7 +155,11 @@ func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep 
 		restart()
 		return nil, nil
 	}
-	st, err := c.RAUC.Status(ctx)
+	// With a deadline from here on: the agent is stopped, and an unanswered
+	// RAUC request mustn't leave it so.
+	rctx, cancel := context.WithTimeout(ctx, raucTimeout)
+	defer cancel()
+	st, err := c.RAUC.Status(rctx)
 	if err != nil {
 		return keep("reading the slot status", err)
 	}
@@ -172,7 +180,7 @@ func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep 
 	if err := c.save(rep, false); err != nil {
 		c.Log.Error("saving health report", "err", err)
 	}
-	if err := c.RAUC.Mark(ctx, "bad", "booted"); err != nil {
+	if err := c.RAUC.Mark(rctx, "bad", "booted"); err != nil {
 		// The slot stays as it was: so do the update state and the agent.
 		// systemd runs the health check again (Restart=on-failure).
 		undo()

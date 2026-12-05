@@ -352,3 +352,27 @@ func TestBootLoopAbortAfterAnUnconfirmedStopRestartsTheAgent(t *testing.T) {
 		t.Fatalf("%+v, restarted %v", out, e.sd.restarted)
 	}
 }
+
+// RAUC stops answering after the agent was stopped: the rejection gives up
+// at its deadline and the agent is started again.
+func TestBootLoopRAUCDoesNotAnswer(t *testing.T) {
+	old := raucTimeout
+	raucTimeout = 50 * time.Millisecond
+	defer func() { raucTimeout = old }()
+	e := newEnv(t)
+	done := make(chan *Outcome, 1)
+	go func() {
+		out, _ := loopCommitted(t, e, func() {
+			e.sd.onStop = func() { e.rauc.hang = true }
+		})
+		done <- out
+	}()
+	select {
+	case out := <-done:
+		if out.NeedReboot || len(e.sd.restarted) != 1 || e.sd.restarted[0] != agentUnit {
+			t.Fatalf("%+v, restarted %v", out, e.sd.restarted)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the rejection waits for RAUC forever")
+	}
+}
