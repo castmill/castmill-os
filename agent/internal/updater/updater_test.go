@@ -418,3 +418,21 @@ func TestNoInstallWithoutTheSavedState(t *testing.T) {
 		t.Fatalf("err %v, installs %d, state %s", err, h.dev.installs, u.Status().State)
 	}
 }
+
+// The booted slot is marked bad (rejected, the reboot didn't happen yet):
+// nothing is installed into the other one, which boots next.
+func TestNoInstallWhileTheBootedSlotIsBad(t *testing.T) {
+	h := newHarness(t)
+	u := h.boot()
+	_ = h.dev.Mark(context.Background(), "bad", "booted")
+	u.SetDesired(&api.Desired{Version: "v-from-url1", BundleURL: "url1"})
+	step(t, u)
+	if h.dev.installs != 0 {
+		t.Fatal("installed into the fallback slot")
+	}
+	_ = h.dev.Mark(context.Background(), "good", "booted")
+	step(t, u)
+	if h.dev.installs != 1 {
+		t.Fatalf("installs %d", h.dev.installs)
+	}
+}

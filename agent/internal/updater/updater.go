@@ -285,6 +285,13 @@ func (u *Updater) Step(ctx context.Context) error {
 	if d.Version == booted.BundleVersion {
 		return nil
 	}
+	if booted.BootStatus == "bad" {
+		// Rejected by the health check and still running (the reboot didn't
+		// happen, or mark-bad was cut short): the other slot is the one
+		// that boots next. The health check marks this one good again if
+		// it's kept.
+		return nil
+	}
 	if slices.Contains(cur.Rejected, d.Version) {
 		return nil // rolled back before; the backend must offer a different version
 	}
