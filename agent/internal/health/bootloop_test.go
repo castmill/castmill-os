@@ -393,6 +393,24 @@ func TestBootLoopSettlesWithoutRAUC(t *testing.T) {
 		t.Fatal("no error from the report")
 	}
 	e.rauc.statusErr = nil
+	if b := e.check.loadBootLoop(); b.Boots != 0 {
+		t.Fatalf("count not reset: %+v", b)
+	}
+	// Likewise when RAUC can't even be reached (the health command then
+	// runs without it).
+	e.boot(100, "40.0")
+	if n := e.check.countBoot("B"); n != 1 {
+		t.Fatalf("count %d", n)
+	}
+	e.boot(100, "1000.0")
+	e.check.RAUC = nil
+	if _, err := e.check.Run(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	e.check.RAUC = e.rauc
+	if b := e.check.loadBootLoop(); b.Boots != 0 {
+		t.Fatalf("count not reset without RAUC: %+v", b)
+	}
 	e.boot(loopBoots, "40.0")
 	if out, err := e.check.Run(context.Background(), false); err != nil || out.NeedReboot {
 		t.Fatalf("a settled slot was rejected: %+v, %v", out, err)

@@ -181,16 +181,17 @@ type Outcome struct {
 
 // Run performs the post-boot health check. reportOnly never marks slots.
 func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
+	if reportOnly {
+		// Before anything about RAUC: the boot has settled whether or not
+		// RAUC can be reached or answers.
+		c.settle()
+	}
 	if c.RAUC == nil {
 		// No A/B updates on this platform yet (e.g. Raspberry Pi 5 until the
 		// boot mechanism is decided): checks are informational only.
 		rep := api.HealthReport{Checks: c.Check(ctx), Time: c.now().UTC()}
 		rep.Result = result(rep.Checks)
 		return &Outcome{Report: rep}, c.save(rep, reportOnly)
-	}
-	if reportOnly {
-		// Before asking RAUC: the boot has settled whether or not it answers.
-		c.settle()
 	}
 	st, err := c.RAUC.Status(ctx)
 	if err != nil {

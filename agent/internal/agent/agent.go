@@ -126,6 +126,14 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.writePlayerConfig()
 	a.sampler = &telemetry.Sampler{Root: a.SysRoot, DataPath: a.Cfg.Paths.DataRoot}
 
+	// Run returns once its loops have stopped: none writes state after that.
+	var loops sync.WaitGroup
+	defer loops.Wait()
+	loop := func(f func(context.Context)) {
+		loops.Add(1)
+		go func() { defer loops.Done(); f(ctx) }()
+	}
+
 	if a.RAUC != nil {
 		var rebooter updater.Rebooter
 		if a.Systemd != nil {
@@ -140,15 +148,15 @@ func (a *Agent) Run(ctx context.Context) error {
 		if err := a.upd.Resume(ctx); err != nil {
 			a.Log.Error("update state", "err", err)
 		}
-		go a.updateLoop(ctx)
+		loop(a.updateLoop)
 	}
 
 	// Players are served once everything their calls use is set up; until
 	// then their connections wait in the socket's backlog.
 	go a.player.Serve(ctx)
-	go a.frameWatchdog(ctx)
-	go a.probeLoop(ctx)
-	go a.displayLoop(ctx)
+	loop(a.frameWatchdog)
+	loop(a.probeLoop)
+	loop(a.displayLoop)
 	_ = system.Notify("READY=1\nSTATUS=running")
 	a.publishLoop(ctx)
 	return nil
