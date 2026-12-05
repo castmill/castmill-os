@@ -70,13 +70,10 @@ func (u *Updater) now() time.Time {
 	return time.Now()
 }
 
-// raucTimeout bounds RAUC's answers (not an installation): an unanswered
+// raucTimeout bounds RAUC's status answers (not an installation or the
+// activation, which mustn't be given up on): an unanswered
 // request is an error, tried again by the next step.
 const raucTimeout = 30 * time.Second
-
-// maxFailedBoots is how many activations of an update may end with the old
-// slot booted, and no trial on record, before it counts as rolled back.
-const maxFailedBoots = 3
 
 // Resume loads the persisted state after a (re)boot and resolves the outcome
 // of an activation. Call once at start-up; if RAUC doesn't answer then, Step
@@ -108,27 +105,12 @@ func (u *Updater) Resume(ctx context.Context) error {
 		// incomplete. Start again from idle.
 		u.set(func(s *state.Update) { s.State, s.LastError = api.UpdateIdle, "installation interrupted" })
 	case api.UpdateInstalled:
-		cur := u.get()
-		if booted.Bootname == cur.TargetSlot {
-			// Activated without it being recorded (RAUC answered after
-			// raucTimeout, or power was cut right then): it's on trial, the
-			// health check treats it the same.
+		if booted.Bootname == u.get().TargetSlot {
+			// Activated without it being recorded (power was cut right
+			// then): it's on trial, the health check treats it the same.
 			u.set(func(s *state.Update) { s.State, s.ActivatedAt = api.UpdateActivating, u.now().UTC() })
 			u.RefreshCommit(booted.Bootname)
-		} else if !cur.ActivatedAt.IsZero() {
-			// Activation was asked for, and the old slot booted. Either the
-			// update failed its trial without this state following, or RAUC
-			// never switched slots: only the health report tells, so
-			// without one the activation is tried again a few times.
-			var rep api.HealthReport
-			if err := config.ReadJSON(u.HealthPath, &rep); err == nil && rep.Slot == cur.TargetSlot && rep.Result == "fail" {
-				u.rollBack("health check failed: " + summarize(rep.Checks))
-			} else if cur.FailedBoots+1 >= maxFailedBoots {
-				u.rollBack(fmt.Sprintf("didn't boot after %d activations", maxFailedBoots))
-			} else {
-				u.set(func(s *state.Update) { s.FailedBoots, s.ActivatedAt = s.FailedBoots+1, time.Time{} })
-			}
-		} else if o := st.Other(); o == nil || o.BundleVersion != cur.Version {
+		} else if o := st.Other(); o == nil || o.BundleVersion != u.get().Version {
 			u.set(func(s *state.Update) { s.State = api.UpdateIdle })
 		}
 	case api.UpdateActivating:
@@ -388,23 +370,13 @@ func (u *Updater) maybeActivate(ctx context.Context) error {
 		return errors.New("cannot activate: reboot not available")
 	}
 	u.Log.Info("activating update", "version", cur.Version, "reason", dec.Reason)
-	// Saved first: if RAUC switches slots but its answer doesn't arrive
-	// (raucTimeout, a power cut), Resume knows the activation was asked for.
-	u.set(func(s *state.Update) { s.ActivatedAt = u.now().UTC() })
-	mctx, cancel := context.WithTimeout(ctx, raucTimeout)
-	err := u.RAUC.Mark(mctx, "active", "other")
-	late := mctx.Err() != nil
-	cancel()
-	if err != nil {
-		u.set(func(s *state.Update) {
-			s.LastError = err.Error()
-			if !late {
-				s.ActivatedAt = time.Time{} // RAUC refused: not activated
-			}
-		})
+	// No deadline: if RAUC switched slots but the answer was given up on,
+	// the state would say "installed" with the new slot about to boot.
+	if err := u.RAUC.Mark(ctx, "active", "other"); err != nil {
+		u.set(func(s *state.Update) { s.LastError = err.Error() })
 		return err
 	}
-	u.set(func(s *state.Update) { s.State = api.UpdateActivating })
+	u.set(func(s *state.Update) { s.State, s.ActivatedAt = api.UpdateActivating, u.now().UTC() })
 	return u.Rebooter.Reboot(ctx)
 }
 
