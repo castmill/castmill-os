@@ -757,3 +757,23 @@ func TestBootLoopAgentNotStoppedWithoutTheNote(t *testing.T) {
 		t.Fatalf("%+v, stopped %v", out, e.sd.stopped)
 	}
 }
+
+// Giving up puts back only what the rejection recorded: an update that was
+// rolled back before stays so, and in the list of rejected versions.
+func TestBootLoopUnrejectKeepsAnEarlierRollback(t *testing.T) {
+	e := newEnv(t)
+	path := filepath.Join(e.cfg.StateDir(), "update.json")
+	prev := state.Update{Version: "0.2.0", TargetSlot: "B", ActivatedAt: e.now}
+	prev.Reject("health check failed")
+	if err := state.SaveUpdate(path, prev); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.check.recordRejection(path, &rauc.Slot{Bootname: "B", BundleVersion: "0.2.0"}, "boot loop"); err != nil {
+		t.Fatal(err)
+	}
+	e.check.unreject()
+	if u := state.LoadUpdate(path); u.State != api.UpdateRolledBack || !slices.Contains(u.Rejected, "0.2.0") ||
+		e.check.pendingRejection() != nil {
+		t.Fatalf("update state %+v", u)
+	}
+}

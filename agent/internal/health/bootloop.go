@@ -48,6 +48,9 @@ type bootLoop struct {
 type rejection struct {
 	Slot    string `json:"slot"`
 	Version string `json:"version,omitempty"`
+	// Update: the rejection also recorded the update as rolled back (it
+	// wasn't before), which giving up puts back.
+	Update bool `json:"update,omitempty"`
 }
 
 func (c *Checker) rejectionPath() string { return c.Cfg.BootLoopRejectingPath() }
@@ -63,6 +66,13 @@ func (c *Checker) pendingRejection() *rejection {
 func (c *Checker) clearRejection() {
 	if err := os.Remove(c.rejectionPath()); err != nil && !os.IsNotExist(err) {
 		c.Log.Error("clearing the rejection", "err", err)
+		return
+	}
+	// On disk now: a power cut mustn't bring a rejection back that was
+	// given up.
+	if d, err := os.Open(filepath.Dir(c.rejectionPath())); err == nil {
+		_ = d.Sync()
+		d.Close()
 	}
 }
 
@@ -298,16 +308,20 @@ func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep 
 // stopped, which keeps the update state in memory and could overwrite the
 // file. Doing it again changes nothing.
 func (c *Checker) recordRejection(updPath string, booted *rauc.Slot, reason string) error {
-	// This file first: if the second write fails, unreject (which needs it)
-	// still finds what to put back.
-	if err := config.WriteJSONAtomic(c.rejectionPath(),
-		rejection{Slot: booted.Bootname, Version: booted.BundleVersion}, 0o644); err != nil {
-		return err
-	}
 	u := state.LoadUpdate(updPath)
 	// Only a version an update installed in this slot (not the disk image's).
-	if !u.ActivatedAt.IsZero() && u.TargetSlot == booted.Bootname && u.Version == booted.BundleVersion &&
-		u.State != api.UpdateRolledBack {
+	update := !u.ActivatedAt.IsZero() && u.TargetSlot == booted.Bootname && u.Version == booted.BundleVersion &&
+		u.State != api.UpdateRolledBack
+	r := rejection{Slot: booted.Bootname, Version: booted.BundleVersion, Update: update}
+	if p := c.pendingRejection(); p != nil && p.Slot == r.Slot && p.Version == r.Version {
+		r.Update = r.Update || p.Update // a retry: recorded the first time
+	}
+	// This file first: if the second write fails, unreject (which needs it)
+	// still finds what to put back.
+	if err := config.WriteJSONAtomic(c.rejectionPath(), r, 0o644); err != nil {
+		return err
+	}
+	if update {
 		u.Reject(reason)
 		return state.SaveUpdate(updPath, u)
 	}
@@ -368,9 +382,10 @@ func (c *Checker) unreject() {
 	if p == nil {
 		return
 	}
-	// A rolled-back update whose slot is the rejected (booted) one is what
-	// recordRejection wrote: the updater never leaves that state behind.
-	if u := state.LoadUpdate(updPath); u.State == api.UpdateRolledBack && u.TargetSlot == p.Slot {
+	// Only what recordRejection wrote: an update that was rolled back
+	// before stays so, and in the list of rejected versions.
+	if u := state.LoadUpdate(updPath); p.Update && u.State == api.UpdateRolledBack && u.TargetSlot == p.Slot &&
+		u.Version == p.Version {
 		u.State, u.LastError, u.Reported = api.UpdateIdle, "", true
 		u.Rejected = slices.DeleteFunc(u.Rejected, func(v string) bool { return v == u.Version })
 		if err := state.SaveUpdate(updPath, u); err != nil {
