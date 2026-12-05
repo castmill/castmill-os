@@ -33,6 +33,8 @@ A slot is committed when all of the following pass within **N minutes** (default
 
 On failure: record the reason in `/data/log`, run `rauc status mark-bad`, reboot. After rollback, the agent reports the reason to the backend, which counts it towards the rollout halt threshold.
 
+**Reboot loops of a committed slot.** The health check also counts each slot's boots that end within 5 minutes. After 5 in a row it rejects the slot the same way (`boot-loop` in the report) and the device boots the other one, if that slot is good and holds a system; that version isn't installed again. The thresholds are strict because power cuts look the same as reboots. This catches, for example, dm-verity rebooting on a corrupted block in a file read after boot ([ADR-0011](../adr/0011-dm-verity.md), decision 6).
+
 ## Power loss and storage
 
 - Rootfs read-only. All writes go to `data` (ext4 with journaling, `commit=` tuned).

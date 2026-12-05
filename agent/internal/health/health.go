@@ -7,12 +7,13 @@
 //
 // Normal boot: the booted slot is marked good straight away (this also resets
 // the bootloader's try counter) and the checks run report-only. A committed
-// slot is never rejected by the health check.
+// slot is rejected only when it keeps rebooting (bootloop.go).
 package health
 
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -178,14 +179,29 @@ type Outcome struct {
 
 // Run performs the post-boot health check. reportOnly never marks slots.
 func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
+	if reportOnly {
+		// Before anything about RAUC: the boot has settled whether or not
+		// RAUC can be reached or answers.
+		c.settle()
+	}
 	if c.RAUC == nil {
+		if _, err := os.Stat(c.Cfg.UpdateHoldPath()); err == nil && !reportOnly {
+			// A rejection wasn't completed and RAUC is gone since: an
+			// error, so systemd runs the check again until RAUC is back and
+			// the slot is rejected or marked good and the updates released.
+			return nil, errors.New("a slot rejection is pending and RAUC isn't available")
+		}
 		// No A/B updates on this platform yet (e.g. Raspberry Pi 5 until the
 		// boot mechanism is decided): checks are informational only.
 		rep := api.HealthReport{Checks: c.Check(ctx), Time: c.now().UTC()}
 		rep.Result = result(rep.Checks)
 		return &Outcome{Report: rep}, c.save(rep, reportOnly)
 	}
-	st, err := c.RAUC.Status(ctx)
+	// Bounded (not the whole check, a trial waits much longer): an
+	// unanswered request ends in an error and systemd runs the check again.
+	sctx, cancel := context.WithTimeout(ctx, raucTimeout)
+	st, err := c.RAUC.Status(sctx)
+	cancel()
 	if err != nil {
 		return nil, err
 	}
@@ -195,26 +211,61 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 	}
 	upd := state.LoadUpdate(filepath.Join(c.Cfg.StateDir(), "update.json"))
 	trial := upd.State == api.UpdateActivating && upd.TargetSlot == booted.Bootname
+	// Booted the old slot after activating an update (the agent, which starts
+	// first, may already have recorded the rollback): the other slot holds
+	// the failed update and may still read "good" (bootloader fallback) until
+	// it's marked bad below.
+	fellBack := (upd.State == api.UpdateActivating || upd.State == api.UpdateRolledBack) &&
+		upd.TargetSlot != "" && upd.TargetSlot != booted.Bootname
 	rep := api.HealthReport{Slot: booted.Bootname, Version: booted.BundleVersion, Trial: trial}
 
+	var markErr error
+	if reportOnly {
+		// Settled above.
+	} else if !trial && c.uptime() >= settleAfter {
+		// A health check that runs this late (started late, or run again by
+		// systemd): this boot has settled, it isn't part of a loop.
+		c.settle()
+	} else if !trial {
+		if n := c.countBoot(booted.Bootname, booted.BundleVersion); n >= loopBoots {
+			if out, err := c.rejectLoop(ctx, booted, n, rep); out != nil || err != nil {
+				return out, err
+			}
+		}
+	}
 	if reportOnly || !trial {
 		if !reportOnly {
-			if err := c.RAUC.Mark(ctx, "good", "booted"); err != nil {
+			// Not committed is an error in the end (the checks are still
+			// reported): systemd runs the check again, which retries.
+			if err := c.mark(ctx, "good", "booted"); err != nil {
 				c.Log.Error("mark-good failed", "err", err)
+				markErr = fmt.Errorf("mark-good: %w", err)
 			}
-			rep.Committed = true
+			rep.Committed = markErr == nil
+			if markErr == nil {
+				c.releaseUpdates() // of a rejection that wasn't completed
+			}
 			// The new slot never booted (bootloader fell back): make sure it
 			// isn't tried again.
-			if upd.State == api.UpdateActivating && upd.TargetSlot != booted.Bootname {
-				if err := c.RAUC.Mark(ctx, "bad", "other"); err != nil {
-					c.Log.Warn("mark-bad other failed", "err", err)
+			// The agent runs meanwhile and may have installed another
+			// version there since the state was read above: only if the
+			// state still says so and the slot still holds that update.
+			if o := st.Other(); fellBack && o != nil && o.BootStatus != "bad" && o.BundleVersion == upd.Version {
+				if now := state.LoadUpdate(filepath.Join(c.Cfg.StateDir(), "update.json")); now.State == upd.State &&
+					now.Version == upd.Version && now.TargetSlot == upd.TargetSlot {
+					if err := c.mark(ctx, "bad", "other"); err != nil {
+						c.Log.Warn("mark-bad other failed", "err", err)
+					}
 				}
 			}
 		}
 		rep.Checks = c.Check(ctx)
 		rep.Result = result(rep.Checks)
 		rep.Time = c.now().UTC()
-		return &Outcome{Report: rep}, c.save(rep, reportOnly)
+		if err := c.save(rep, reportOnly); err != nil {
+			return &Outcome{Report: rep}, err
+		}
+		return &Outcome{Report: rep}, markErr
 	}
 
 	// Trial boot: wait for all checks to pass.
@@ -229,11 +280,12 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 		rep.Checks = c.Check(ctx)
 		rep.Time = c.now().UTC()
 		if AllOK(rep.Checks) {
-			if err := c.RAUC.Mark(ctx, "good", "booted"); err != nil {
+			if err := c.mark(ctx, "good", "booted"); err != nil {
 				// Retry: committing is essential, the next attempt may work.
 				c.Log.Error("mark-good failed", "err", err)
 			} else {
 				rep.Result, rep.Committed = "pass", true
+				c.resetBootCount() // a new image: earlier boots of this slot don't count
 				c.Log.Info("slot committed", "slot", booted.Bootname)
 				return &Outcome{Report: rep}, c.save(rep, false)
 			}
@@ -254,10 +306,18 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 	if err := c.save(rep, false); err != nil {
 		c.Log.Error("saving health report", "err", err)
 	}
-	if err := c.RAUC.Mark(ctx, "bad", "booted"); err != nil {
+	if err := c.mark(ctx, "bad", "booted"); err != nil {
 		return &Outcome{Report: rep}, err
 	}
 	return &Outcome{Report: rep, NeedReboot: true}, nil
+}
+
+// mark bounds RAUC's answer: an unanswered request is an error (during a
+// trial the next attempt, or systemd running the check again, retries it).
+func (c *Checker) mark(ctx context.Context, state, slot string) error {
+	ctx, cancel := context.WithTimeout(ctx, raucTimeout)
+	defer cancel()
+	return c.RAUC.Mark(ctx, state, slot)
 }
 
 func (c *Checker) save(rep api.HealthReport, reportOnly bool) error {

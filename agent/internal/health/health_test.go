@@ -16,15 +16,36 @@ import (
 )
 
 type fakeRAUC struct {
-	status *rauc.Status
-	marks  []string
+	status  *rauc.Status
+	marks   []string
+	markErr error // for mark-bad
+	// markGoodErr: for mark-good.
+	markGoodErr error
+	hang        bool // Status waits for its context
+	// statusErr: RAUC is down.
+	statusErr error
 }
 
-func (f *fakeRAUC) Status(context.Context) (*rauc.Status, error) { return f.status, nil }
+func (f *fakeRAUC) Status(ctx context.Context) (*rauc.Status, error) {
+	if f.statusErr != nil {
+		return nil, f.statusErr
+	}
+	if f.hang {
+		<-ctx.Done() // RAUC doesn't answer
+		return nil, ctx.Err()
+	}
+	return f.status, nil
+}
 func (f *fakeRAUC) Install(context.Context, string, rauc.InstallOptions, func(rauc.Progress)) error {
 	return nil
 }
 func (f *fakeRAUC) Mark(_ context.Context, st, slot string) error {
+	if f.markErr != nil && st == "bad" {
+		return f.markErr
+	}
+	if f.markGoodErr != nil && st == "good" {
+		return f.markGoodErr
+	}
 	f.marks = append(f.marks, st+":"+slot)
 	return nil
 }
@@ -187,7 +208,8 @@ func TestCommittedSlotNeverRejected(t *testing.T) {
 
 func TestFallbackAfterFailedBootMarksOtherBad(t *testing.T) {
 	e := newEnv(t)
-	e.trial("A") // A was activated, but the bootloader fell back to B
+	e.trial("A")                                   // A was activated, but the bootloader fell back to B
+	e.rauc.status.Slots[0].BundleVersion = "0.2.0" // what trial() installed there
 	out, _ := e.check.Run(context.Background(), false)
 	if out.Report.Trial || out.NeedReboot {
 		t.Fatalf("unexpected: %+v", out.Report)

@@ -101,6 +101,12 @@ jobs:
         run: go vet ./...
       - name: go test
         run: go test -race -count=1 ./...
+      - name: dm-verity (scripts/test-verity.sh)
+        run: |
+          sudo apt-get install -y -q --no-install-recommends cryptsetup-bin
+          sudo modprobe dm_verity
+          go build -o "$RUNNER_TEMP/castmill-agent" ./cmd/castmill-agent
+          sudo ../scripts/test-verity.sh "$RUNNER_TEMP/castmill-agent"
       - name: Cross-build (device architectures)
         run: |
           GOOS=linux GOARCH=amd64 go build -o /dev/null ./cmd/...

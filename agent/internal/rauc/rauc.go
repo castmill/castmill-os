@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 )
@@ -31,7 +32,9 @@ type Slot struct {
 type Status struct {
 	Compatible string
 	BootSlot   string // bootname of the booted slot
-	Slots      []Slot
+	// Operation is "idle" unless RAUC is busy ("installing"); "" if unknown.
+	Operation string
+	Slots     []Slot
 }
 
 // Booted returns the booted rootfs slot.
@@ -93,16 +96,23 @@ func (d *DBus) Close() error { return d.conn.Close() }
 
 func (d *DBus) obj() dbus.BusObject { return d.conn.Object(busName, objPath) }
 
+// prop reads a string property of the installer ("" if it can't). Not
+// GetProperty: it takes no context, so an unanswered request would block the
+// caller past its deadline or its cancellation.
+func (d *DBus) prop(ctx context.Context, name string) string {
+	var v dbus.Variant
+	if err := d.obj().CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0, installer, name).Store(&v); err != nil {
+		return ""
+	}
+	s, _ := v.Value().(string)
+	return s
+}
+
 // Status implements Client.
 func (d *DBus) Status(ctx context.Context) (*Status, error) {
 	o := d.obj()
-	st := &Status{}
-	if v, err := o.GetProperty(installer + ".Compatible"); err == nil {
-		st.Compatible, _ = v.Value().(string)
-	}
-	if v, err := o.GetProperty(installer + ".BootSlot"); err == nil {
-		st.BootSlot, _ = v.Value().(string)
-	}
+	prop := func(name string) string { return d.prop(ctx, name) }
+	st := &Status{Compatible: prop("Compatible"), BootSlot: prop("BootSlot"), Operation: prop("Operation")}
 	var raw []struct {
 		Name  string
 		Props map[string]dbus.Variant
@@ -132,16 +142,24 @@ func (d *DBus) Install(ctx context.Context, source string, opts InstallOptions, 
 	sigs := make(chan *dbus.Signal, 16)
 	d.conn.Signal(sigs)
 	defer d.conn.RemoveSignal(sigs)
+	// With a context, like every request: an unanswered one mustn't keep
+	// the agent from stopping.
+	unmatch := func(o []dbus.MatchOption) {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = d.conn.RemoveMatchSignalContext(rctx, o...)
+	}
 	match := []dbus.MatchOption{dbus.WithMatchObjectPath(objPath), dbus.WithMatchSender(busName)}
-	if err := d.conn.AddMatchSignal(append(match, dbus.WithMatchInterface(installer), dbus.WithMatchMember("Completed"))...); err != nil {
+	done := append(match[:2:2], dbus.WithMatchInterface(installer), dbus.WithMatchMember("Completed"))
+	if err := d.conn.AddMatchSignalContext(ctx, done...); err != nil {
 		return err
 	}
-	defer d.conn.RemoveMatchSignal(append(match, dbus.WithMatchInterface(installer), dbus.WithMatchMember("Completed"))...)
-	propsMatch := append(match, dbus.WithMatchInterface("org.freedesktop.DBus.Properties"), dbus.WithMatchMember("PropertiesChanged"))
-	if err := d.conn.AddMatchSignal(propsMatch...); err != nil {
+	defer unmatch(done)
+	propsMatch := append(match[:2:2], dbus.WithMatchInterface("org.freedesktop.DBus.Properties"), dbus.WithMatchMember("PropertiesChanged"))
+	if err := d.conn.AddMatchSignalContext(ctx, propsMatch...); err != nil {
 		return err
 	}
-	defer d.conn.RemoveMatchSignal(propsMatch...)
+	defer unmatch(propsMatch)
 
 	args := map[string]dbus.Variant{}
 	if opts.TLSCert != "" {
@@ -166,10 +184,8 @@ func (d *DBus) Install(ctx context.Context, source string, opts InstallOptions, 
 					return nil
 				}
 				msg := "installation failed"
-				if v, err := d.obj().GetProperty(installer + ".LastError"); err == nil {
-					if e, _ := v.Value().(string); e != "" {
-						msg = e
-					}
+				if e := d.prop(ctx, "LastError"); e != "" {
+					msg = e
 				}
 				return errors.New(msg)
 			case "org.freedesktop.DBus.Properties.PropertiesChanged":

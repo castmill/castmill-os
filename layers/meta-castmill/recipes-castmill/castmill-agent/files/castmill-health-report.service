@@ -7,6 +7,7 @@ Type=oneshot
 ExecStart=/usr/bin/castmill-agent health --report-only
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=-/run/castmill-agent
+# The state directory: resetting the boot-loop count (ADR-0011 decision 6).
+ReadWritePaths=-/data/castmill/state -/run/castmill-agent
 ProtectHome=yes
 PrivateTmp=yes
