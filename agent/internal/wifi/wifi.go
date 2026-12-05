@@ -278,7 +278,10 @@ func (n *NM) Join(ctx context.Context, ssid, psk string, hidden bool) error {
 	}
 	if err := n.waitActivated(ctx, active); err != nil {
 		// Keep the previous network; drop the one that doesn't work.
-		_ = n.obj(conn).CallWithContext(context.Background(), connIface+".Delete", 0).Err
+		// Also when ctx is done (the agent stopping), but not for ever.
+		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		_ = n.obj(conn).CallWithContext(dctx, connIface+".Delete", 0).Err
+		cancel()
 		return fmt.Errorf("couldn't join %q (wrong password, or out of range?)", ssid)
 	}
 	for _, o := range old {
