@@ -13,6 +13,7 @@ package health
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -246,10 +247,14 @@ func (c *Checker) run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 	// A rejection that was saved but not completed (mark-bad or the reboot
 	// failed): it's completed whatever the uptime.
 	rejecting := false
+	var clearErr, markErr error
 	if p := c.pendingRejection(); p != nil && !reportOnly {
 		rejecting = !trial && p.Slot == booted.Bootname && p.Version == booted.BundleVersion
 		if !rejecting {
-			c.clearRejection() // completed: the device left that slot
+			// Completed: the device left that slot. If the file can't be
+			// removed the updater stays on hold: an error in the end (not
+			// during a trial, which must be committed).
+			clearErr = c.clearRejection()
 		}
 	}
 	if reportOnly {
@@ -269,10 +274,13 @@ func (c *Checker) run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 	}
 	if reportOnly || !trial {
 		if !reportOnly {
+			// Not committed is an error in the end (the checks are still
+			// reported): systemd runs the check again, which retries.
 			if err := c.mark(ctx, "good", "booted"); err != nil {
 				c.Log.Error("mark-good failed", "err", err)
+				markErr = fmt.Errorf("mark-good: %w", err)
 			}
-			rep.Committed = true
+			rep.Committed = markErr == nil
 			// The new slot never booted (bootloader fell back): make sure it
 			// isn't tried again.
 			// The agent runs meanwhile and may have installed another
@@ -290,7 +298,10 @@ func (c *Checker) run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 		rep.Checks = c.Check(ctx)
 		rep.Result = result(rep.Checks)
 		rep.Time = c.now().UTC()
-		return &Outcome{Report: rep}, c.save(rep, reportOnly)
+		if err := c.save(rep, reportOnly); err != nil {
+			return &Outcome{Report: rep}, err
+		}
+		return &Outcome{Report: rep}, errors.Join(markErr, clearErr)
 	}
 
 	// Trial boot: wait for all checks to pass.

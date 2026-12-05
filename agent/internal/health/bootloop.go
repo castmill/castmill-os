@@ -63,10 +63,9 @@ func (c *Checker) pendingRejection() *rejection {
 	return &r
 }
 
-func (c *Checker) clearRejection() {
+func (c *Checker) clearRejection() error {
 	if err := os.Remove(c.rejectionPath()); err != nil && !os.IsNotExist(err) {
-		c.Log.Error("clearing the rejection", "err", err)
-		return
+		return fmt.Errorf("clearing the rejection: %w", err)
 	}
 	// On disk now: a power cut mustn't bring a rejection back that was
 	// given up.
@@ -74,6 +73,7 @@ func (c *Checker) clearRejection() {
 		_ = d.Sync()
 		d.Close()
 	}
+	return nil
 }
 
 func (c *Checker) bootLoopPath() string { return filepath.Join(c.Cfg.StateDir(), "boot-loop.json") }
@@ -256,7 +256,9 @@ func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep 
 		if pending && !stopping {
 			stop()
 		}
-		c.unreject()
+		if err := c.unreject(); err != nil {
+			return nil, err // still pending: the next run gives up again
+		}
 		if stopping || pending {
 			if err := c.startAgent(ctx); err != nil {
 				return nil, err // the next run starts it (Run)
@@ -376,11 +378,13 @@ func (c *Checker) pendingWithoutRAUC() error {
 }
 
 // unreject puts back what recordRejection saved and starts the count again.
-func (c *Checker) unreject() {
+// An error leaves the rejection pending (and the updater on hold), for the
+// next run.
+func (c *Checker) unreject() error {
 	updPath := filepath.Join(c.Cfg.StateDir(), "update.json")
 	p := c.pendingRejection()
 	if p == nil {
-		return
+		return nil
 	}
 	// Only what recordRejection wrote: an update that was rolled back
 	// before stays so, and in the list of rejected versions.
@@ -389,9 +393,12 @@ func (c *Checker) unreject() {
 		u.State, u.LastError, u.Reported = api.UpdateIdle, "", true
 		u.Rejected = slices.DeleteFunc(u.Rejected, func(v string) bool { return v == u.Version })
 		if err := state.SaveUpdate(updPath, u); err != nil {
-			c.Log.Error("restoring the update state", "err", err)
+			return fmt.Errorf("restoring the update state: %w", err)
 		}
 	}
-	c.clearRejection()
+	if err := c.clearRejection(); err != nil {
+		return err
+	}
 	c.resetBootCount()
+	return nil
 }

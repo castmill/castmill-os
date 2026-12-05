@@ -577,7 +577,9 @@ func TestBootLoopUnrejectAfterAPartialSave(t *testing.T) {
 	if err := config.WriteJSONAtomic(e.check.rejectionPath(), rejection{Slot: "B", Version: "0.2.0"}, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	e.check.unreject()
+	if err := e.check.unreject(); err != nil {
+		t.Fatal(err)
+	}
 	if p := e.check.pendingRejection(); p != nil {
 		t.Fatalf("still pending: %+v", p)
 	}
@@ -771,9 +773,27 @@ func TestBootLoopUnrejectKeepsAnEarlierRollback(t *testing.T) {
 	if err := e.check.recordRejection(path, &rauc.Slot{Bootname: "B", BundleVersion: "0.2.0"}, "boot loop"); err != nil {
 		t.Fatal(err)
 	}
-	e.check.unreject()
+	if err := e.check.unreject(); err != nil {
+		t.Fatal(err)
+	}
 	if u := state.LoadUpdate(path); u.State != api.UpdateRolledBack || !slices.Contains(u.Rejected, "0.2.0") ||
 		e.check.pendingRejection() != nil {
 		t.Fatalf("update state %+v", u)
+	}
+}
+
+// A normal boot whose slot can't be marked good isn't reported as committed,
+// and the error makes systemd run the check again.
+func TestNormalBootNotCommittedIsAnError(t *testing.T) {
+	e := newEnv(t)
+	e.boot(1, "40.0")
+	e.rauc.markGoodErr = errors.New("rauc is busy")
+	out, err := e.check.Run(context.Background(), false)
+	if err == nil || out == nil || out.Report.Committed || out.NeedReboot {
+		t.Fatalf("%+v, %v", out, err)
+	}
+	e.rauc.markGoodErr = nil
+	if out, err := e.check.Run(context.Background(), false); err != nil || !out.Report.Committed {
+		t.Fatalf("%+v, %v", out, err)
 	}
 }
