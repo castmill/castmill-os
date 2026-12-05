@@ -84,7 +84,10 @@ type Update struct {
 	TargetSlot     string    `json:"target_slot,omitempty"` // bootname written by the install
 	FromVersion    string    `json:"from_version,omitempty"`
 	ActivatedAt    time.Time `json:"activated_at,omitzero"`
-	LastError      string    `json:"last_error,omitempty"`
+	// FailedBoots counts the activations after which the old slot booted
+	// again with no trial on record.
+	FailedBoots int    `json:"failed_boots,omitempty"`
+	LastError   string `json:"last_error,omitempty"`
 	// Reported is set once the final outcome (running / rolled back) has been
 	// acknowledged by the backend.
 	Reported bool `json:"reported,omitempty"`

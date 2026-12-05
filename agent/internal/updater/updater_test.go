@@ -27,6 +27,7 @@ type fakeDevice struct {
 	reboots    int
 	marks      []string
 	bad        map[string]bool // bootname -> marked bad
+	lateMark   bool            // mark-active is applied but not answered
 }
 
 func (f *fakeDevice) other() string {
@@ -64,8 +65,14 @@ func (f *fakeDevice) Install(_ context.Context, src string, _ rauc.InstallOption
 	return nil
 }
 
-func (f *fakeDevice) Mark(_ context.Context, st, slot string) error {
+func (f *fakeDevice) Mark(ctx context.Context, st, slot string) error {
 	f.marks = append(f.marks, st+":"+slot)
+	if f.lateMark && st == "active" {
+		// Applied, but the answer never arrives.
+		f.primary = f.other()
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	if st == "active" && slot == "other" {
 		f.primary = f.other()
 	}
@@ -459,5 +466,61 @@ func TestUnrecordedActivationIsATrial(t *testing.T) {
 	u.RefreshCommit("B")
 	if s := u.Status().State; s != api.UpdateRunning {
 		t.Fatalf("after commit: %s", s)
+	}
+}
+
+// lateActivation activates the installed update without RAUC answering.
+func lateActivation(t *testing.T, h *harness, u *Updater) {
+	t.Helper()
+	h.now = time.Date(2026, 11, 24, 3, 15, 0, 0, time.UTC)
+	h.dev.lateMark = true
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := u.Step(ctx); err == nil || u.Status().State != api.UpdateInstalled || h.dev.primary != "B" {
+		t.Fatalf("unanswered activation: err=%v state=%s primary=%s", err, u.Status().State, h.dev.primary)
+	}
+	h.dev.lateMark = false
+}
+
+func installed(t *testing.T, h *harness) *Updater {
+	t.Helper()
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v-from-url1", BundleURL: "url1"})
+	step(t, u)
+	return u
+}
+
+// The trial of an unrecorded activation failed while the agent wasn't
+// running: the old slot boots, the health report tells.
+func TestUnrecordedActivationFailedItsTrial(t *testing.T) {
+	h := newHarness(t)
+	lateActivation(t, h, installed(t, h))
+	h.health("B", false, "fail")
+	h.dev.primary = "A"
+	u := h.boot()
+	if s := u.Status(); s.State != api.UpdateRolledBack {
+		t.Fatalf("state = %s", s.State)
+	}
+	step(t, u)
+	if h.dev.installs != 1 || h.dev.reboots != 0 {
+		t.Fatalf("tried again: installs=%d reboots=%d", h.dev.installs, h.dev.reboots)
+	}
+}
+
+// It never got as far as the health check: activated again, but not forever.
+func TestUnrecordedActivationThatNeverBoots(t *testing.T) {
+	h := newHarness(t)
+	u := installed(t, h)
+	for i := 1; i <= maxFailedBoots; i++ {
+		lateActivation(t, h, u)
+		h.dev.primary = "A" // bootloader fallback
+		u = h.boot()
+		want := api.UpdateInstalled
+		if i == maxFailedBoots {
+			want = api.UpdateRolledBack
+		}
+		if s := u.Status().State; s != want {
+			t.Fatalf("boot %d: %s", i, s)
+		}
 	}
 }
