@@ -24,9 +24,13 @@ type fakeRAUC struct {
 	hang        bool // Status waits for its context
 	// statusErr: RAUC is down.
 	statusErr error
+	onStatus  func()
 }
 
 func (f *fakeRAUC) Status(ctx context.Context) (*rauc.Status, error) {
+	if f.onStatus != nil {
+		f.onStatus()
+	}
 	if f.statusErr != nil {
 		return nil, f.statusErr
 	}

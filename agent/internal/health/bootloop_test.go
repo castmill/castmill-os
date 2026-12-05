@@ -437,3 +437,23 @@ func TestBootLoopHoldDoesNotFollowLinks(t *testing.T) {
 		t.Fatalf("%+v, %v, target %q", out, err, b)
 	}
 }
+
+// RAUC took so long to answer the rejection that the boot settled meanwhile:
+// the slot is kept.
+func TestBootLoopSettledWhileRejecting(t *testing.T) {
+	e := newEnv(t)
+	calls := 0
+	out, err := loop(t, e, func() {
+		e.rauc.onStatus = func() {
+			if calls++; calls == 2 { // the rejection's
+				e.boot(loopBoots, "301.0")
+			}
+		}
+	})
+	if err != nil || out.NeedReboot || !slices.Equal(e.rauc.marks, []string{"good:booted"}) || held(e) {
+		t.Fatalf("%+v, %v, marks %v, held %v", out, err, e.rauc.marks, held(e))
+	}
+	if b := e.check.loadBootLoop(); b.Boots != 0 {
+		t.Fatalf("count %+v", b)
+	}
+}

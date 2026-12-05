@@ -195,6 +195,12 @@ func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep 
 		c.Log.Warn("boot loop, but the other slot can't be booted", "slot", booted.Bootname, "boots", n)
 		return nil, nil
 	}
+	if c.uptime() >= settleAfter {
+		// Getting here took long enough (RAUC's answer) for this boot to
+		// settle: not a loop after all.
+		c.settle()
+		return nil, nil
+	}
 	detail := fmt.Sprintf("%d boots in a row ended within %s", n, settleAfter)
 	c.Log.Error("boot loop: rejecting slot", "slot", booted.Bootname, "boots", n, "fallback", other.Bootname)
 	rep.Checks = append(c.Check(ctx), api.HealthCheck{Name: "boot-loop", OK: false, Detail: detail})
