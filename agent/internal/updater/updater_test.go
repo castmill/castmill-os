@@ -342,3 +342,51 @@ func TestPinnedAndApplyNow(t *testing.T) {
 		t.Fatal("apply-now did not reboot")
 	}
 }
+
+// downRAUC doesn't answer status requests while down is set.
+type downRAUC struct {
+	rauc.Client
+	down bool
+}
+
+func (d *downRAUC) Status(ctx context.Context) (*rauc.Status, error) {
+	if d.down {
+		return nil, errors.New("no answer")
+	}
+	return d.Client.Status(ctx)
+}
+
+// RAUC doesn't answer when the agent starts after a slot was rejected: the
+// rejection is recorded once it does, and nothing is installed before that.
+func TestRejectionRecordedOnceRAUCAnswers(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "00:00", End: "00:00"}} // always
+	u := h.boot()
+	desired := &api.Desired{Version: "v-from-loops", BundleURL: "loops"}
+	u.SetDesired(desired)
+	step(t, u)
+	step(t, u)
+	h.dev.booted = "B"
+	h.health("B", true, "pass")
+	u = h.boot()
+	u.MarkReported()
+	_ = h.dev.Mark(context.Background(), "bad", "booted")
+	h.dev.booted = "A"
+
+	r := &downRAUC{Client: h.dev, down: true}
+	u = &Updater{RAUC: r, Rebooter: h.dev, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		StatePath: filepath.Join(h.dir, "update.json"), HealthPath: filepath.Join(h.dir, "health.json"),
+		Policy: func() maintenance.Policy { return h.pol }, Now: func() time.Time { return h.now }}
+	if err := u.Resume(context.Background()); err == nil {
+		t.Fatal("no error")
+	}
+	u.SetDesired(desired)
+	if err := u.Step(context.Background()); err == nil || h.dev.installs != 1 {
+		t.Fatalf("err %v, installs %d", err, h.dev.installs)
+	}
+	r.down = false
+	step(t, u)
+	if s := u.Status(); s.State != api.UpdateRolledBack || h.dev.installs != 1 {
+		t.Fatalf("%+v, installs %d", s, h.dev.installs)
+	}
+}

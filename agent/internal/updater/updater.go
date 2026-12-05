@@ -50,10 +50,12 @@ type Updater struct {
 	OnChange func(api.UpdateStatus)
 	Now      func() time.Time
 
-	mu       sync.Mutex
-	st       state.Update
-	desired  *api.Desired
-	progress int
+	mu sync.Mutex
+	// loaded: the state was read; resumed: Resume has finished.
+	loaded, resumed bool
+	st              state.Update
+	desired         *api.Desired
+	progress        int
 	// Back-off after failed installs.
 	nextAttempt time.Time
 	backoff     time.Duration
@@ -66,17 +68,27 @@ func (u *Updater) now() time.Time {
 	return time.Now()
 }
 
+// raucTimeout bounds RAUC's answers (not an installation): an unanswered
+// request is an error, tried again by the next step.
+const raucTimeout = 30 * time.Second
+
 // Resume loads the persisted state after a (re)boot and resolves the outcome
-// of an activation. Call once at start-up.
+// of an activation. Call once at start-up; if RAUC doesn't answer then, Step
+// calls it again until it does, and installs nothing before that.
 func (u *Updater) Resume(ctx context.Context) error {
 	u.mu.Lock()
-	u.st = state.LoadUpdate(u.StatePath)
-	if u.st.State == api.UpdateRolledBack && !slices.Contains(u.st.Rejected, u.st.Version) {
-		u.st.Rejected = append(u.st.Rejected, u.st.Version) // state saved before the list existed
+	if !u.loaded {
+		u.loaded = true
+		u.st = state.LoadUpdate(u.StatePath)
+		if u.st.State == api.UpdateRolledBack && !slices.Contains(u.st.Rejected, u.st.Version) {
+			u.st.Rejected = append(u.st.Rejected, u.st.Version) // state saved before the list existed
+		}
 	}
 	u.mu.Unlock()
 
-	st, err := u.RAUC.Status(ctx)
+	sctx, cancel := context.WithTimeout(ctx, raucTimeout)
+	st, err := u.RAUC.Status(sctx)
+	cancel()
 	if err != nil {
 		return err
 	}
@@ -121,6 +133,9 @@ func (u *Updater) Resume(ctx context.Context) error {
 			u.rollBack(reason)
 		}
 	}
+	u.mu.Lock()
+	u.resumed = true
+	u.mu.Unlock()
 	return nil
 }
 
@@ -206,6 +221,16 @@ func (u *Updater) Step(ctx context.Context) error {
 		return nil
 	}
 	u.mu.Lock()
+	resumed := u.resumed
+	u.mu.Unlock()
+	if !resumed {
+		// RAUC didn't answer at start-up: the outcome of the last update
+		// (a rollback, a rejected version) isn't known yet.
+		if err := u.Resume(ctx); err != nil {
+			return err
+		}
+	}
+	u.mu.Lock()
 	d := u.desired
 	u.mu.Unlock()
 	cur := u.get()
@@ -225,7 +250,9 @@ func (u *Updater) Step(ctx context.Context) error {
 	if d == nil || d.Version == "" || d.Pinned {
 		return nil
 	}
-	st, err := u.RAUC.Status(ctx)
+	sctx, cancel := context.WithTimeout(ctx, raucTimeout)
+	st, err := u.RAUC.Status(sctx)
+	cancel()
 	if err != nil {
 		return err
 	}
@@ -311,7 +338,10 @@ func (u *Updater) maybeActivate(ctx context.Context) error {
 		return errors.New("cannot activate: reboot not available")
 	}
 	u.Log.Info("activating update", "version", cur.Version, "reason", dec.Reason)
-	if err := u.RAUC.Mark(ctx, "active", "other"); err != nil {
+	mctx, cancel := context.WithTimeout(ctx, raucTimeout)
+	err := u.RAUC.Mark(mctx, "active", "other")
+	cancel()
+	if err != nil {
 		u.set(func(s *state.Update) { s.LastError = err.Error() })
 		return err
 	}

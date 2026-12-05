@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 )
@@ -141,16 +142,24 @@ func (d *DBus) Install(ctx context.Context, source string, opts InstallOptions, 
 	sigs := make(chan *dbus.Signal, 16)
 	d.conn.Signal(sigs)
 	defer d.conn.RemoveSignal(sigs)
+	// With a context, like every request: an unanswered one mustn't keep
+	// the agent from stopping.
+	unmatch := func(o []dbus.MatchOption) {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = d.conn.RemoveMatchSignalContext(rctx, o...)
+	}
 	match := []dbus.MatchOption{dbus.WithMatchObjectPath(objPath), dbus.WithMatchSender(busName)}
-	if err := d.conn.AddMatchSignal(append(match, dbus.WithMatchInterface(installer), dbus.WithMatchMember("Completed"))...); err != nil {
+	done := append(match[:2:2], dbus.WithMatchInterface(installer), dbus.WithMatchMember("Completed"))
+	if err := d.conn.AddMatchSignalContext(ctx, done...); err != nil {
 		return err
 	}
-	defer d.conn.RemoveMatchSignal(append(match, dbus.WithMatchInterface(installer), dbus.WithMatchMember("Completed"))...)
-	propsMatch := append(match, dbus.WithMatchInterface("org.freedesktop.DBus.Properties"), dbus.WithMatchMember("PropertiesChanged"))
-	if err := d.conn.AddMatchSignal(propsMatch...); err != nil {
+	defer unmatch(done)
+	propsMatch := append(match[:2:2], dbus.WithMatchInterface("org.freedesktop.DBus.Properties"), dbus.WithMatchMember("PropertiesChanged"))
+	if err := d.conn.AddMatchSignalContext(ctx, propsMatch...); err != nil {
 		return err
 	}
-	defer d.conn.RemoveMatchSignal(propsMatch...)
+	defer unmatch(propsMatch)
 
 	args := map[string]dbus.Variant{}
 	if opts.TLSCert != "" {
