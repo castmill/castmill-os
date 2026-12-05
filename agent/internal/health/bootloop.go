@@ -330,21 +330,21 @@ func (c *Checker) startAgent(ctx context.Context) error {
 }
 
 // pendingWithoutRAUC handles a saved rejection when RAUC can't be reached:
-// an error, so systemd runs the health check again, until giveUpAfter; then
-// the rejection is dropped (nothing can be marked) and the agent started.
+// always an error, so systemd keeps running the health check until RAUC is
+// back and the rejection can be completed or given up properly (the slot may
+// be marked bad already, and only RAUC can mark it good again). After
+// giveUpAfter the agent is started anyway, for remote management: its
+// updater stays on hold while the rejection is pending.
 func (c *Checker) pendingWithoutRAUC(ctx context.Context) error {
 	if c.pendingRejection() == nil {
 		return nil
 	}
-	if c.uptime() < giveUpAfter {
-		return errors.New("a slot rejection is pending and RAUC isn't available")
+	if _, err := os.Stat(c.agentStoppedPath()); err == nil && c.uptime() >= giveUpAfter && c.Systemd != nil {
+		if err := c.startAgent(ctx); err != nil {
+			return err
+		}
 	}
-	c.Log.Error("boot loop: giving up the rejection, RAUC isn't available")
-	c.unreject()
-	if c.Systemd != nil {
-		return c.startAgent(ctx)
-	}
-	return nil
+	return errors.New("a slot rejection is pending and RAUC isn't available")
 }
 
 // unreject puts back what recordRejection saved and starts the count again.

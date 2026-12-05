@@ -511,7 +511,7 @@ func TestBootLoopCountIsPerImage(t *testing.T) {
 }
 
 // A saved rejection and RAUC can't be reached (the health command then runs
-// without it): an error, so systemd runs the check again; given up later.
+// without it): an error, so systemd runs the check again, until RAUC is back.
 func TestBootLoopPendingRejectionWithoutRAUC(t *testing.T) {
 	e := newEnv(t)
 	out, path := loopCommitted(t, e, func() {})
@@ -530,12 +530,28 @@ func TestBootLoopPendingRejectionWithoutRAUC(t *testing.T) {
 	if len(e.sd.restarted) != 0 {
 		t.Fatalf("restarted %v", e.sd.restarted)
 	}
+	// Later the agent runs again (its updater on hold), but the rejection
+	// stays: the slot may be marked bad and only RAUC can change that.
 	e.boot(loopBoots, "1000.0")
-	if _, err := e.check.Run(context.Background(), false); err != nil {
-		t.Fatal(err)
+	for i := 0; i < 2; i++ {
+		if _, err := e.check.Run(context.Background(), false); err == nil {
+			t.Fatal("the retries would end")
+		}
 	}
 	if len(e.sd.restarted) != 1 || e.sd.restarted[0] != agentUnit {
-		t.Fatalf("agent not started again: %v", e.sd.restarted)
+		t.Fatalf("agent started %v", e.sd.restarted)
+	}
+	if u := state.LoadUpdate(path); e.check.pendingRejection() == nil || u.State != api.UpdateRolledBack {
+		t.Fatalf("the rejection was dropped: %+v", u)
+	}
+	// RAUC is back: the slot is marked good, then the rejection is dropped.
+	e.check.RAUC = e.rauc
+	e.rauc.marks = nil
+	if out, err := e.check.Run(context.Background(), false); err != nil || out.NeedReboot {
+		t.Fatalf("%+v, %v", out, err)
+	}
+	if len(e.rauc.marks) == 0 || e.rauc.marks[0] != "good:booted" || e.check.pendingRejection() != nil {
+		t.Fatalf("marks %v, pending %+v", e.rauc.marks, e.check.pendingRejection())
 	}
 	if u := state.LoadUpdate(path); u.State != api.UpdateIdle || len(u.Rejected) != 0 {
 		t.Fatalf("update state %+v", u)
