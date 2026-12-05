@@ -145,7 +145,10 @@ func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep 
 	}
 	restart := func() {
 		if stopping {
-			if rerr := c.Systemd.RestartUnit(ctx, agentUnit); rerr != nil {
+			// Its own deadline: the rejection's may have passed already.
+			sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer cancel()
+			if rerr := c.Systemd.RestartUnit(sctx, agentUnit); rerr != nil {
 				c.Log.Error("starting the agent again", "err", rerr)
 			}
 		}

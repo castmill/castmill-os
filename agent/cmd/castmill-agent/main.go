@@ -20,7 +20,7 @@
 //	                           checking hardware: the device schedule does this itself)
 //	castmill-agent display wall GRID OUTPUT... [--bezel H,V] | display wall clear
 //	                           combine outputs into a video wall (ADR-0012; root)
-//	castmill-agent verity open NAME DEVICE ROOT_HASH SALT DATA_BLOCKS | verity close NAME
+//	castmill-agent verity open NAME DEVICE ROOT_HASH SALT DATA_BLOCKS | verity close NAME   (NAME: castmill-...)
 //	                           read-only dm-verity device over a slot, for the RAUC
 //	                           post-install handlers (ADR-0011; root); prints its node
 //	castmill-agent status      print the agent state (for support / SSH on dev images)
@@ -42,6 +42,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/castmill/castmill-os/agent/internal/agent"
 	"github.com/castmill/castmill-os/agent/internal/api"
@@ -200,10 +201,16 @@ func runHealth(ctx context.Context, cfg *config.Agent, log *slog.Logger, reportO
 	}
 	if out.NeedReboot {
 		log.Error("rebooting into the previous slot")
-		err := m.Reboot(ctx)
+		// Bounded: a request that isn't answered must still reach the
+		// recovery below (and systemd runs the health check again).
+		rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		err := m.Reboot(rctx)
+		cancel()
 		if err != nil && out.RestartIfNoReboot != "" {
 			// Stopped for the reboot: without it, the device needs it again.
-			if rerr := m.RestartUnit(ctx, out.RestartIfNoReboot); rerr != nil {
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer cancel()
+			if rerr := m.RestartUnit(rctx, out.RestartIfNoReboot); rerr != nil {
 				log.Error("starting the unit again", "unit", out.RestartIfNoReboot, "err", rerr)
 			}
 		}

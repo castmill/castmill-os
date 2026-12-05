@@ -376,3 +376,25 @@ func TestBootLoopRAUCDoesNotAnswer(t *testing.T) {
 		t.Fatal("the rejection waits for RAUC forever")
 	}
 }
+
+// RAUC is down when the periodic report runs: the boot has settled anyway,
+// so the count is reset.
+func TestBootLoopSettlesWithoutRAUC(t *testing.T) {
+	e := newEnv(t)
+	for i := 1; i < loopBoots; i++ {
+		e.boot(i, "40.0")
+		if _, err := e.check.Run(context.Background(), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.boot(loopBoots-1, "1000.0")
+	e.rauc.statusErr = errors.New("rauc is down")
+	if _, err := e.check.Run(context.Background(), true); err == nil {
+		t.Fatal("no error from the report")
+	}
+	e.rauc.statusErr = nil
+	e.boot(loopBoots, "40.0")
+	if out, err := e.check.Run(context.Background(), false); err != nil || out.NeedReboot {
+		t.Fatalf("a settled slot was rejected: %+v, %v", out, err)
+	}
+}

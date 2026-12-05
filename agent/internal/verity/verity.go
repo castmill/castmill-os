@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"regexp"
+	"strings"
 )
 
 // BlockSize is the data and hash block size of Castmill OS slots.
@@ -49,4 +50,19 @@ func (p Params) Sectors() uint64 { return p.DataBlocks * (BlockSize / 512) }
 func (p Params) Table(dev string) string {
 	return fmt.Sprintf("1 %s %s %d %d %d %d sha256 %s %s",
 		dev, dev, BlockSize, BlockSize, p.DataBlocks, p.DataBlocks, p.RootHash, p.Salt)
+}
+
+// NamePrefix starts the name of every device Open creates and Close removes,
+// so a wrong name can't remove another device-mapper device (the root's, a
+// volume of some other tool).
+const NamePrefix = "castmill-"
+
+const maxNameLen = 128 // DM_NAME_LEN
+
+func checkName(name string) error {
+	if !strings.HasPrefix(name, NamePrefix) || len(name) == len(NamePrefix) || len(name) >= maxNameLen ||
+		strings.ContainsAny(name, "/ ") {
+		return fmt.Errorf("invalid device name %q (%s<name>)", name, NamePrefix)
+	}
+	return nil
 }

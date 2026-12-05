@@ -38,3 +38,18 @@ func TestValidate(t *testing.T) {
 		t.Error("rejected no salt (-)")
 	}
 }
+
+func TestCheckName(t *testing.T) {
+	for name, ok := range map[string]bool{
+		"castmill-slot-b": true,
+		"castmill-":       false,
+		"root":            false, // not ours: never removed
+		"":                false,
+		"castmill-a/b":    false,
+		"castmill-a b":    false,
+	} {
+		if err := checkName(name); (err == nil) != ok {
+			t.Errorf("%q: %v", name, err)
+		}
+	}
+}

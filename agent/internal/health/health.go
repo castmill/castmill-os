@@ -188,6 +188,10 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 		rep.Result = result(rep.Checks)
 		return &Outcome{Report: rep}, c.save(rep, reportOnly)
 	}
+	if reportOnly {
+		// Before asking RAUC: the boot has settled whether or not it answers.
+		c.settle()
+	}
 	st, err := c.RAUC.Status(ctx)
 	if err != nil {
 		return nil, err
@@ -207,7 +211,7 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 	rep := api.HealthReport{Slot: booted.Bootname, Version: booted.BundleVersion, Trial: trial}
 
 	if reportOnly {
-		c.settle()
+		// Settled above.
 	} else if !trial && c.uptime() >= settleAfter {
 		// A health check that runs this late (started late, or run again by
 		// systemd): this boot has settled, it isn't part of a loop.

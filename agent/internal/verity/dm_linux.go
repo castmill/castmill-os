@@ -1,7 +1,6 @@
 package verity
 
 import (
-	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -16,7 +15,7 @@ import (
 const (
 	dmIoctlSize    = 312 // sizeof(struct dm_ioctl)
 	dmTargetSize   = 40  // sizeof(struct dm_target_spec)
-	dmNameLen      = 128
+	dmNameLen      = maxNameLen
 	dmReadonlyFlag = 1 << 0
 
 	dmDevCreate  = 3
@@ -89,8 +88,8 @@ func Open(name, dev string, p Params) (string, error) {
 	if err := p.Validate(); err != nil {
 		return "", err
 	}
-	if name == "" || len(name) >= dmNameLen || bytes.ContainsAny([]byte(name), "/ ") {
-		return "", fmt.Errorf("invalid device name %q", name)
+	if err := checkName(name); err != nil {
+		return "", err
 	}
 	d, err := devArg(dev)
 	if err != nil {
@@ -130,6 +129,9 @@ func Open(name, dev string, p Params) (string, error) {
 
 // Close removes the device name.
 func Close(name string) error {
+	if err := checkName(name); err != nil {
+		return err
+	}
 	ctl, err := control()
 	if err != nil {
 		return err
