@@ -195,15 +195,16 @@ func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep 
 		c.Log.Warn("boot loop, but the other slot can't be booted", "slot", booted.Bootname, "boots", n)
 		return nil, nil
 	}
+	detail := fmt.Sprintf("%d boots in a row ended within %s", n, settleAfter)
+	rep.Checks = append(c.Check(ctx), api.HealthCheck{Name: "boot-loop", OK: false, Detail: detail})
 	if c.uptime() >= settleAfter {
-		// Getting here took long enough (RAUC's answer) for this boot to
-		// settle: not a loop after all.
+		// Getting here took long enough (RAUC's answer, the checks) for
+		// this boot to settle: not a loop after all. Checked last, right
+		// before the slot is marked.
 		c.settle()
 		return nil, nil
 	}
-	detail := fmt.Sprintf("%d boots in a row ended within %s", n, settleAfter)
 	c.Log.Error("boot loop: rejecting slot", "slot", booted.Bootname, "boots", n, "fallback", other.Bootname)
-	rep.Checks = append(c.Check(ctx), api.HealthCheck{Name: "boot-loop", OK: false, Detail: detail})
 	rep.Result, rep.Time = "fail", c.now().UTC()
 	if err := c.save(rep, false); err != nil {
 		c.Log.Error("saving health report", "err", err)
