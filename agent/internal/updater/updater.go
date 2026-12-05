@@ -43,9 +43,11 @@ type Updater struct {
 	// trust); ActivatePolicy/InstalledAt are filled in by the updater.
 	Policy      func() maintenance.Policy
 	InstallOpts func() rauc.InstallOptions
-	// Hold reports that updates must wait: the health check is rejecting
-	// the booted slot and needs the other one untouched.
-	Hold func() bool
+	// Hold reports whether installations must wait (the health check is
+	// rejecting the booted slot and needs the other one untouched). It also
+	// keeps the health check from deciding until release is called, once
+	// the installation shows in the saved state.
+	Hold func() (held bool, release func())
 	// OnChange is called after every state change (to report to the backend).
 	OnChange func(api.UpdateStatus)
 	Now      func() time.Time
@@ -217,9 +219,6 @@ func (u *Updater) set(f func(*state.Update)) {
 // Step performs at most one action (install or activate). It blocks while
 // installing.
 func (u *Updater) Step(ctx context.Context) error {
-	if u.Hold != nil && u.Hold() {
-		return nil
-	}
 	u.mu.Lock()
 	resumed := u.resumed
 	u.mu.Unlock()
@@ -239,12 +238,12 @@ func (u *Updater) Step(ctx context.Context) error {
 	case api.UpdateActivating, api.UpdateRunning:
 		return nil // waiting for the reboot / health check / report
 	case api.UpdateInstalled:
-		if d != nil && d.Version != "" && d.Version != cur.Version {
-			// Superseded before activation: install the newer one.
-			u.set(func(s *state.Update) { s.State = api.UpdateIdle })
-			return u.Step(ctx)
+		if d == nil || d.Version == "" || d.Version == cur.Version {
+			return u.maybeActivate(ctx)
 		}
-		return u.maybeActivate(ctx)
+		// Superseded before activation: the desired version is installed
+		// over it below. Until that starts the state stays, so the slot
+		// still counts as holding an untried update.
 	}
 
 	if d == nil || d.Version == "" || d.Pinned {
@@ -288,10 +287,13 @@ func (u *Updater) Step(ctx context.Context) error {
 }
 
 func (u *Updater) install(ctx context.Context, d *api.Desired, from, target string) error {
-	// Again, as late as possible: the health check holds updates and then
-	// reads RAUC's state, so an installation mustn't start after that.
-	if u.Hold != nil && u.Hold() {
-		return nil
+	release := func() {}
+	if u.Hold != nil {
+		var held bool
+		if held, release = u.Hold(); held {
+			release()
+			return nil
+		}
 	}
 	u.Log.Info("installing update", "version", d.Version, "url", d.BundleURL, "slot", target)
 	u.mu.Lock()
@@ -302,6 +304,7 @@ func (u *Updater) install(ctx context.Context, d *api.Desired, from, target stri
 			ActivatePolicy: d.ActivatePolicy, Security: d.Security, TargetSlot: target, FromVersion: from,
 			Rejected: s.Rejected}
 	})
+	release() // the health check now reads "installing"
 	var opts rauc.InstallOptions
 	if u.InstallOpts != nil {
 		opts = u.InstallOpts()

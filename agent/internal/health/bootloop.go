@@ -138,18 +138,25 @@ func updateTarget(u state.Update, slot *rauc.Slot) bool {
 	return false
 }
 
-// holdUpdates makes the agent's updater wait (it checks the file before it
-// installs or activates), so it can't start writing the slot the device is
-// about to fall back to. Under /run: gone after the reboot.
-func (c *Checker) holdUpdates(on bool) {
-	var err error
-	if on {
-		err = os.WriteFile(c.Cfg.UpdateHoldPath(), nil, 0o644)
-	} else if err = os.Remove(c.Cfg.UpdateHoldPath()); os.IsNotExist(err) {
-		err = nil
+// holdUpdates makes the agent's updater start no installation: it checks
+// the file, under a lock, before it saves that it's installing. So once this
+// returns, an installation either shows in the update state or won't start.
+// Under /run: gone after the reboot.
+func (c *Checker) holdUpdates() error {
+	if err := os.WriteFile(c.Cfg.UpdateHoldPath(), nil, 0o644); err != nil {
+		return err
 	}
+	release, err := c.Cfg.LockUpdateHold()
 	if err != nil {
-		c.Log.Warn("boot loop: holding updates", "on", on, "err", err)
+		return err
+	}
+	release()
+	return nil
+}
+
+func (c *Checker) releaseUpdates() {
+	if err := os.Remove(c.Cfg.UpdateHoldPath()); err != nil && !os.IsNotExist(err) {
+		c.Log.Warn("boot loop: releasing updates", "err", err)
 	}
 }
 
@@ -158,12 +165,16 @@ func (c *Checker) holdUpdates(on bool) {
 // being installed, holds an update that isn't committed, or can't be booted.
 //
 // Updates are held first and RAUC's and the updater's state read after
-// that, so an installation can't start in between. If mark-bad or the reboot
+// that, so an installation can't start unseen. If mark-bad or the reboot
 // fails, the error makes systemd run the health check again, which comes
 // back here until the boot has settled; Run then marks the slot good again
 // and releases the updates.
 func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep api.HealthReport) (*Outcome, error) {
-	c.holdUpdates(true)
+	if err := c.holdUpdates(); err != nil {
+		// The updater could write the other slot: keep this one.
+		c.Log.Error("boot loop: can't hold updates, keeping the slot", "slot", booted.Bootname, "err", err)
+		return nil, nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, raucTimeout)
 	defer cancel()
 	st, err := c.RAUC.Status(ctx)

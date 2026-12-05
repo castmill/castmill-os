@@ -376,3 +376,16 @@ func TestNormalBootNotCommittedIsAnError(t *testing.T) {
 		t.Fatalf("%+v, %v", out, err)
 	}
 }
+
+// Updates can't be held: the updater could write the other slot, so the
+// booted one is kept.
+func TestBootLoopKeepsTheSlotWithoutTheHold(t *testing.T) {
+	e := newEnv(t)
+	out, err := loop(t, e, func() {
+		write(t, filepath.Join(e.root, "norun"), "")
+		e.cfg.Paths.RunDir = filepath.Join(e.root, "norun", "x")
+	})
+	if err != nil || out.NeedReboot || !slices.Equal(e.rauc.marks, []string{"good:booted"}) {
+		t.Fatalf("%+v, %v, marks %v", out, err, e.rauc.marks)
+	}
+}

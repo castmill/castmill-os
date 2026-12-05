@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -114,6 +115,21 @@ func (a *Agent) PlayerSocketPath() string { return filepath.Join(a.Paths.RunDir,
 // UpdateHoldPath exists while the health check is rejecting the booted slot
 // (health/bootloop.go): the updater installs and activates nothing meanwhile.
 func (a *Agent) UpdateHoldPath() string { return filepath.Join(a.Paths.RunDir, "update-hold") }
+
+// LockUpdateHold makes the updater's check of the hold and the health
+// check's creation of it exclude each other: a lock on the run directory,
+// released by the returned function.
+func (a *Agent) LockUpdateHold() (func(), error) {
+	d, err := os.Open(a.Paths.RunDir)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(d.Fd()), syscall.LOCK_EX); err != nil {
+		d.Close()
+		return nil, err
+	}
+	return func() { d.Close() }, nil
+}
 
 // HealthReportPath is the latest health report (persistent, small).
 func (a *Agent) HealthReportPath() string { return filepath.Join(a.Paths.LogDir, "health.json") }

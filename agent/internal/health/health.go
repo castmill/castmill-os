@@ -236,7 +236,7 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 			}
 			rep.Committed = markErr == nil
 			if markErr == nil {
-				c.holdUpdates(false) // of a rejection that wasn't completed
+				c.releaseUpdates() // of a rejection that wasn't completed
 			}
 			// The new slot never booted (bootloader fell back): make sure it
 			// isn't tried again.

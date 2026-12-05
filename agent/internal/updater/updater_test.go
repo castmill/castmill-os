@@ -226,14 +226,13 @@ func TestRejectedVersionRemembered(t *testing.T) {
 	}
 }
 
-// While the health check is rejecting the booted slot, nothing is installed
-// or activated.
+// While the health check is rejecting the booted slot, nothing is installed.
 func TestHoldBlocksUpdates(t *testing.T) {
 	h := newHarness(t)
 	h.pol.Windows = []api.Window{{Start: "00:00", End: "00:00"}} // always
 	u := h.boot()
 	hold := true
-	u.Hold = func() bool { return hold }
+	u.Hold = func() (bool, func()) { return hold, func() {} }
 	u.SetDesired(&api.Desired{Version: "v-from-url1", BundleURL: "url1"})
 	step(t, u)
 	if h.dev.installs != 0 {
@@ -241,10 +240,23 @@ func TestHoldBlocksUpdates(t *testing.T) {
 	}
 	hold = false
 	step(t, u)
-	hold = true
+	if h.dev.installs != 1 {
+		t.Fatalf("installs %d", h.dev.installs)
+	}
+}
+
+// A pending update superseded by a version that isn't installed (here one
+// that rolled back before) keeps its state: its slot holds an untried update.
+func TestSupersededPendingUpdateKeepsItsState(t *testing.T) {
+	h := newHarness(t)
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v-from-url1", BundleURL: "url1"})
 	step(t, u)
-	if h.dev.installs != 1 || h.dev.reboots != 0 {
-		t.Fatalf("installs %d, reboots %d", h.dev.installs, h.dev.reboots)
+	u.set(func(s *state.Update) { s.Rejected = []string{"v-bad"} })
+	u.SetDesired(&api.Desired{Version: "v-bad", BundleURL: "bad"})
+	step(t, u)
+	if s := u.Status(); s.State != api.UpdateInstalled || s.Version != "v-from-url1" || h.dev.installs != 1 {
+		t.Fatalf("%+v, installs %d", s, h.dev.installs)
 	}
 }
 

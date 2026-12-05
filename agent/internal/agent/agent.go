@@ -144,7 +144,14 @@ func (a *Agent) Run(ctx context.Context) error {
 			StatePath:  filepath.Join(a.Cfg.StateDir(), "update.json"),
 			HealthPath: a.Cfg.HealthReportPath(),
 			Policy:     a.policy,
-			Hold:       func() bool { _, err := os.Stat(a.Cfg.UpdateHoldPath()); return err == nil },
+			Hold: func() (bool, func()) {
+				release, err := a.Cfg.LockUpdateHold()
+				if err != nil {
+					release = func() {}
+				}
+				_, err = os.Stat(a.Cfg.UpdateHoldPath())
+				return err == nil, release
+			},
 		}
 		if err := a.upd.Resume(ctx); err != nil {
 			a.Log.Error("update state", "err", err)
