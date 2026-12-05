@@ -389,3 +389,25 @@ func TestBootLoopKeepsTheSlotWithoutTheHold(t *testing.T) {
 		t.Fatalf("%+v, %v, marks %v", out, err, e.rauc.marks)
 	}
 }
+
+// A rejection failed and RAUC can't be reached since: the health check keeps
+// failing (systemd runs it again), it doesn't end with the updates held.
+func TestBootLoopPendingRejectionWithoutRAUC(t *testing.T) {
+	e := newEnv(t)
+	if _, err := loop(t, e, func() { e.rauc.markErr = errors.New("no answer") }); err == nil {
+		t.Fatal("no error")
+	}
+	e.check.RAUC = nil
+	if _, err := e.check.Run(context.Background(), false); err == nil {
+		t.Fatal("the retries would end with the updates held")
+	}
+	if _, err := e.check.Run(context.Background(), true); err != nil {
+		t.Fatal(err) // never an error for the periodic report
+	}
+	// RAUC is back after the boot has settled: the slot is kept.
+	e.check.RAUC, e.rauc.markErr = e.rauc, nil
+	e.boot(loopBoots, "400.0")
+	if out, err := e.check.Run(context.Background(), false); err != nil || out.NeedReboot || held(e) {
+		t.Fatalf("%+v, %v, held %v", out, err, held(e))
+	}
+}

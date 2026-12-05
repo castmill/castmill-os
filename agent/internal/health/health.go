@@ -13,6 +13,7 @@ package health
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -184,6 +185,12 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 		c.settle()
 	}
 	if c.RAUC == nil {
+		if _, err := os.Stat(c.Cfg.UpdateHoldPath()); err == nil && !reportOnly {
+			// A rejection wasn't completed and RAUC is gone since: an
+			// error, so systemd runs the check again until RAUC is back and
+			// the slot is rejected or marked good and the updates released.
+			return nil, errors.New("a slot rejection is pending and RAUC isn't available")
+		}
 		// No A/B updates on this platform yet (e.g. Raspberry Pi 5 until the
 		// boot mechanism is decided): checks are informational only.
 		rep := api.HealthReport{Checks: c.Check(ctx), Time: c.now().UTC()}
