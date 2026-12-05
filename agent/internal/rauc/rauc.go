@@ -95,19 +95,22 @@ func (d *DBus) Close() error { return d.conn.Close() }
 
 func (d *DBus) obj() dbus.BusObject { return d.conn.Object(busName, objPath) }
 
+// prop reads a string property of the installer ("" if it can't). Not
+// GetProperty: it takes no context, so an unanswered request would block the
+// caller past its deadline or its cancellation.
+func (d *DBus) prop(ctx context.Context, name string) string {
+	var v dbus.Variant
+	if err := d.obj().CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0, installer, name).Store(&v); err != nil {
+		return ""
+	}
+	s, _ := v.Value().(string)
+	return s
+}
+
 // Status implements Client.
 func (d *DBus) Status(ctx context.Context) (*Status, error) {
 	o := d.obj()
-	// Not GetProperty: it takes no context, so an unanswered request would
-	// block the caller past its deadline.
-	prop := func(name string) string {
-		var v dbus.Variant
-		if err := o.CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0, installer, name).Store(&v); err != nil {
-			return ""
-		}
-		s, _ := v.Value().(string)
-		return s
-	}
+	prop := func(name string) string { return d.prop(ctx, name) }
 	st := &Status{Compatible: prop("Compatible"), BootSlot: prop("BootSlot"), Operation: prop("Operation")}
 	var raw []struct {
 		Name  string
@@ -172,10 +175,8 @@ func (d *DBus) Install(ctx context.Context, source string, opts InstallOptions, 
 					return nil
 				}
 				msg := "installation failed"
-				if v, err := d.obj().GetProperty(installer + ".LastError"); err == nil {
-					if e, _ := v.Value().(string); e != "" {
-						msg = e
-					}
+				if e := d.prop(ctx, "LastError"); e != "" {
+					msg = e
 				}
 				return errors.New(msg)
 			case "org.freedesktop.DBus.Properties.PropertiesChanged":
