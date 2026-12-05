@@ -163,7 +163,7 @@ func (a *Agent) Run(ctx context.Context) error {
 
 	// Players are served once everything their calls use is set up; until
 	// then their connections wait in the socket's backlog.
-	go a.player.Serve(ctx)
+	loop(a.player.Serve)
 	loop(a.frameWatchdog)
 	loop(a.probeLoop)
 	loop(a.displayLoop)
