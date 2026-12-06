@@ -1,4 +1,4 @@
-# Implementation status (v0.2)
+# Implementation status (v0.3)
 
 What exists for each requirement in [spec 01](specs/01-vision-and-requirements.md), and how far it has been verified.
 
@@ -10,22 +10,22 @@ What exists for each requirement in [spec 01](specs/01-vision-and-requirements.m
 
 | ID | Status | Where | Verified |
 |---|---|---|---|
-| SEC-001 | Read-only ext4 rootfs (`read-only-rootfs`). **dm-verity not yet** (kernel options enabled; needs an initramfs or UKI that sets up verity). The spec asks for erofs/squashfs; ext4 is used until verity lands. | `castmill-os-image.bb` | parsed |
-| SEC-002 | RAUC verity bundles signed with X.509. Release images trust only the production root CA; release bundles are re-signed with the production key in a protected, approval-gated job ([Release signing](release-signing.md)). Development keys sign everything else; all keys outside the repo. Production keys still to be created by the maintainers. | `castmill-os-bundle.bb`, `rauc-conf.bbappend`, `scripts/gen-dev-keys.sh` | parsed |
+| SEC-001 | Read-only ext4 rootfs (`read-only-rootfs`). **dm-verity not yet** ([ADR-0011](adr/0011-dm-verity.md)): the agent can open and close a verity device for the update handlers (`castmill-agent verity`, v0.3); the verity images, the boot setup and the Pi follow in v0.4. The spec asks for erofs/squashfs; ext4 is used until verity lands. | `castmill-os-image.bb` | parsed |
+| SEC-002 | RAUC verity bundles signed with X.509. Release images trust only the production root CA; release bundles are re-signed with the production key in a protected, approval-gated job ([Release signing](release-signing.md)). Development keys sign everything else; all keys outside the repo. Releases are production-signed since v0.3.0-rc.2. | `castmill-os-bundle.bb`, `rauc-conf.bbappend`, `scripts/gen-dev-keys.sh` | parsed |
 | SEC-003 | – (FC release: Secure Boot + signed kernel images; Pi signed boot) | | |
 | SEC-004 | nftables: drop all inbound except established/related, ICMP errors, IPv6 ND, DHCPv6. SSH only on dev images. | `castmill.nft`, `castmill-dev` | parsed |
 | SEC-005 | **Revised by [ADR-0008](adr/0008-reuse-castmill-device-stack.md):** devices use Castmill's device token from pincode pairing (no per-device certificates or mTLS). Device ID: random, kept on `/data`, new after a factory reset. | Castmill device app, `agent/internal/agent` | tested (ID) |
 | SEC-006 | – (key on `/data`, 0600, agent user; TPM in the FC release) | | |
 | SEC-007 | – (FC release) | | |
 | SEC-008 | Agent downloads and installs updates automatically; activation per maintenance window or security policy. | `agent/internal/updater` | tested |
-| SEC-009 | SPDX SBOM (`create-spdx`, OE-core default) uploaded by `build.yml`; CVE report per image (`.cve.txt`, `.cve.json`) from OE-core's `sbom-cve-check` on the SBOM, run by `release.yml` against the CVE databases of the release day. A daily re-scan (`cve-watch.yml`) comes later. | `scripts/cve-report.sh`, `release.yml` | run on the v0.2.0 SBOMs; release job untested |
+| SEC-009 | SPDX SBOM (`create-spdx`, OE-core default) uploaded by `build.yml`; CVE report per image (`.cve.txt`, `.cve.json`) from OE-core's `sbom-cve-check` on the SBOM, run by `release.yml` against the CVE databases of the release day. A daily re-scan (`cve-watch.yml`) comes later. | `scripts/cve-report.sh`, `release.yml` | published with the releases since v0.3.0-rc.2 |
 | SEC-010 | `player` and `agent` users with fixed UIDs; systemd sandboxing on every Castmill service; polkit limits the agent to rebooting and restarting the session/players; D-Bus policy limits the agent to RAUC's installer interface. Electron: `contextIsolation`, `sandbox`, no Node.js in renderers, navigation allowlist, permissions denied by default. | `castmill-base`, unit files, `player/app` | parsed / tested (player policy) |
 
 ## Reliability
 
 | ID | Status | Where | Verified |
 |---|---|---|---|
-| REL-001 | GRUB boot counting (3 attempts) + `castmill-health` mark-bad → fallback; a rolled-back version is not retried. | `castmill-grub.cfg.in`, `agent/internal/health`, `agent/internal/updater` | tested (logic) / parsed (boot) |
+| REL-001 | GRUB boot counting (3 attempts) + `castmill-health` mark-bad → fallback; a rolled-back version is not retried. Boot-loop guard: after 4 boots in a row that ended within 5 minutes, the health check of the 5th rejects a committed slot when the other one is good; on the Pi it can't help when the slot fails before the health check runs ([spec 05](specs/05-reliability.md)). | `castmill-grub.cfg.in`, `agent/internal/health`, `agent/internal/updater` | tested (logic) / parsed (boot); boot-loop guard checked in the UEFI VM, not yet on hardware |
 | REL-002 | Trial boot detection; commit only when units, `/data`, outputs, frames on every connected output and backend (or external network outage) all pass within 10 min. A network outage never causes a rollback. | `agent/internal/health` | tested |
 | REL-003 | `RuntimeWatchdogSec=30s`; watchdog drivers in the kernel config; the VM gets an emulated `i6300esb`. Agent (`WatchdogSec=60`) and session (Weston `systemd-notify`) are watched by systemd. | `system.conf`, `castmill.cfg`, `run-vm.sh` | parsed |
 | REL-004 | Frame heartbeat → reload → restart player; `Restart=always`; player crash loop → session restart; session crash loop → reboot. | `agent/internal/agent` (frame watchdog), unit files | partly tested |
@@ -95,7 +95,7 @@ What exists for each requirement in [spec 01](specs/01-vision-and-requirements.m
 - **License checksums for Go modules**: licensing is decided ([ADR-0007](adr/0007-licensing.md)); the agent recipe still needs per-module `LIC_FILES_CHKSUM` entries for its Go dependencies.
 - **Backend**: devices load Castmill's device app from `https://castmill.net`. `CastmillOSMachine` (native integration) needs the Castmill change to be deployed; without it devices pair and play as plain web players. The backend CA isn't pinned (system roots).
 - **Device location**: devices register without one (`getLocation` returns nothing). The plan is to set it in the Castmill dashboard, which already stores `loc_lat` and `loc_long`. GPS for moving screens comes later ([Castmill integration](castmill-integration.md#location)).
-- **OS updates from Castmill**: release registry, desired version, rollouts and status in the Castmill backend (follow-up to ADR-0008).
+- **OS updates from Castmill**: release import, policy, device override and status are in place (Castmill #618). Channels, staged rollouts and the automatic halt on rollbacks are for the FC release.
 - **Fallback screen** when the player can't start: the status page is part of the player process; a native fallback (spec 07) is still to do.
 - **Electron app ID on Wayland**: verify `app.setDesktopName` → app ID with Weston kiosk-shell on the first boot (ADR-0004).
-- **dm-verity** and erofs: v0.4. Secure Boot, TPM, encrypted `/data`: FC release ([roadmap](specs/11-roadmap.md)).
+- **dm-verity** and erofs: v0.4 (the agent's part shipped in v0.3). Secure Boot, TPM, encrypted `/data`: FC release ([roadmap](specs/11-roadmap.md)).

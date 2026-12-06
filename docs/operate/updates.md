@@ -27,11 +27,27 @@ A/B updates work on **Intel x86-64** devices, the **virtual machine** and the **
 
 A version that was rolled back isn't installed again. A network outage during the trial boot never causes a rollback, so a broken network at the site can't undo a good update.
 
+## Reboot loops after an update
+
+A committed version can still fail later, for example when the device restarts over and over. `castmill-health` counts the boots of a version that end within 5 minutes, and the boot it runs in. When four boots in a row ended that early, the health check of the fifth boot marks that slot bad and the device boots the other one, if that slot holds a good system. The rejected version isn't installed again.
+
+Power cuts look the same: after four in a row within 5 minutes of a boot, the next boot goes back to the other version. A boot that lasts 5 minutes resets the count.
+
+The count only advances when `castmill-health` runs. A committed version that fails earlier in the boot is handled by the bootloader: GRUB moves to the other slot after 3 attempts, but the Raspberry Pi's firmware keeps booting the same slot, so that Pi doesn't recover by itself ([ADR-0011](../adr/0011-dm-verity.md), decision 6).
+
 ## Who starts an update
 
-**From Castmill (planned).** Castmill will keep a registry of Castmill OS releases and let you choose the OS version for each device or group, with channels and staged rollouts. The device then reports the update status in the dashboard. This needs Castmill backend support, which is the next step for the integration. See [Castmill integration](../castmill-integration.md#os-updates).
+**From Castmill.** Castmill imports the Castmill OS releases and decides which version each device runs. In the device's OS update panel you set the policy of the organization:
 
-**On the device (now).** On development images, or with support access, an update can be requested locally:
+| Policy | What devices do |
+|---|---|
+| Manual (default) | Stay on their version until you choose one |
+| Latest | Update to each new release; pre-releases only if you allow them |
+| Fixed version | Stay on the version you pick |
+
+A device can override the policy, including "update now", and its page shows the update status. Channels and staged rollouts come later. See [Castmill integration](../castmill-integration.md#os-updates).
+
+**On the device.** On development images, or with support access, an update can be requested locally:
 
 ```sh
 castmill-agent update https://example.com/castmill-os-bundle-genericx86-64.raucb 0.2.0
