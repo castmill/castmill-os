@@ -1,6 +1,6 @@
 # 11 — Roadmap
 
-Status: v0.3 · Updated 2026-11-29 · No dates: each release ships when its items are done.
+Status: v0.3 released · Updated 2026-12-06 · No dates: each release ships when its items are done.
 
 Castmill OS moves to 1.0 in releases. Each one is a GitHub pre-release that can be installed and tested; what's missing on real hardware is tracked in the [implementation status](../implementation-status.md).
 
@@ -23,7 +23,7 @@ Castmill OS moves to 1.0 in releases. Each one is a GitHub pre-release that can 
 - [x] Raspberry Pi 5 A/B updates with the firmware's tryboot ([ADR-0009](../adr/0009-raspberry-pi-tryboot.md))
 - [x] HTML-in-canvas for widgets
 
-## v0.3: managed from Castmill
+**v0.3 (managed from Castmill)**
 
 - [x] OS updates from Castmill ([ADR-0010](../adr/0010-os-updates-from-castmill.md)): release manifest, agent and bridge (Castmill OS); release import, organization policy, device override, update status on the device page (Castmill #618)
 - [x] Wi-Fi on site: on-screen setup on the status page and `castmill.conf` from a USB stick, both only while offline
@@ -32,11 +32,13 @@ Castmill OS moves to 1.0 in releases. Each one is a GitHub pre-release that can 
 - [x] Layer versions pinned (`kas/*.lock.yml`, updated with `scripts/lock-layers.py`)
 - [x] CVE report published with each release (`sbom-cve-check` on each image's SBOM)
 - [x] Castmill dashboard: set a device's location; live online status when the dashboard opens; versioned device-app files (content-hashed and `immutable`; the page that loads them is never cached)
-- [ ] Release candidates: `v0.3.0-rc.2` (first production-signed release; re-flash test devices), then `rc.4` installed by the VM through Castmill (rc.1 and rc.3 failed in CI: certificate purpose check, gmplib.org download)
+- [x] Video walls on one device, configured on site: one player across a grid of outputs ([ADR-0012](../adr/0012-video-walls.md))
+- [x] Boot-loop guard: a committed slot that keeps rebooting is rejected ([spec 05](05-reliability.md)); `castmill-agent verity` for the update handlers, the first part of dm-verity ([ADR-0011](../adr/0011-dm-verity.md))
+- [x] Releases made automatically from the commits on `main`; release candidates `v0.3.0-rc.2` (first production-signed release) to `rc.5`
 
 ## v0.4: tamper-evident system
 
-- [ ] dm-verity on the system partitions (initramfs or UKI that sets it up), erofs
+- [ ] dm-verity on the system partitions ([ADR-0011](../adr/0011-dm-verity.md)): verity images and boot setup on UEFI, then the Raspberry Pi; erofs
 - [ ] Fixes from the hardware tests on an Intel mini PC and a Raspberry Pi 5: installer, GPU and video, Pi A/B updates, display power, Wi-Fi on site, OS updates from Castmill
 - [ ] RAM, image size and boot time measured against the targets in [spec 01](01-vision-and-requirements.md)
 - [ ] Video benchmark on both platforms ([spec 06](06-display-and-media.md))
@@ -48,7 +50,7 @@ The last pre-1.0 release with new features. To be confirmed:
 - [ ] UEFI Secure Boot with signed kernel images (x86-64); disk key in the TPM, encrypted `data`
 - [ ] Pi 5 / CM5 signed boot: documentation and tooling (optional per customer)
 - [ ] Multi-output: rotation and modes set from Castmill
-- [ ] Video walls: one player across 2 to 4 outputs of a device ([ADR-0012](../adr/0012-video-walls.md)), configured on site, then from Castmill
+- [ ] Video walls configured from Castmill ([ADR-0012](../adr/0012-video-walls.md); on site since v0.3)
 - [ ] Screenshots and log upload as Castmill features
 - [ ] Raspberry Pi Imager entry; bulk provisioning
 - [ ] Staged rollouts and channels in Castmill, automatic halt on rollbacks
