@@ -34,7 +34,7 @@ Castmill OS moves to 1.0 in releases. Each one is a GitHub pre-release that can 
 - [x] Castmill dashboard: set a device's location; live online status when the dashboard opens; versioned device-app files (content-hashed and `immutable`; the page that loads them is never cached)
 - [x] Video walls on one device, configured on site: one player across a grid of outputs ([ADR-0012](../adr/0012-video-walls.md))
 - [x] Boot-loop guard: a committed slot that keeps rebooting is rejected ([spec 05](05-reliability.md)); `castmill-agent verity` for the update handlers, the first part of dm-verity ([ADR-0011](../adr/0011-dm-verity.md))
-- [x] Releases made automatically from the commits on `main`; release candidates `v0.3.0-rc.2` (first production-signed release) to `rc.5`
+- [x] Releases made automatically from the commits on `main`; release candidates `v0.3.0-rc.2` (first production-signed release) to `rc.5`. Devices flashed with an earlier or a development image trust the development key and can't update to v0.3: flash them once with a release ([Release signing](../release-signing.md))
 
 ## v0.4: tamper-evident system
 

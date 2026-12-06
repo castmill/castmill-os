@@ -29,9 +29,11 @@ A version that was rolled back isn't installed again. A network outage during th
 
 ## Reboot loops after an update
 
-A committed version can still fail later, for example when the device restarts over and over. `castmill-health` counts the boots of a version that end within 5 minutes. After 5 in a row it marks that slot bad and the device boots the other one, if that slot holds a good system. The rejected version isn't installed again.
+A committed version can still fail later, for example when the device restarts over and over. `castmill-health` counts the boots of a version that end within 5 minutes, and the boot it runs in. When four boots in a row ended that early, the health check of the fifth boot marks that slot bad and the device boots the other one, if that slot holds a good system. The rejected version isn't installed again.
 
-Switching a device off and on quickly five times looks the same and has the same effect. A boot that lasts 5 minutes resets the count.
+Power cuts look the same: after four in a row within 5 minutes of a boot, the next boot goes back to the other version. A boot that lasts 5 minutes resets the count.
+
+The count only advances when `castmill-health` runs. A committed version that fails earlier in the boot is handled by the bootloader: GRUB moves to the other slot after 3 attempts, but the Raspberry Pi's firmware keeps booting the same slot, so that Pi doesn't recover by itself ([ADR-0011](../adr/0011-dm-verity.md), decision 6).
 
 ## Who starts an update
 
