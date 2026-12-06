@@ -20,6 +20,9 @@
 //	                           checking hardware: the device schedule does this itself)
 //	castmill-agent display wall GRID OUTPUT... [--bezel H,V] | display wall clear
 //	                           combine outputs into a video wall (ADR-0012; root)
+//	castmill-agent verity open NAME DEVICE ROOT_HASH SALT DATA_BLOCKS | verity close NAME   (NAME: castmill-...)
+//	                           read-only dm-verity device over a slot, for the RAUC
+//	                           post-install handlers (ADR-0011; root); prints its node
 //	castmill-agent status      print the agent state (for support / SSH on dev images)
 //	castmill-agent version
 package main
@@ -39,6 +42,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/castmill/castmill-os/agent/internal/agent"
 	"github.com/castmill/castmill-os/agent/internal/api"
@@ -50,6 +54,7 @@ import (
 	"github.com/castmill/castmill-os/agent/internal/session"
 	"github.com/castmill/castmill-os/agent/internal/state"
 	"github.com/castmill/castmill-os/agent/internal/system"
+	"github.com/castmill/castmill-os/agent/internal/verity"
 	"github.com/castmill/castmill-os/agent/internal/wifi"
 )
 
@@ -106,6 +111,8 @@ func main() {
 		} else {
 			err = switchDisplay(fs.Arg(0), fs.Arg(1))
 		}
+	case "verity":
+		err = verityCmd(fs.Args())
 	case "version":
 		fmt.Println(agent.Version)
 	default:
@@ -117,8 +124,28 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: castmill-agent run|health [--report-only]|provision|update URL VERSION [--now]|display OUTPUT on|off|display wall GRID OUTPUT... [--bezel H,V]|display wall clear|session-config weston [LAYOUT]|players|status|version [--config FILE]")
+	fmt.Fprintln(os.Stderr, "usage: castmill-agent run|health [--report-only]|provision|update URL VERSION [--now]|display OUTPUT on|off|display wall GRID OUTPUT... [--bezel H,V]|display wall clear|session-config weston [LAYOUT]|players|verity open NAME DEVICE ROOT_HASH SALT DATA_BLOCKS|verity close NAME|status|version [--config FILE]")
 	os.Exit(2)
+}
+
+func verityCmd(args []string) error {
+	switch {
+	case len(args) == 6 && args[0] == "open":
+		blocks, err := strconv.ParseUint(args[5], 10, 64)
+		if err != nil {
+			return fmt.Errorf("data blocks: %w", err)
+		}
+		node, err := verity.Open(args[1], args[2], verity.Params{RootHash: args[3], Salt: args[4], DataBlocks: blocks})
+		if err != nil {
+			return err
+		}
+		fmt.Println(node)
+		return nil
+	case len(args) == 2 && args[0] == "close":
+		return verity.Close(args[1])
+	}
+	usage()
+	return nil
 }
 
 func fatal(log *slog.Logger, err error) {
@@ -148,17 +175,35 @@ func run(ctx context.Context, cfg *config.Agent, log *slog.Logger) error {
 	return a.Run(ctx)
 }
 
+// raucProbe asks RAUC for its status, for at most 30 s; late reports that it
+// didn't answer in that time (it's there, unlike on a device without A/B).
+func raucProbe(ctx context.Context, r rauc.Client) (late bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	_, err = r.Status(ctx)
+	return err != nil && ctx.Err() != nil, err
+}
+
 func runHealth(ctx context.Context, cfg *config.Agent, log *slog.Logger, reportOnly bool) error {
 	m, err := system.NewManager()
 	if err != nil {
 		return err
 	}
 	c := &health.Checker{Cfg: cfg, Systemd: m, Log: log, SysRoot: "/"}
+	if reportOnly {
+		// Before RAUC is asked anything (it may take its 30 s to not
+		// answer): the boot has settled whatever it says.
+		c.Settle()
+	}
 	if r, err := rauc.Connect(); err != nil {
 		log.Warn("RAUC not available; health check is report-only", "err", err)
-	} else if _, err := r.Status(ctx); err != nil {
-		log.Warn("RAUC has no slot status; health check is report-only", "err", err)
+	} else if late, err := raucProbe(ctx, r); err != nil {
 		r.Close()
+		if late && !reportOnly {
+			// Not a device without RAUC: systemd runs the check again.
+			return fmt.Errorf("RAUC doesn't answer: %w", err)
+		}
+		log.Warn("RAUC has no slot status; health check is report-only", "err", err)
 	} else {
 		defer r.Close()
 		c.RAUC = r
@@ -174,7 +219,11 @@ func runHealth(ctx context.Context, cfg *config.Agent, log *slog.Logger, reportO
 	}
 	if out.NeedReboot {
 		log.Error("rebooting into the previous slot")
-		return m.Reboot(ctx)
+		// Bounded, so an unanswered request ends in an error: systemd then
+		// runs the health check again, which asks again.
+		rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		return m.Reboot(rctx)
 	}
 	return nil
 }

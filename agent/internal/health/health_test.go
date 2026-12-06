@@ -16,15 +16,40 @@ import (
 )
 
 type fakeRAUC struct {
-	status *rauc.Status
-	marks  []string
+	status  *rauc.Status
+	marks   []string
+	markErr error // for mark-bad
+	// markGoodErr: for mark-good.
+	markGoodErr error
+	hang        bool // Status waits for its context
+	// statusErr: RAUC is down.
+	statusErr error
+	onStatus  func()
 }
 
-func (f *fakeRAUC) Status(context.Context) (*rauc.Status, error) { return f.status, nil }
+func (f *fakeRAUC) Status(ctx context.Context) (*rauc.Status, error) {
+	if f.onStatus != nil {
+		f.onStatus()
+	}
+	if f.statusErr != nil {
+		return nil, f.statusErr
+	}
+	if f.hang {
+		<-ctx.Done() // RAUC doesn't answer
+		return nil, ctx.Err()
+	}
+	return f.status, nil
+}
 func (f *fakeRAUC) Install(context.Context, string, rauc.InstallOptions, func(rauc.Progress)) error {
 	return nil
 }
 func (f *fakeRAUC) Mark(_ context.Context, st, slot string) error {
+	if f.markErr != nil && st == "bad" {
+		return f.markErr
+	}
+	if f.markGoodErr != nil && st == "good" {
+		return f.markGoodErr
+	}
 	f.marks = append(f.marks, st+":"+slot)
 	return nil
 }
@@ -140,6 +165,24 @@ func TestTrialFailRejects(t *testing.T) {
 	}
 }
 
+// The slot of an update that is only "installed" booted: activated without
+// the agent recording it. Still a trial.
+func TestUnrecordedActivationIsATrial(t *testing.T) {
+	e := newEnv(t)
+	if err := state.SaveUpdate(filepath.Join(e.cfg.StateDir(), "update.json"),
+		state.Update{State: api.UpdateInstalled, Version: "0.2.0", TargetSlot: "B"}); err != nil {
+		t.Fatal(err)
+	}
+	e.runtime(func(r *state.Runtime) { r.Outputs = nil })
+	out, err := e.check.Run(context.Background(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.Report.Trial || !out.NeedReboot || out.Report.Committed {
+		t.Fatalf("unexpected outcome: %+v", out.Report)
+	}
+}
+
 func TestTrialBackendFaultRejects(t *testing.T) {
 	e := newEnv(t)
 	e.trial("B")
@@ -187,7 +230,8 @@ func TestCommittedSlotNeverRejected(t *testing.T) {
 
 func TestFallbackAfterFailedBootMarksOtherBad(t *testing.T) {
 	e := newEnv(t)
-	e.trial("A") // A was activated, but the bootloader fell back to B
+	e.trial("A")                                   // A was activated, but the bootloader fell back to B
+	e.rauc.status.Slots[0].BundleVersion = "0.2.0" // what trial() installed there
 	out, _ := e.check.Run(context.Background(), false)
 	if out.Report.Trial || out.NeedReboot {
 		t.Fatalf("unexpected: %+v", out.Report)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -25,6 +26,7 @@ type fakeDevice struct {
 	installs   int
 	reboots    int
 	marks      []string
+	bad        map[string]bool // bootname -> marked bad
 }
 
 func (f *fakeDevice) other() string {
@@ -40,6 +42,10 @@ func (f *fakeDevice) Status(context.Context) (*rauc.Status, error) {
 		s := rauc.Slot{Name: "rootfs." + string(rune('0'+i)), Class: "rootfs", Bootname: b, State: "inactive", BundleVersion: f.versions[b]}
 		if b == f.booted {
 			s.State = "booted"
+		}
+		s.BootStatus = "good"
+		if f.bad[b] {
+			s.BootStatus = "bad"
 		}
 		st.Slots = append(st.Slots, s)
 	}
@@ -62,6 +68,15 @@ func (f *fakeDevice) Mark(_ context.Context, st, slot string) error {
 	f.marks = append(f.marks, st+":"+slot)
 	if st == "active" && slot == "other" {
 		f.primary = f.other()
+	}
+	if st == "bad" && slot == "booted" {
+		if f.bad == nil {
+			f.bad = map[string]bool{}
+		}
+		f.bad[f.booted] = true
+	}
+	if st == "good" && slot == "booted" {
+		delete(f.bad, f.booted)
 	}
 	return nil
 }
@@ -186,6 +201,112 @@ func TestRollbackNotRetried(t *testing.T) {
 	}
 }
 
+// A rolled-back version stays rejected after other versions were installed
+// and the agent restarted.
+func TestRejectedVersionRemembered(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "00:00", End: "00:00"}} // always
+	u := h.boot()
+	bad := &api.Desired{Version: "v-from-bad", BundleURL: "bad"}
+	u.SetDesired(bad)
+	step(t, u)
+	step(t, u)
+	h.health("B", false, "fail")
+	h.dev.booted = "A"
+	u = h.boot()
+	// Another version installs (and waits for activation), then the backend
+	// offers the bad one again.
+	u.SetDesired(&api.Desired{Version: "v-from-other", BundleURL: "other"})
+	h.pol.Windows = nil
+	step(t, u)
+	if u.Status().State != api.UpdateInstalled {
+		t.Fatalf("other version: %+v", u.Status())
+	}
+	u = h.boot()
+	u.SetDesired(bad)
+	step(t, u)
+	if h.dev.installs != 2 {
+		t.Fatalf("a rejected version was installed again (%d installs)", h.dev.installs)
+	}
+}
+
+// While the health check is rejecting the booted slot, nothing is installed.
+func TestHoldBlocksUpdates(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "00:00", End: "00:00"}} // always
+	u := h.boot()
+	hold := true
+	u.Hold = func() (bool, func()) { return hold, func() {} }
+	u.SetDesired(&api.Desired{Version: "v-from-url1", BundleURL: "url1"})
+	step(t, u)
+	if h.dev.installs != 0 {
+		t.Fatal("installed while held")
+	}
+	hold = false
+	step(t, u)
+	if h.dev.installs != 1 {
+		t.Fatalf("installs %d", h.dev.installs)
+	}
+}
+
+// A pending update superseded by a version that isn't installed (here one
+// that rolled back before) keeps its state: its slot holds an untried update.
+func TestSupersededPendingUpdateKeepsItsState(t *testing.T) {
+	h := newHarness(t)
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v-from-url1", BundleURL: "url1"})
+	step(t, u)
+	u.set(func(s *state.Update) { s.Rejected = []string{"v-bad"} })
+	u.SetDesired(&api.Desired{Version: "v-bad", BundleURL: "bad"})
+	step(t, u)
+	if s := u.Status(); s.State != api.UpdateInstalled || s.Version != "v-from-url1" || h.dev.installs != 1 {
+		t.Fatalf("%+v, installs %d", s, h.dev.installs)
+	}
+}
+
+// The update passed its trial and was committed, then the health check's
+// boot-loop guard rejected its slot and the old one booted.
+func TestRejectedAfterCommitNotRetried(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "00:00", End: "00:00"}} // always
+	u := h.boot()
+	desired := &api.Desired{Version: "v-from-loops", BundleURL: "loops"}
+	u.SetDesired(desired)
+	step(t, u)
+	step(t, u)
+	h.dev.booted = "B"
+	h.health("B", true, "pass")
+	u = h.boot()
+	u.MarkReported()
+	if s := u.Status().State; s != api.UpdateIdle {
+		t.Fatalf("after commit: %s", s)
+	}
+	// An unrelated reboot of the committed slot changes nothing.
+	u = h.boot()
+	if s := u.Status().State; s != api.UpdateIdle {
+		t.Fatalf("after a reboot: %s", s)
+	}
+
+	_ = h.dev.Mark(context.Background(), "bad", "booted")
+	h.dev.booted = "A"
+	u = h.boot()
+	if s := u.Status(); s.State != api.UpdateRolledBack || s.LastError == "" {
+		t.Fatalf("expected rolled_back with reason, got %+v", s)
+	}
+	u.SetDesired(desired)
+	step(t, u)
+	if h.dev.installs != 1 {
+		t.Fatal("a rejected version was installed again")
+	}
+	// Still skipped after another restart of the agent.
+	u = h.boot()
+	u.SetDesired(desired)
+	step(t, u)
+	if h.dev.installs != 1 {
+		t.Fatal("a rejected version was installed again after a restart")
+	}
+}
+
 func TestInterruptedInstallRestarts(t *testing.T) {
 	h := newHarness(t)
 	u := h.boot()
@@ -235,5 +356,128 @@ func TestPinnedAndApplyNow(t *testing.T) {
 	step(t, u)
 	if h.dev.reboots != 1 {
 		t.Fatal("apply-now did not reboot")
+	}
+}
+
+// downRAUC doesn't answer status requests while down is set.
+type downRAUC struct {
+	rauc.Client
+	down bool
+}
+
+func (d *downRAUC) Status(ctx context.Context) (*rauc.Status, error) {
+	if d.down {
+		return nil, errors.New("no answer")
+	}
+	return d.Client.Status(ctx)
+}
+
+// RAUC doesn't answer when the agent starts after a slot was rejected: the
+// rejection is recorded once it does, and nothing is installed before that.
+func TestRejectionRecordedOnceRAUCAnswers(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "00:00", End: "00:00"}} // always
+	u := h.boot()
+	desired := &api.Desired{Version: "v-from-loops", BundleURL: "loops"}
+	u.SetDesired(desired)
+	step(t, u)
+	step(t, u)
+	h.dev.booted = "B"
+	h.health("B", true, "pass")
+	u = h.boot()
+	u.MarkReported()
+	_ = h.dev.Mark(context.Background(), "bad", "booted")
+	h.dev.booted = "A"
+
+	r := &downRAUC{Client: h.dev, down: true}
+	u = &Updater{RAUC: r, Rebooter: h.dev, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		StatePath: filepath.Join(h.dir, "update.json"), HealthPath: filepath.Join(h.dir, "health.json"),
+		Policy: func() maintenance.Policy { return h.pol }, Now: func() time.Time { return h.now }}
+	if err := u.Resume(context.Background()); err == nil {
+		t.Fatal("no error")
+	}
+	u.SetDesired(desired)
+	if err := u.Step(context.Background()); err == nil || h.dev.installs != 1 {
+		t.Fatalf("err %v, installs %d", err, h.dev.installs)
+	}
+	r.down = false
+	step(t, u)
+	if s := u.Status(); s.State != api.UpdateRolledBack || h.dev.installs != 1 {
+		t.Fatalf("%+v, installs %d", s, h.dev.installs)
+	}
+}
+
+// The "installing" state can't be saved: nothing is installed (the health
+// check relies on reading it) and the state stays as it was.
+func TestNoInstallWithoutTheSavedState(t *testing.T) {
+	h := newHarness(t)
+	u := h.boot()
+	if err := os.WriteFile(filepath.Join(h.dir, "file"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	u.StatePath = filepath.Join(h.dir, "file", "update.json")
+	u.SetDesired(&api.Desired{Version: "v-from-url1", BundleURL: "url1"})
+	if err := u.Step(context.Background()); err == nil || h.dev.installs != 0 || u.Status().State != api.UpdateIdle {
+		t.Fatalf("err %v, installs %d, state %s", err, h.dev.installs, u.Status().State)
+	}
+}
+
+// The booted slot is marked bad (rejected, the reboot didn't happen yet):
+// nothing is installed into the other one, which boots next.
+func TestNoInstallWhileTheBootedSlotIsBad(t *testing.T) {
+	h := newHarness(t)
+	u := h.boot()
+	_ = h.dev.Mark(context.Background(), "bad", "booted")
+	u.SetDesired(&api.Desired{Version: "v-from-url1", BundleURL: "url1"})
+	step(t, u)
+	if h.dev.installs != 0 {
+		t.Fatal("installed into the fallback slot")
+	}
+	_ = h.dev.Mark(context.Background(), "good", "booted")
+	step(t, u)
+	if h.dev.installs != 1 {
+		t.Fatalf("installs %d", h.dev.installs)
+	}
+}
+
+// RAUC switched slots but the agent never recorded the activation (a power
+// cut right then): the update is still on trial.
+func TestUnrecordedActivationIsATrial(t *testing.T) {
+	h := newHarness(t)
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v-from-url1", BundleURL: "url1"})
+	step(t, u)
+	if s := u.Status().State; s != api.UpdateInstalled {
+		t.Fatalf("after install: %s", s)
+	}
+	h.dev.primary, h.dev.booted = "B", "B"
+	u = h.boot()
+	if s := u.Status().State; s != api.UpdateActivating {
+		t.Fatalf("booted the installed slot: %s", s)
+	}
+	h.health("B", true, "pass")
+	u.RefreshCommit("B")
+	if s := u.Status().State; s != api.UpdateRunning {
+		t.Fatalf("after commit: %s", s)
+	}
+}
+
+// When the hold's lock is released, "installing" is already saved and RAUC
+// hasn't been asked yet: the health check, which takes the lock before it
+// reads the state, can't miss an installation.
+func TestInstallingIsSavedUnderTheHoldLock(t *testing.T) {
+	h := newHarness(t)
+	u := h.boot()
+	var saved string
+	installs := -1
+	u.Hold = func() (bool, func()) {
+		return false, func() {
+			saved, installs = state.LoadUpdate(u.StatePath).State, h.dev.installs
+		}
+	}
+	u.SetDesired(&api.Desired{Version: "v-from-url1", BundleURL: "url1"})
+	step(t, u)
+	if saved != api.UpdateInstalling || installs != 0 || h.dev.installs != 1 {
+		t.Fatalf("at release: state %q, installs %d; installs after %d", saved, installs, h.dev.installs)
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -101,12 +102,8 @@ func (n *NM) obj(path dbus.ObjectPath) dbus.BusObject { return n.conn.Object(nmS
 
 // Online implements Client.
 func (n *NM) Online(ctx context.Context) (bool, error) {
-	v, err := n.obj(nmPath).GetProperty(nmIface + ".Connectivity")
-	if err != nil {
-		return false, err
-	}
-	c, _ := v.Value().(uint32)
-	return c == connectivityFull, nil
+	c, err := prop[uint32](ctx, n.obj(nmPath), nmIface+".Connectivity")
+	return c == connectivityFull, err
 }
 
 func (n *NM) wifiDevice(ctx context.Context) (dbus.ObjectPath, error) {
@@ -115,9 +112,8 @@ func (n *NM) wifiDevice(ctx context.Context) (dbus.ObjectPath, error) {
 		return "", err
 	}
 	for _, d := range devices {
-		v, err := n.obj(d).GetProperty(deviceIface + ".DeviceType")
-		if err == nil {
-			if t, _ := v.Value().(uint32); t == deviceTypeWiFi {
+		if t, err := prop[uint32](ctx, n.obj(d), deviceIface+".DeviceType"); err == nil {
+			if t == deviceTypeWiFi {
 				return d, nil
 			}
 		}
@@ -131,19 +127,19 @@ func (n *NM) Current(ctx context.Context) (*Network, error) {
 	if err != nil {
 		return nil, err
 	}
-	ap, err := prop[dbus.ObjectPath](n.obj(dev), wirelessIface+".ActiveAccessPoint")
+	ap, err := prop[dbus.ObjectPath](ctx, n.obj(dev), wirelessIface+".ActiveAccessPoint")
 	if err != nil || ap == "" || ap == "/" {
 		return nil, nil
 	}
 	o := n.obj(ap)
-	ssid, err := prop[[]byte](o, apIface+".Ssid")
+	ssid, err := prop[[]byte](ctx, o, apIface+".Ssid")
 	if err != nil || len(ssid) == 0 {
 		return nil, nil
 	}
-	strength, _ := prop[byte](o, apIface+".Strength")
-	flags, _ := prop[uint32](o, apIface+".Flags")
-	wpa, _ := prop[uint32](o, apIface+".WpaFlags")
-	rsn, _ := prop[uint32](o, apIface+".RsnFlags")
+	strength, _ := prop[byte](ctx, o, apIface+".Strength")
+	flags, _ := prop[uint32](ctx, o, apIface+".Flags")
+	wpa, _ := prop[uint32](ctx, o, apIface+".WpaFlags")
+	rsn, _ := prop[uint32](ctx, o, apIface+".RsnFlags")
 	return &Network{SSID: string(ssid), Signal: int(strength),
 		Secure: flags&1 != 0 || wpa != 0 || rsn != 0, Active: true}, nil
 }
@@ -165,28 +161,28 @@ func (n *NM) Scan(ctx context.Context) ([]Network, error) {
 	if err := n.obj(dev).CallWithContext(ctx, wirelessIface+".GetAllAccessPoints", 0).Store(&aps); err != nil {
 		return nil, err
 	}
-	var active dbus.ObjectPath
-	if v, err := n.obj(dev).GetProperty(wirelessIface + ".ActiveAccessPoint"); err == nil {
-		active, _ = v.Value().(dbus.ObjectPath)
-	}
+	active, _ := prop[dbus.ObjectPath](ctx, n.obj(dev), wirelessIface+".ActiveAccessPoint")
 	var list []accessPoint
 	for _, ap := range aps {
 		o := n.obj(ap)
-		ssid, _ := prop[[]byte](o, apIface+".Ssid")
-		strength, _ := prop[byte](o, apIface+".Strength")
-		flags, _ := prop[uint32](o, apIface+".Flags")
-		wpa, _ := prop[uint32](o, apIface+".WpaFlags")
-		rsn, _ := prop[uint32](o, apIface+".RsnFlags")
+		ssid, _ := prop[[]byte](ctx, o, apIface+".Ssid")
+		strength, _ := prop[byte](ctx, o, apIface+".Strength")
+		flags, _ := prop[uint32](ctx, o, apIface+".Flags")
+		wpa, _ := prop[uint32](ctx, o, apIface+".WpaFlags")
+		rsn, _ := prop[uint32](ctx, o, apIface+".RsnFlags")
 		list = append(list, accessPoint{ssid: string(ssid), strength: int(strength),
 			secure: flags&1 != 0 || wpa != 0 || rsn != 0, active: ap == active})
 	}
 	return networks(list), nil
 }
 
-func prop[T any](o dbus.BusObject, name string) (T, error) {
+// prop reads the property name ("interface.Property"). Not GetProperty: it
+// takes no context, so an unanswered request couldn't be cancelled.
+func prop[T any](ctx context.Context, o dbus.BusObject, name string) (T, error) {
 	var zero T
-	v, err := o.GetProperty(name)
-	if err != nil {
+	i := strings.LastIndexByte(name, '.')
+	var v dbus.Variant
+	if err := o.CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0, name[:i], name[i+1:]).Store(&v); err != nil {
 		return zero, err
 	}
 	t, ok := v.Value().(T)
@@ -282,7 +278,10 @@ func (n *NM) Join(ctx context.Context, ssid, psk string, hidden bool) error {
 	}
 	if err := n.waitActivated(ctx, active); err != nil {
 		// Keep the previous network; drop the one that doesn't work.
-		_ = n.obj(conn).CallWithContext(context.Background(), connIface+".Delete", 0).Err
+		// Also when ctx is done (the agent stopping), but not for ever.
+		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		_ = n.obj(conn).CallWithContext(dctx, connIface+".Delete", 0).Err
+		cancel()
 		return fmt.Errorf("couldn't join %q (wrong password, or out of range?)", ssid)
 	}
 	for _, o := range old {
@@ -297,7 +296,7 @@ func (n *NM) waitActivated(ctx context.Context, active dbus.ObjectPath) error {
 	ctx, cancel := context.WithTimeout(ctx, joinTimeout)
 	defer cancel()
 	for {
-		state, err := prop[uint32](n.obj(active), activeIface+".State")
+		state, err := prop[uint32](ctx, n.obj(active), activeIface+".State")
 		switch {
 		case err != nil:
 			return err // the active connection is gone: activation failed

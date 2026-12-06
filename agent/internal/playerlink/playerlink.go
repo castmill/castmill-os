@@ -81,8 +81,11 @@ type Server struct {
 	mu      sync.Mutex
 	ln      net.Listener
 	byOut   map[string]*conn
-	frames  map[string]time.Time
-	state   PlayerState
+	conns   map[*conn]struct{}
+	// Connections being handled and calls being answered.
+	wg     sync.WaitGroup
+	frames map[string]time.Time
+	state  PlayerState
 }
 
 // Listen creates the socket at path (mode 0660; the directory restricts access
@@ -97,27 +100,39 @@ func Listen(path string, handler Handler, log *slog.Logger) (*Server, error) {
 		ln.Close()
 		return nil, err
 	}
-	return &Server{log: log, handler: handler, ln: ln, byOut: map[string]*conn{}, frames: map[string]time.Time{}}, nil
+	return &Server{log: log, handler: handler, ln: ln, byOut: map[string]*conn{}, conns: map[*conn]struct{}{}, frames: map[string]time.Time{}}, nil
 }
 
-// Serve accepts connections until ctx is done.
+// Serve accepts connections until ctx is done. It then closes them and
+// returns once the calls being answered have ended.
 func (s *Server) Serve(ctx context.Context) {
 	go func() { <-ctx.Done(); s.ln.Close() }()
-	for {
-		c, err := s.ln.Accept()
+	for ctx.Err() == nil {
+		nc, err := s.ln.Accept()
 		if err != nil {
-			if ctx.Err() != nil {
-				return
+			if ctx.Err() == nil {
+				s.log.Warn("player socket accept", "err", err)
+				time.Sleep(time.Second)
 			}
-			s.log.Warn("player socket accept", "err", err)
-			time.Sleep(time.Second)
 			continue
 		}
-		go s.handle(ctx, &conn{c: c})
+		c := &conn{c: nc}
+		s.mu.Lock()
+		s.conns[c] = struct{}{}
+		s.mu.Unlock()
+		s.wg.Add(1)
+		go s.handle(ctx, c)
 	}
+	s.mu.Lock()
+	for c := range s.conns {
+		c.c.Close()
+	}
+	s.mu.Unlock()
+	s.wg.Wait()
 }
 
 func (s *Server) handle(ctx context.Context, c *conn) {
+	defer s.wg.Done()
 	defer c.c.Close()
 	sc := bufio.NewScanner(c.c)
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
@@ -130,6 +145,7 @@ func (s *Server) handle(ctx context.Context, c *conn) {
 		s.dispatch(ctx, c, m)
 	}
 	s.mu.Lock()
+	delete(s.conns, c)
 	if c.output != "" && s.byOut[c.output] == c {
 		delete(s.byOut, c.output)
 		s.log.Info("player disconnected", "output", c.output)
@@ -165,7 +181,9 @@ func (s *Server) dispatch(ctx context.Context, c *conn, m msg) {
 			_ = c.send(msg{Type: "reply", ID: m.ID, Error: "say hello first"})
 			return
 		}
+		s.wg.Add(1)
 		go func() {
+			defer s.wg.Done()
 			cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
 			data, err := s.handler(cctx, c.output, m.Method, m.Args)

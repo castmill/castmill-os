@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -42,16 +43,21 @@ type Updater struct {
 	// trust); ActivatePolicy/InstalledAt are filled in by the updater.
 	Policy      func() maintenance.Policy
 	InstallOpts func() rauc.InstallOptions
+	// Hold reports whether installations must wait (the health check is
+	// rejecting the booted slot and needs the other one untouched). It also
+	// keeps the health check from deciding until release is called, once
+	// the installation shows in the saved state.
+	Hold func() (held bool, release func())
 	// OnChange is called after every state change (to report to the backend).
 	OnChange func(api.UpdateStatus)
 	Now      func() time.Time
 
-	mu       sync.Mutex
-	st       state.Update
-	desired  *api.Desired
-	progress int
-	// failed remembers versions that rolled back, so they aren't retried.
-	failed map[string]bool
+	mu sync.Mutex
+	// loaded: the state was read; resumed: Resume has finished.
+	loaded, resumed bool
+	st              state.Update
+	desired         *api.Desired
+	progress        int
 	// Back-off after failed installs.
 	nextAttempt time.Time
 	backoff     time.Duration
@@ -64,18 +70,28 @@ func (u *Updater) now() time.Time {
 	return time.Now()
 }
 
+// raucTimeout bounds RAUC's status answers (not an installation or the
+// activation, which mustn't be given up on): an unanswered
+// request is an error, tried again by the next step.
+const raucTimeout = 30 * time.Second
+
 // Resume loads the persisted state after a (re)boot and resolves the outcome
-// of an activation. Call once at start-up.
+// of an activation. Call once at start-up; if RAUC doesn't answer then, Step
+// calls it again until it does, and installs nothing before that.
 func (u *Updater) Resume(ctx context.Context) error {
 	u.mu.Lock()
-	u.st = state.LoadUpdate(u.StatePath)
-	u.failed = map[string]bool{}
-	if u.st.State == api.UpdateRolledBack {
-		u.failed[u.st.Version] = true
+	if !u.loaded {
+		u.loaded = true
+		u.st = state.LoadUpdate(u.StatePath)
+		if u.st.State == api.UpdateRolledBack && !slices.Contains(u.st.Rejected, u.st.Version) {
+			u.st.Rejected = append(u.st.Rejected, u.st.Version) // state saved before the list existed
+		}
 	}
 	u.mu.Unlock()
 
-	st, err := u.RAUC.Status(ctx)
+	sctx, cancel := context.WithTimeout(ctx, raucTimeout)
+	st, err := u.RAUC.Status(sctx)
+	cancel()
 	if err != nil {
 		return err
 	}
@@ -89,7 +105,12 @@ func (u *Updater) Resume(ctx context.Context) error {
 		// incomplete. Start again from idle.
 		u.set(func(s *state.Update) { s.State, s.LastError = api.UpdateIdle, "installation interrupted" })
 	case api.UpdateInstalled:
-		if o := st.Other(); o == nil || o.BundleVersion != u.get().Version {
+		if booted.Bootname == u.get().TargetSlot {
+			// Activated without it being recorded (power was cut right
+			// then): it's on trial, the health check treats it the same.
+			u.set(func(s *state.Update) { s.State, s.ActivatedAt = api.UpdateActivating, u.now().UTC() })
+			u.RefreshCommit(booted.Bootname)
+		} else if o := st.Other(); o == nil || o.BundleVersion != u.get().Version {
 			u.set(func(s *state.Update) { s.State = api.UpdateIdle })
 		}
 	case api.UpdateActivating:
@@ -106,14 +127,32 @@ func (u *Updater) Resume(ctx context.Context) error {
 			if err := config.ReadJSON(u.HealthPath, &rep); err == nil && rep.Slot == cur.TargetSlot && rep.Result == "fail" {
 				reason = "health check failed: " + summarize(rep.Checks)
 			}
-			u.mu.Lock()
-			u.failed[cur.Version] = true
-			u.mu.Unlock()
-			u.set(func(s *state.Update) { s.State, s.LastError, s.Reported = api.UpdateRolledBack, reason, false })
-			u.Log.Error("update rolled back", "version", cur.Version, "reason", reason)
+			u.rollBack(reason)
+		}
+	case api.UpdateRunning, api.UpdateIdle:
+		// The update was committed, then its slot was rejected later (the
+		// health check's boot-loop guard) and the old one booted: don't
+		// install that version again either.
+		cur := u.get()
+		o := st.Other()
+		if !cur.ActivatedAt.IsZero() && o != nil && o.Bootname == cur.TargetSlot && booted.Bootname != cur.TargetSlot &&
+			o.BootStatus == "bad" && o.BundleVersion == cur.Version {
+			reason := "rejected after it was committed (boot loop)"
+			u.rollBack(reason)
 		}
 	}
+	u.mu.Lock()
+	u.resumed = true
+	u.mu.Unlock()
 	return nil
+}
+
+// rollBack records that the current version rolled back: it's never
+// installed again automatically, even after other versions were tried.
+func (u *Updater) rollBack(reason string) {
+	v := u.get().Version
+	u.set(func(s *state.Update) { s.Reject(reason) })
+	u.Log.Error("update rolled back", "version", v, "reason", reason)
 }
 
 // RefreshCommit checks whether a pending trial boot has been committed by
@@ -183,9 +222,42 @@ func (u *Updater) set(f func(*state.Update)) {
 	}
 }
 
+// begin saves that target is being installed, unless installations are on
+// hold (nil error, false) or the state can't be saved: the health check
+// relies on reading it before it rejects the booted slot.
+func (u *Updater) begin(st state.Update) (bool, error) {
+	if u.Hold != nil {
+		held, release := u.Hold()
+		defer release()
+		if held {
+			return false, nil
+		}
+	}
+	if err := state.SaveUpdate(u.StatePath, st); err != nil {
+		return false, fmt.Errorf("saving update state: %w", err)
+	}
+	u.mu.Lock()
+	u.st, u.progress = st, 0
+	u.mu.Unlock()
+	if u.OnChange != nil {
+		u.OnChange(u.Status())
+	}
+	return true, nil
+}
+
 // Step performs at most one action (install or activate). It blocks while
 // installing.
 func (u *Updater) Step(ctx context.Context) error {
+	u.mu.Lock()
+	resumed := u.resumed
+	u.mu.Unlock()
+	if !resumed {
+		// RAUC didn't answer at start-up: the outcome of the last update
+		// (a rollback, a rejected version) isn't known yet.
+		if err := u.Resume(ctx); err != nil {
+			return err
+		}
+	}
 	u.mu.Lock()
 	d := u.desired
 	u.mu.Unlock()
@@ -195,18 +267,20 @@ func (u *Updater) Step(ctx context.Context) error {
 	case api.UpdateActivating, api.UpdateRunning:
 		return nil // waiting for the reboot / health check / report
 	case api.UpdateInstalled:
-		if d != nil && d.Version != "" && d.Version != cur.Version {
-			// Superseded before activation: install the newer one.
-			u.set(func(s *state.Update) { s.State = api.UpdateIdle })
-			return u.Step(ctx)
+		if d == nil || d.Version == "" || d.Version == cur.Version {
+			return u.maybeActivate(ctx)
 		}
-		return u.maybeActivate(ctx)
+		// Superseded before activation: the desired version is installed
+		// over it below. Until that starts the state stays, so the slot
+		// still counts as holding an untried update.
 	}
 
 	if d == nil || d.Version == "" || d.Pinned {
 		return nil
 	}
-	st, err := u.RAUC.Status(ctx)
+	sctx, cancel := context.WithTimeout(ctx, raucTimeout)
+	st, err := u.RAUC.Status(sctx)
+	cancel()
 	if err != nil {
 		return err
 	}
@@ -217,10 +291,14 @@ func (u *Updater) Step(ctx context.Context) error {
 	if d.Version == booted.BundleVersion {
 		return nil
 	}
-	u.mu.Lock()
-	skip := u.failed[d.Version]
-	u.mu.Unlock()
-	if skip {
+	if booted.BootStatus == "bad" {
+		// Rejected by the health check and still running (the reboot didn't
+		// happen, or mark-bad was cut short): the other slot is the one
+		// that boots next. The health check marks this one good again if
+		// it's kept.
+		return nil
+	}
+	if slices.Contains(cur.Rejected, d.Version) {
 		return nil // rolled back before; the backend must offer a different version
 	}
 	if d.BundleURL == "" {
@@ -245,14 +323,12 @@ func (u *Updater) Step(ctx context.Context) error {
 }
 
 func (u *Updater) install(ctx context.Context, d *api.Desired, from, target string) error {
+	if ok, err := u.begin(state.Update{State: api.UpdateInstalling, Version: d.Version, BundleURL: d.BundleURL,
+		ActivatePolicy: d.ActivatePolicy, Security: d.Security, TargetSlot: target, FromVersion: from,
+		Rejected: u.get().Rejected}); !ok {
+		return err
+	}
 	u.Log.Info("installing update", "version", d.Version, "url", d.BundleURL, "slot", target)
-	u.mu.Lock()
-	u.progress = 0
-	u.mu.Unlock()
-	u.set(func(s *state.Update) {
-		*s = state.Update{State: api.UpdateInstalling, Version: d.Version, BundleURL: d.BundleURL,
-			ActivatePolicy: d.ActivatePolicy, Security: d.Security, TargetSlot: target, FromVersion: from}
-	})
 	var opts rauc.InstallOptions
 	if u.InstallOpts != nil {
 		opts = u.InstallOpts()
@@ -294,6 +370,8 @@ func (u *Updater) maybeActivate(ctx context.Context) error {
 		return errors.New("cannot activate: reboot not available")
 	}
 	u.Log.Info("activating update", "version", cur.Version, "reason", dec.Reason)
+	// No deadline: if RAUC switched slots but the answer was given up on,
+	// the state would say "installed" with the new slot about to boot.
 	if err := u.RAUC.Mark(ctx, "active", "other"); err != nil {
 		u.set(func(s *state.Update) { s.LastError = err.Error() })
 		return err

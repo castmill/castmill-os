@@ -7,6 +7,7 @@
 package state
 
 import (
+	"slices"
 	"time"
 
 	"github.com/castmill/castmill-os/agent/internal/api"
@@ -87,6 +88,25 @@ type Update struct {
 	// Reported is set once the final outcome (running / rolled back) has been
 	// acknowledged by the backend.
 	Reported bool `json:"reported,omitempty"`
+	// Rejected lists the versions that rolled back (oldest first), so they
+	// aren't installed again whatever was tried since.
+	Rejected []string `json:"rejected,omitempty"`
+}
+
+// maxRejected bounds the rejected versions kept; the backend offers newer
+// ones anyway.
+const maxRejected = 10
+
+// Reject records that the current version rolled back: it's never installed
+// again automatically, even after other versions were tried.
+func (u *Update) Reject(reason string) {
+	u.State, u.LastError, u.Reported = api.UpdateRolledBack, reason, false
+	if !slices.Contains(u.Rejected, u.Version) {
+		u.Rejected = append(u.Rejected, u.Version)
+		if len(u.Rejected) > maxRejected {
+			u.Rejected = u.Rejected[len(u.Rejected)-maxRejected:]
+		}
+	}
 }
 
 // LoadUpdate reads the update state; missing file returns an idle state.
