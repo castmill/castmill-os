@@ -13,6 +13,7 @@ ExecStart=/usr/libexec/castmill/castmill-data-setup
 # Growing the partition and writing the filesystem make udev look at the
 # device again. Wait for that before data.mount: otherwise systemd unmounts
 # /data right after mounting it, and what was waiting for /data (the agent,
-# the display session) isn't started in that boot.
-ExecStartPost=/usr/bin/udevadm settle --timeout=10
+# the display session) isn't started in that boot. "-": a timeout (another
+# device that udev is slow with) must not keep /data from being mounted.
+ExecStartPost=-/usr/bin/udevadm settle --timeout=10
 TimeoutSec=15min
