@@ -26,8 +26,10 @@ local_conf_header:
   castmill-x86-64: |
     EFI_PROVIDER = "grub-efi"
     CASTMILL_KERNEL_CMDLINE = "quiet panic=10 console=tty0 console=ttyS0,115200"
-    # GPU and Wi-Fi firmware for the reference mini PCs.
+    # GPU and Wi-Fi firmware for the reference mini PCs. The Wi-Fi drivers
+    # are enabled in recipes-kernel/linux/files/castmill-x86.cfg.
     CASTMILL_FIRMWARE = "linux-firmware-i915 linux-firmware-iwlwifi linux-firmware-ibt linux-firmware-rtl8168"
+    CASTMILL_FIRMWARE += "linux-firmware-rtl8821 linux-firmware-rtl8822 linux-firmware-rtl8851 linux-firmware-rtl8852"
     # Hardware video decoding for Intel GPUs from Broadwell (Gen 8) on:
     # H.264, HEVC, VP9, AV1 (depending on the GPU). Chromium uses it through
     # VA-API (libva).

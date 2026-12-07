@@ -1,8 +1,10 @@
 [Unit]
 Description=Castmill device agent
 Documentation=https://github.com/castmill/castmill-os/blob/main/docs/specs/07-device-management.md
-Wants=network-online.target
-After=network-online.target castmill-provision.service rauc.service dbus.service
+# Not after network-online.target: the agent connects by itself when the
+# network comes up, and the display session starts after the agent. Offline,
+# waiting for the network kept the screens dark for two minutes.
+After=castmill-provision.service rauc.service dbus.service
 RequiresMountsFor=/data
 
 [Service]
