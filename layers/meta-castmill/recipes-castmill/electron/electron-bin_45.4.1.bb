@@ -40,7 +40,16 @@ do_install() {
     chmod 0755 ${D}${libdir}/electron/electron ${D}${libdir}/electron/chrome_crashpad_handler
 }
 
+# The prebuilt x86-64 binaries ask for the dynamic loader in /lib64 (the path
+# of the x86-64 ABI); this image has it in ${base_libdir}. Without the link
+# the kernel can't start them ("electron: not found"). arm64 uses /lib.
+do_install:append:x86-64() {
+    install -d ${D}/lib64
+    ln -s ..${base_libdir}/ld-linux-x86-64.so.2 ${D}/lib64/ld-linux-x86-64.so.2
+}
+
 FILES:${PN} = "${libdir}/electron"
+FILES:${PN}:append:x86-64 = " /lib64"
 # Bundled private libraries (FFmpeg, SwiftShader, Vulkan loader).
 PRIVATE_LIBS = "libffmpeg.so libvk_swiftshader.so libvulkan.so.1"
 INSANE_SKIP:${PN} = "already-stripped ldflags dev-so file-rdeps libdir"
