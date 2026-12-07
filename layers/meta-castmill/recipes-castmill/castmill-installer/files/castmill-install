@@ -33,7 +33,8 @@ say() { echo "$*"; }
 power_off() {
     sync
     umount "$TARGET" "$PAYLOAD" 2>/dev/null
-    poweroff -f
+    # BusyBox has no poweroff applet here; the kernel powers off on SysRq "o".
+    echo o >/proc/sysrq-trigger
     while :; do sleep 60; done # PID 1 must never exit
 }
 
@@ -164,7 +165,9 @@ WRITING=1
 set -- $(cat "/sys/block/$DISK/stat")
 written0=$7
 rm -f /run/zstd-failed
-(zstd -dcq "$IMAGE" || touch /run/zstd-failed) | dd of="/dev/$DISK" bs=4M conv=fsync 2>/run/dd.log &
+# No conv=fsync: BusyBox's dd is built without conv= here. The sync below
+# flushes the disk.
+(zstd -dcq "$IMAGE" || touch /run/zstd-failed) | dd of="/dev/$DISK" bs=4M 2>/run/dd.log &
 pid=$!
 while kill -0 $pid 2>/dev/null; do
     # shellcheck disable=SC2046
