@@ -216,7 +216,7 @@ func TestDisplaysFromCastmill(t *testing.T) {
 	rep = p.call("displays")["data"].(map[string]any)
 	errs := rep["errors"].([]any)
 	if len(rep["walls"].([]any)) != 1 || rep["revision"] != float64(1) || rep["trial"] == true ||
-		len(errs) != 1 || !strings.Contains(errs[0].(string), "Virtual-2") {
+		rep["undone"] != float64(2) || len(errs) != 1 || !strings.Contains(errs[0].(string), "Virtual-2") {
 		t.Fatalf("after the revert: %v", rep)
 	}
 	if r := p.callArgs("set_displays", map[string]any{"host": host, "revision": 2, "walls": []any{}}); r["ok"] == true {
@@ -378,4 +378,29 @@ func TestDisplayUndoRestartsFailedSession(t *testing.T) {
 		_, err := os.Stat(trialFile)
 		return os.IsNotExist(err)
 	})
+}
+
+// A trial file that can't be read: there was a trial, but not what to go
+// back to. No layout is taken, and the file stays.
+func TestDisplayTrialUnreadable(t *testing.T) {
+	cfg, sys := setup(t, "http://127.0.0.1:1")
+	twoOutputs(t, sys)
+	os.MkdirAll(cfg.StateDir(), 0o755)
+	trialFile := filepath.Join(cfg.StateDir(), "display-trial.json")
+	if err := os.WriteFile(trialFile, []byte("{broken"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sd := &fakeSystemd{state: "active", sys: sys}
+	start(t, &Agent{Cfg: cfg, SysRoot: sys, Systemd: sd})
+	p := dialPlayer(t, cfg.PlayerSocketPath(), "Virtual-1")
+	host := machineID(t, cfg)
+	if r := p.callArgs("set_displays", wallLayout(host, 1)); r["ok"] == true || !strings.Contains(r["error"].(string), "unreadable") {
+		t.Fatalf("set_displays: %v", r)
+	}
+	if rep := p.call("displays")["data"].(map[string]any); len(rep["errors"].([]any)) != 1 {
+		t.Fatalf("report: %v", rep)
+	}
+	if _, err := os.Stat(trialFile); err != nil {
+		t.Fatal("the trial file is gone:", err)
+	}
 }

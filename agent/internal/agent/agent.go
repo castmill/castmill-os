@@ -80,6 +80,7 @@ type Agent struct {
 	displayMu        sync.Mutex
 	displayTrial     *displayTrial
 	displayRestart   *time.Timer
+	displayBroken    string // not empty: why no layout can be taken
 	displayTrialTime time.Duration
 }
 

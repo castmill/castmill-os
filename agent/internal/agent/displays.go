@@ -57,6 +57,9 @@ type DisplaysReport struct {
 	Errors   []string        `json:"errors"`
 	// Trial: the layout is not confirmed yet.
 	Trial bool `json:"trial,omitempty"`
+	// Undone is the revision of the last layout that was undone, so that
+	// Castmill doesn't send that layout again on its own.
+	Undone int64 `json:"undone,omitempty"`
 }
 
 // displayRevisions is kept in the state directory.
@@ -66,8 +69,9 @@ type displayRevisions struct {
 	Accepted int64 `json:"accepted"`
 	// Running is the revision of the layout in display.json.
 	Running int64 `json:"running"`
-	// Error is why the last change was undone.
-	Error string `json:"error,omitempty"`
+	// Error is why the last change was undone, and Undone its revision.
+	Error  string `json:"error,omitempty"`
+	Undone int64  `json:"undone,omitempty"`
 }
 
 // displayTrial exists while a layout is on trial. It holds what to go back to.
@@ -108,7 +112,14 @@ func (a *Agent) loadDisplayRevisions() (displayRevisions, error) {
 // back to the last confirmed layout before the display session starts.
 func (a *Agent) restoreDisplayTrial(ctx context.Context) {
 	t := &displayTrial{}
-	if config.ReadJSON(a.displayTrialPath(), t) != nil {
+	if err := config.ReadJSON(a.displayTrialPath(), t); errors.Is(err, os.ErrNotExist) {
+		return
+	} else if err != nil {
+		// There was a trial, but not what to go back to. The file stays for
+		// whoever repairs the device, and no layout is taken meanwhile: a
+		// new one would make the unconfirmed layout the one to go back to.
+		a.displayBroken = fmt.Sprintf("display trial unreadable, layouts can't be changed: %v", err)
+		a.Log.Error(a.displayBroken)
 		return
 	}
 	a.Log.Warn("display layout was on trial when the agent stopped; restoring the last confirmed one", "revision", t.Revision)
@@ -147,6 +158,7 @@ func (a *Agent) undoDisplays(ctx context.Context) {
 	}
 	r.Accepted = max(r.Accepted, t.Revision)
 	r.Running = t.PreviousRevision
+	r.Undone = t.Revision
 	r.Error = fmt.Sprintf("layout %d undone: %s", t.Revision, t.undo)
 	if err := config.WriteJSONAtomic(a.displayRevisionsPath(), r, 0o644); err != nil {
 		failed("save the revision", err)
@@ -203,6 +215,9 @@ func (a *Agent) setDisplays(ctx context.Context, args json.RawMessage) error {
 	}
 	a.displayMu.Lock()
 	defer a.displayMu.Unlock()
+	if a.displayBroken != "" {
+		return errors.New("set_displays: " + a.displayBroken)
+	}
 	if a.displayTrial != nil && a.displayTrial.undo != "" {
 		return errors.New("set_displays: the last layout is being undone; try again in a moment")
 	}
@@ -260,7 +275,7 @@ func (a *Agent) setDisplays(ctx context.Context, args json.RawMessage) error {
 	if err := config.WriteJSONAtomic(a.displayTrialPath(), t, 0o644); err != nil {
 		return putBack(err)
 	}
-	now := displayRevisions{Accepted: in.Revision, Running: in.Revision}
+	now := displayRevisions{Accepted: in.Revision, Running: in.Revision, Undone: r.Undone}
 	if err := config.WriteJSONAtomic(a.displayRevisionsPath(), now, 0o644); err != nil {
 		return putBack(err)
 	}
@@ -342,9 +357,12 @@ func (a *Agent) displaysReport(output string, since time.Time, run string) Displ
 	connected := telemetry.ConnectedOutputs(a.SysRoot)
 	r, err := a.loadDisplayRevisions()
 	rep := DisplaysReport{Host: a.machineID, Revision: r.Running, Walls: []api.Wall{},
-		Errors: append([]string{}, l.Errors...), Trial: a.displayTrial != nil}
+		Errors: append([]string{}, l.Errors...), Trial: a.displayTrial != nil, Undone: r.Undone}
 	if err != nil {
 		rep.Errors = append(rep.Errors, err.Error())
+	}
+	if a.displayBroken != "" {
+		rep.Errors = append(rep.Errors, a.displayBroken)
 	}
 	if r.Error != "" {
 		rep.Errors = append(rep.Errors, r.Error)
