@@ -27,12 +27,12 @@ func ReadHardware(root string) Hardware {
 // HostSummary is Hardware.Host for the outputs of the system at root.
 func HostSummary(root, deviceName string) string {
 	connected, total := 0, 0
-	for _, c := range ConnectedOutputs(root) {
+	eachConnector(root, func(_ string, c bool) {
 		total++
 		if c {
 			connected++
 		}
-	}
+	})
 	return fmt.Sprintf("%d of %d outputs connected, %s", connected, total, deviceName)
 }
 

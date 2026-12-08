@@ -250,6 +250,13 @@ func wifiQuality(root, iface string) (int, bool) {
 // connectors aren't screens and are left out.
 func ConnectedOutputs(root string) map[string]bool {
 	out := map[string]bool{}
+	eachConnector(root, func(name string, connected bool) { out[name] = connected })
+	return out
+}
+
+// eachConnector calls f for every DRM connector of every card. Two cards
+// can have connectors of the same name.
+func eachConnector(root string, f func(name string, connected bool)) {
 	conns, _ := filepath.Glob(filepath.Join(root, "sys/class/drm/card*-*"))
 	for _, c := range conns {
 		b, err := os.ReadFile(filepath.Join(c, "status"))
@@ -261,7 +268,6 @@ func ConnectedOutputs(root string) map[string]bool {
 		if strings.HasPrefix(name, "Writeback-") {
 			continue
 		}
-		out[name] = strings.TrimSpace(string(b)) == "connected"
+		f(name, strings.TrimSpace(string(b)) == "connected")
 	}
-	return out
 }
