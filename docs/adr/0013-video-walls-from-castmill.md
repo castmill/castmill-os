@@ -63,13 +63,15 @@ Each player reports the PC it runs on, on the device channel (`displays:report`,
 
 ### Castmill sends the layout
 
-Castmill keeps the layout of the PC and always sends all of it: `displays` on the device channel, `{host, revision: 12, walls: [{grid, outputs, bezel}, …]}`, with every wall the PC should have. Enabling, changing or disabling one wall sends the list with only that wall changed, so a PC with two 2×1 walls keeps the other one. `{walls: []}` means no walls at all. The message goes to a device of the PC that is online; the device app passes it to the bridge (`setDisplays`). The agent:
+Castmill keeps each organization's walls on the PC and always sends the PC all of its walls: the organization's own, plus the walls the PC itself reports with outputs of other organizations. What another organization stored in Castmill is never part of it, so a device that registered with this PC's machine ID elsewhere can't change what the PC is told. The message is `displays` on the device channel, `{host, revision: 12, walls: [{grid, outputs, bezel}, …]}`, with every wall the PC should have. The dashboard changes one wall at a time, the one a device shows, and Castmill merges it into the organization's walls; the list then has only that wall changed, so a PC with two 2×1 walls keeps the other one. `{walls: []}` means no walls at all. The message goes to a device of the PC that is online; the device app passes it to the bridge (`setDisplays`). The agent:
 
 1. refuses a layout for another `host` or with a revision that isn't new (below);
 2. fixes the mode of every wall output that has none, as `display wall` does (ADR-0012): the mode its display prefers now, or the mode of the wall's other outputs if it isn't connected. The wall's size then doesn't depend on which screens are on at a later start;
 3. validates the result with ADR-0012's rules and refuses an invalid layout without changing anything;
 4. saves the `display.json` it has (walls and per-output settings) as the last good one, marks the new one as on trial, writes it and restarts the display session (a few seconds of black);
 5. reports the result with `displays:report`.
+
+A layout the agent refuses is answered with the reason; the device app passes it to Castmill (`displays:error` with the revision), and the dashboard shows it next to the grid.
 
 Every output of a PC shares one `display.json`: the list replaces all of its walls.
 
