@@ -173,8 +173,10 @@ func (a *Agent) restartSession(ctx context.Context, onlyIfRunning bool) error {
 		st, err := a.Systemd.UnitActive(ctx, sessionUnit)
 		if err != nil {
 			a.Log.Warn("display session state unknown; restarting it", "err", err)
-		} else if st != "active" && st != "activating" {
-			a.Log.Info("display session not running; it starts with the layout on disk", "state", st)
+		} else if st == "inactive" {
+			// Boot. A failed or stopping session is restarted like a running
+			// one: nothing else would start it with the layout on disk.
+			a.Log.Info("display session not started yet; it starts with the layout on disk")
 			return nil
 		}
 	}
@@ -303,20 +305,35 @@ func (a *Agent) startDisplayTrial(ctx context.Context, t *displayTrial) {
 	}
 }
 
+// sessionRun is the run of the display session at this moment (systemd's
+// invocation ID), or "" if unknown. Every player connection is tagged with
+// it when it says hello.
+func (a *Agent) sessionRun(ctx context.Context) string {
+	if a.Systemd == nil {
+		return ""
+	}
+	run, err := a.Systemd.InvocationID(ctx, sessionUnit)
+	if err != nil {
+		return ""
+	}
+	return run
+}
+
 // displaysReport answers "displays". The call also shows that the player
 // making it loaded the device app. For a layout on trial that counts only
-// from a player of the session that runs that layout: the session is
-// another run than the one the layout replaced, and the calling player
-// connected after the restart (since, compared on the monotonic clock).
-func (a *Agent) displaysReport(ctx context.Context, output string, since time.Time) DisplaysReport {
+// from a player of the session that runs that layout: when the calling
+// player connected (since, on the monotonic clock) the restart had been
+// asked for, and the session was in another run (run) than the one the
+// layout replaced. A player of the old session that connects while the
+// restart is under way has the old run.
+func (a *Agent) displaysReport(output string, since time.Time, run string) DisplaysReport {
 	a.displayMu.Lock()
 	defer a.displayMu.Unlock()
-	if t := a.displayTrial; t != nil && t.undo == "" && t.pending[output] && !t.restarted.IsZero() && since.After(t.restarted) {
-		if run, err := a.Systemd.InvocationID(ctx, sessionUnit); err == nil && run != "" && run != t.session {
-			delete(t.pending, output)
-			if len(t.pending) == 0 {
-				a.confirmDisplays()
-			}
+	if t := a.displayTrial; t != nil && t.undo == "" && t.pending[output] && !t.restarted.IsZero() &&
+		since.After(t.restarted) && run != "" && run != t.session {
+		delete(t.pending, output)
+		if len(t.pending) == 0 {
+			a.confirmDisplays()
 		}
 	}
 

@@ -138,6 +138,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	if a.player, err = playerlink.Listen(a.Cfg.PlayerSocketPath(), a.call, a.Log.With("c", "player")); err != nil {
 		return fmt.Errorf("player socket: %w", err)
 	}
+	a.player.Tag = a.sessionRun
 	a.writePlayerConfig()
 	a.sampler = &telemetry.Sampler{Root: a.SysRoot, DataPath: a.Cfg.Paths.DataRoot}
 
@@ -275,7 +276,7 @@ func (a *Agent) call(ctx context.Context, output, method string, args json.RawMe
 	case "device_info":
 		return a.deviceInfo(), nil
 	case "displays":
-		return a.displaysReport(ctx, output, playerlink.Since(ctx)), nil
+		return a.displaysReport(output, playerlink.Since(ctx), playerlink.Tag(ctx)), nil
 	case "set_displays":
 		return nil, a.setDisplays(ctx, args)
 	case "identify":

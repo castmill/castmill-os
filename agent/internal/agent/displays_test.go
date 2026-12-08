@@ -23,7 +23,8 @@ type fakeSystemd struct {
 	restarts int
 	state    string
 	sys      string
-	fail     error // restarts fail with it
+	fail     error  // restarts fail with it
+	onReset  func() // called once, during the next reset of the session's start counter
 }
 
 func (f *fakeSystemd) RestartUnit(_ context.Context, unit string) error {
@@ -42,8 +43,19 @@ func (f *fakeSystemd) InvocationID(context.Context, string) (string, error) {
 	defer f.mu.Unlock()
 	return fmt.Sprintf("run-%d", f.restarts), nil
 }
-func (f *fakeSystemd) ResetFailedUnit(context.Context, string) error { return nil }
-func (f *fakeSystemd) Reboot(context.Context) error                  { return nil }
+func (f *fakeSystemd) ResetFailedUnit(_ context.Context, unit string) error {
+	f.mu.Lock()
+	hook := f.onReset
+	if unit == sessionUnit {
+		f.onReset = nil
+	}
+	f.mu.Unlock()
+	if hook != nil && unit == sessionUnit {
+		hook()
+	}
+	return nil
+}
+func (f *fakeSystemd) Reboot(context.Context) error { return nil }
 func (f *fakeSystemd) UnitActive(context.Context, string) (string, error) {
 	return f.state, nil
 }
@@ -115,6 +127,16 @@ func TestDisplaysFromCastmill(t *testing.T) {
 		t.Fatal("a refused layout changed something")
 	}
 
+	// A player of the old session connects while the restart is under way:
+	// after it was asked for, before the session has a new run.
+	var late *fakePlayer
+	sd.mu.Lock()
+	sd.onReset = func() {
+		late = dialPlayer(t, cfg.PlayerSocketPath(), "Virtual-1")
+		late.call("timezone") // answered: its hello has been handled
+	}
+	sd.mu.Unlock()
+
 	// A wall goes on trial: saved with its modes fixed, session restarted.
 	if r := p.callArgs("set_displays", wallLayout(host, 1)); r["ok"] != true {
 		t.Fatalf("set_displays: %v", r)
@@ -139,6 +161,14 @@ func TestDisplaysFromCastmill(t *testing.T) {
 	}
 	stale.conn.Close()
 	p.conn.Close()
+	if late != nil {
+		if rep := late.call("displays")["data"].(map[string]any); rep["trial"] != true {
+			t.Fatalf("a player that connected during the restart confirmed the layout: %v", rep)
+		}
+		late.conn.Close()
+	} else {
+		t.Fatal("no player connected during the restart")
+	}
 	p = dialPlayer(t, cfg.PlayerSocketPath(), "Virtual-1")
 	eventually(t, "confirmed", 5*time.Second, func() bool {
 		rep = p.call("displays")["data"].(map[string]any)
@@ -328,4 +358,24 @@ func TestDisplaysWithoutUnitControl(t *testing.T) {
 	if _, err := os.Stat(trialFile); err != nil {
 		t.Fatal("the trial file is gone:", err)
 	}
+}
+
+// A trial that left the display session failed: the undo restarts it, or
+// the screens would stay dark with the restored layout on disk.
+func TestDisplayUndoRestartsFailedSession(t *testing.T) {
+	cfg, sys := setup(t, "http://127.0.0.1:1")
+	twoOutputs(t, sys)
+	os.MkdirAll(cfg.StateDir(), 0o755)
+	trialFile := filepath.Join(cfg.StateDir(), "display-trial.json")
+	trial := displayTrial{Revision: 5, Previous: session.Display{}, PreviousRevision: 4}
+	if err := config.WriteJSONAtomic(trialFile, trial, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sd := &fakeSystemd{state: "failed", sys: sys}
+	start(t, &Agent{Cfg: cfg, SysRoot: sys, Systemd: sd})
+	eventually(t, "restart of the failed session", 5*time.Second, func() bool { return sd.count() == 1 })
+	eventually(t, "trial file removed", 5*time.Second, func() bool {
+		_, err := os.Stat(trialFile)
+		return os.IsNotExist(err)
+	})
 }

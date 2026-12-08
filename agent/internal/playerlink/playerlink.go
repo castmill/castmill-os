@@ -73,6 +73,7 @@ type conn struct {
 	c      net.Conn
 	output string
 	since  time.Time // hello
+	tag    string    // Server.Tag at hello
 	wmu    sync.Mutex
 }
 
@@ -90,6 +91,11 @@ func (c *conn) send(m msg) error {
 
 // Server accepts player connections.
 type Server struct {
+	// Tag, if set before Serve, is called when a player says hello; calls
+	// from that connection carry its result (see Tag). The agent uses it to
+	// know which run of the display session a player belongs to.
+	Tag func(ctx context.Context) string
+
 	log     *slog.Logger
 	handler Handler
 	mu      sync.Mutex
@@ -173,9 +179,14 @@ func (s *Server) dispatch(ctx context.Context, c *conn, m msg) {
 		if m.Output == "" {
 			return
 		}
+		tag := ""
+		if s.Tag != nil {
+			tag = s.Tag(ctx)
+		}
 		s.mu.Lock()
 		c.output = m.Output
 		c.since = time.Now()
+		c.tag = tag
 		s.byOut[m.Output] = c
 		st := s.state
 		s.mu.Unlock()
@@ -199,7 +210,7 @@ func (s *Server) dispatch(ctx context.Context, c *conn, m msg) {
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
-			cctx, cancel := context.WithTimeout(context.WithValue(ctx, sinceKey{}, c.since), 30*time.Second)
+			cctx, cancel := context.WithTimeout(context.WithValue(context.WithValue(ctx, sinceKey{}, c.since), tagKey{}, c.tag), 30*time.Second)
 			defer cancel()
 			data, err := s.handler(cctx, c.output, m.Method, m.Args)
 			r := msg{Type: "reply", ID: m.ID, OK: err == nil, Data: data}
@@ -260,7 +271,16 @@ func (s *Server) Identify(output string, marks []Mark) error {
 	return c.send(msg{Type: "identify", Marks: marks})
 }
 
-type sinceKey struct{}
+type (
+	sinceKey struct{}
+	tagKey   struct{}
+)
+
+// Tag is what Server.Tag returned when the player making a call connected.
+func Tag(ctx context.Context) string {
+	t, _ := ctx.Value(tagKey{}).(string)
+	return t
+}
 
 // Since is when the player making a call connected: the context a Handler
 // gets carries it. Zero for other contexts.
