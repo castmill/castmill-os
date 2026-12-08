@@ -342,15 +342,24 @@ func (a *Agent) probeLoop(ctx context.Context) {
 	for {
 		err := a.probe(ctx)
 		a.mu.Lock()
+		was := a.rt.BackendError == "" && !a.rt.BackendOK.IsZero()
 		if err == nil {
 			a.rt.BackendOK, a.rt.BackendError = time.Now().UTC(), ""
 		} else {
 			a.rt.BackendError = err.Error()
 		}
 		a.mu.Unlock()
+		// The players wait for this to load the device app: tell them now,
+		// not at the next periodic publish.
+		if (err == nil) != was {
+			a.publish()
+		}
 		wait := time.Minute
 		if err != nil {
-			wait = 20 * time.Second
+			// Often while Castmill can't be reached: a screen that just got
+			// its network (Wi-Fi joined, cable plugged in) should start
+			// within seconds. A check without a network fails at once.
+			wait = 5 * time.Second
 		}
 		select {
 		case <-ctx.Done():
