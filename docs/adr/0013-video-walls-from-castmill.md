@@ -63,9 +63,10 @@ Each player reports the PC it runs on, on the device channel (`displays:report`,
 
 Castmill keeps the layout of the PC and always sends all of it: `displays` on the device channel, `{walls: [{grid, outputs, bezel}, …]}`, with every wall the PC should have. Enabling, changing or disabling one wall sends the list with only that wall changed, so a PC with two 2×1 walls keeps the other one. `{walls: []}` means no walls at all. The message goes to a device of the PC that is online; the device app passes it to the bridge (`setDisplays`). The agent:
 
-1. validates it with ADR-0012's rules and refuses an invalid layout without changing anything;
-2. saves the layout it has as the last good one, marks the new one as on trial, writes it to `display.json` and restarts the display session (a few seconds of black);
-3. reports the result with `displays:report`.
+1. fixes the mode of every wall output that has none, as `display wall` does (ADR-0012): the mode its display prefers now, or the mode of the wall's other outputs if it isn't connected. The wall's size then doesn't depend on which screens are on at a later start;
+2. validates the result with ADR-0012's rules and refuses an invalid layout without changing anything;
+3. saves the `display.json` it has (walls and per-output settings) as the last good one, marks the new one as on trial, writes it and restarts the display session (a few seconds of black);
+4. reports the result with `displays:report`.
 
 Every output of a PC shares one `display.json`: the list replaces all of its walls, and the most recent list wins.
 
