@@ -79,6 +79,7 @@ type Agent struct {
 	// A display layout from Castmill on trial (ADR-0013); nil otherwise.
 	displayMu        sync.Mutex
 	displayTrial     *displayTrial
+	displayRestart   *time.Timer
 	displayTrialTime time.Duration
 }
 
@@ -129,6 +130,11 @@ func (a *Agent) Run(ctx context.Context) error {
 		a.displayTrialTime = displayTrialTime
 	}
 	a.restoreDisplayTrial(ctx)
+	defer func() {
+		a.displayMu.Lock()
+		a.stopDisplayRestart()
+		a.displayMu.Unlock()
+	}()
 	if a.player, err = playerlink.Listen(a.Cfg.PlayerSocketPath(), a.call, a.Log.With("c", "player")); err != nil {
 		return fmt.Errorf("player socket: %w", err)
 	}
@@ -269,7 +275,7 @@ func (a *Agent) call(ctx context.Context, output, method string, args json.RawMe
 	case "device_info":
 		return a.deviceInfo(), nil
 	case "displays":
-		return a.displaysReport(output), nil
+		return a.displaysReport(output, playerlink.Since(ctx)), nil
 	case "set_displays":
 		return nil, a.setDisplays(ctx, args)
 	case "identify":

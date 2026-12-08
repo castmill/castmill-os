@@ -76,9 +76,10 @@ type displayTrial struct {
 	Previous         session.Display `json:"previous"`
 	PreviousRevision int64           `json:"previous_revision"`
 
-	// Not saved: a restart during a trial restores Previous.
-	started time.Time
-	pending map[string]bool // players that haven't loaded the device app yet
+	// Not saved: a restart of the agent during a trial restores Previous.
+	restarted time.Time       // when the session was restarted with the layout; zero before
+	pending   map[string]bool // players that haven't loaded the device app yet
+	undo      string          // not empty: being undone, for this reason, until it works
 }
 
 func (a *Agent) displayRevisionsPath() string {
@@ -99,57 +100,68 @@ func (a *Agent) loadDisplayRevisions() displayRevisions {
 // confirmed (the agent restarted or the device rebooted during it) goes
 // back to the last confirmed layout before the display session starts.
 func (a *Agent) restoreDisplayTrial(ctx context.Context) {
-	var t displayTrial
-	if config.ReadJSON(a.displayTrialPath(), &t) != nil {
+	t := &displayTrial{}
+	if config.ReadJSON(a.displayTrialPath(), t) != nil {
 		return
 	}
 	a.Log.Warn("display layout was on trial when the agent stopped; restoring the last confirmed one", "revision", t.Revision)
-	a.revertDisplays(ctx, &t, "the device restarted before the layout was confirmed")
+	t.undo = "the device restarted before the layout was confirmed"
+	a.displayMu.Lock()
+	defer a.displayMu.Unlock()
+	a.displayTrial = t
+	a.undoDisplays(ctx)
 }
 
-// revertDisplays restores the layout a trial replaced and restarts the
-// display session if it runs.
-func (a *Agent) revertDisplays(ctx context.Context, t *displayTrial, why string) {
+// undoDisplays restores the layout the trial replaced and restarts the
+// display session if it runs. The trial and its file stay until that has
+// worked, so displayTrialLoop and the next start of the agent try again.
+// Called with displayMu held.
+func (a *Agent) undoDisplays(ctx context.Context) {
+	t := a.displayTrial
 	if err := session.SaveDisplay(a.Cfg.DisplayConfigPath(), t.Previous); err != nil {
 		a.Log.Error("restore display layout", "err", err)
-		return // keep the trial file: tried again at the next start
+		return
+	}
+	if err := a.restartSession(ctx, true); err != nil {
+		a.Log.Error("restart the display session with the restored layout", "err", err)
+		return
 	}
 	r := a.loadDisplayRevisions()
 	r.Running = t.PreviousRevision
-	r.Error = fmt.Sprintf("layout %d undone: %s", t.Revision, why)
+	r.Error = fmt.Sprintf("layout %d undone: %s", t.Revision, t.undo)
 	if err := config.WriteJSONAtomic(a.displayRevisionsPath(), r, 0o644); err != nil {
 		a.Log.Error("display revisions", "err", err)
+		return
 	}
 	if err := os.Remove(a.displayTrialPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		a.Log.Error("display trial", "err", err)
+		return
 	}
-	a.restartSession(ctx, true)
+	a.displayTrial = nil
 }
 
 // restartSession restarts the display session. It is a deliberate restart:
 // it must not count towards the start limits that reboot the device or
 // restart the session on crash loops. onlyIfRunning leaves a session that
-// hasn't started yet (boot) alone.
-func (a *Agent) restartSession(ctx context.Context, onlyIfRunning bool) {
+// hasn't started yet (boot) alone: it starts with the layout on disk.
+func (a *Agent) restartSession(ctx context.Context, onlyIfRunning bool) error {
 	if a.Systemd == nil {
-		return
+		return nil
 	}
 	if onlyIfRunning {
 		st, err := a.Systemd.UnitActive(ctx, sessionUnit)
 		if err != nil {
 			a.Log.Warn("display session state unknown; restarting it", "err", err)
 		} else if st != "active" && st != "activating" {
-			a.Log.Info("display session not running; it starts with the restored layout", "state", st)
-			return
+			a.Log.Info("display session not running; it starts with the layout on disk", "state", st)
+			return nil
 		}
 	}
 	_ = a.Systemd.ResetFailedUnit(ctx, sessionUnit)
 	for _, c := range session.Connectors(a.SysRoot) {
 		_ = a.Systemd.ResetFailedUnit(ctx, "castmill-player@"+c+".service") // fails if never started
 	}
-	if err := a.Systemd.RestartUnit(ctx, sessionUnit); err != nil {
-		a.Log.Error("restart display session", "err", err)
-	}
+	return a.Systemd.RestartUnit(ctx, sessionUnit)
 }
 
 // setDisplays applies a layout from Castmill.
@@ -163,6 +175,9 @@ func (a *Agent) setDisplays(ctx context.Context, args json.RawMessage) error {
 	}
 	a.displayMu.Lock()
 	defer a.displayMu.Unlock()
+	if a.displayTrial != nil && a.displayTrial.undo != "" {
+		return errors.New("set_displays: the last layout is being undone; try again in a moment")
+	}
 	r := a.loadDisplayRevisions()
 	if in.Revision <= r.Accepted {
 		return fmt.Errorf("set_displays: revision %d is not newer than %d", in.Revision, r.Accepted)
@@ -175,52 +190,107 @@ func (a *Agent) setDisplays(ctx context.Context, args json.RawMessage) error {
 	for _, w := range next.Walls {
 		session.FixModes(a.SysRoot, &next, w)
 	}
-	connectors := session.Connectors(a.SysRoot)
-	l := session.Plan(a.SysRoot, connectors, next)
+	l := session.Plan(a.SysRoot, session.Connectors(a.SysRoot), next)
 	if len(l.Errors) > 0 {
 		return errors.New("set_displays: " + strings.Join(l.Errors, "; "))
 	}
 
 	// What to go back to: the last confirmed layout, also when this change
 	// replaces one that is still on trial.
-	t := &displayTrial{Revision: in.Revision, Previous: current, PreviousRevision: r.Running}
-	if a.displayTrial != nil {
-		t.Previous, t.PreviousRevision = a.displayTrial.Previous, a.displayTrial.PreviousRevision
+	old := a.displayTrial
+	t := &displayTrial{Revision: in.Revision, Previous: current, PreviousRevision: r.Running, pending: map[string]bool{}}
+	if old != nil {
+		t.Previous, t.PreviousRevision = old.Previous, old.PreviousRevision
 	}
-	t.started = time.Now()
-	t.pending = map[string]bool{}
 	for player, connected := range l.PlayerConnected(telemetry.ConnectedOutputs(a.SysRoot)) {
 		if connected {
 			t.pending[player] = true
 		}
 	}
-	// The trial and the revision are on disk before the layout changes.
-	if err := config.WriteJSONAtomic(a.displayTrialPath(), t, 0o644); err != nil {
+	// On disk in this order: what to go back to, the revision, the layout.
+	// A step that fails puts the earlier ones back; the accepted revision
+	// stays, so the refused message isn't taken later either.
+	putBack := func(err error) error {
+		was := r
+		was.Accepted = max(r.Accepted, in.Revision)
+		if werr := config.WriteJSONAtomic(a.displayRevisionsPath(), was, 0o644); werr != nil {
+			a.Log.Error("display revisions", "err", werr)
+		}
+		if old != nil {
+			werr := config.WriteJSONAtomic(a.displayTrialPath(), old, 0o644)
+			if werr != nil {
+				a.Log.Error("display trial", "err", werr)
+			}
+		} else if rerr := os.Remove(a.displayTrialPath()); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+			a.Log.Error("display trial", "err", rerr)
+		}
 		return fmt.Errorf("set_displays: %w", err)
 	}
-	r.Accepted, r.Running, r.Error = in.Revision, in.Revision, ""
-	if err := config.WriteJSONAtomic(a.displayRevisionsPath(), r, 0o644); err != nil {
-		return fmt.Errorf("set_displays: %w", err)
+	if err := config.WriteJSONAtomic(a.displayTrialPath(), t, 0o644); err != nil {
+		return putBack(err)
+	}
+	now := displayRevisions{Accepted: in.Revision, Running: in.Revision}
+	if err := config.WriteJSONAtomic(a.displayRevisionsPath(), now, 0o644); err != nil {
+		return putBack(err)
 	}
 	if err := session.SaveDisplay(path, next); err != nil {
-		return fmt.Errorf("set_displays: %w", err)
+		return putBack(err)
 	}
 	a.displayTrial = t
 	a.Log.Info("display layout on trial", "revision", in.Revision, "walls", len(in.Walls))
-	// After the reply has reached the player: the restart stops it.
-	time.AfterFunc(time.Second, func() { a.restartSession(context.WithoutCancel(ctx), false) })
+	// After the reply has reached the player: the restart stops it. A newer
+	// layout replaces a restart that hasn't happened yet.
+	a.stopDisplayRestart()
+	a.displayRestart = time.AfterFunc(time.Second, func() { a.startDisplayTrial(context.WithoutCancel(ctx), t) })
 	return nil
 }
 
-// displaysReport answers "displays". A call from a player that started
-// after a trial began shows that it loaded the device app.
-func (a *Agent) displaysReport(output string) DisplaysReport {
+func (a *Agent) stopDisplayRestart() {
+	if a.displayRestart != nil {
+		a.displayRestart.Stop()
+	}
+}
+
+// startDisplayTrial restarts the display session with the layout on trial.
+// The trial's time runs from here; a restart that fails undoes the layout.
+func (a *Agent) startDisplayTrial(ctx context.Context, t *displayTrial) {
 	a.displayMu.Lock()
 	defer a.displayMu.Unlock()
-	if t := a.displayTrial; t != nil && t.pending[output] && a.player.Since(output).After(t.started) {
-		delete(t.pending, output)
-		if len(t.pending) == 0 {
-			a.confirmDisplays(t)
+	if a.displayTrial != t {
+		return // replaced meanwhile
+	}
+	// Before the restart: the session writes its layout file after it.
+	t.restarted = time.Now()
+	if err := a.restartSession(ctx, false); err != nil {
+		a.Log.Error("restart the display session with the new layout", "err", err)
+		t.undo = "the display session could not be restarted"
+		a.undoDisplays(ctx)
+	}
+}
+
+// sessionStarted is when the running display session loaded its layout.
+func (a *Agent) sessionStarted() time.Time {
+	fi, err := os.Stat(filepath.Join(a.SysRoot, session.LayoutFile))
+	if err != nil {
+		return time.Time{}
+	}
+	return fi.ModTime()
+}
+
+// displaysReport answers "displays". The call also shows that the player
+// making it loaded the device app. For a layout on trial that counts only
+// from a player of the session that was started with that layout: the
+// session loaded its layout after the restart for the trial, and the player
+// connected after that. since is when the calling player connected.
+func (a *Agent) displaysReport(output string, since time.Time) DisplaysReport {
+	a.displayMu.Lock()
+	defer a.displayMu.Unlock()
+	if t := a.displayTrial; t != nil && t.undo == "" && t.pending[output] && !t.restarted.IsZero() {
+		if started := a.sessionStarted(); !started.Before(t.restarted) && !since.Before(started) {
+			delete(t.pending, output)
+			if len(t.pending) == 0 {
+				a.confirmDisplays()
+			}
 		}
 	}
 
@@ -248,16 +318,21 @@ func (a *Agent) displaysReport(output string) DisplaysReport {
 	return rep
 }
 
-func (a *Agent) confirmDisplays(t *displayTrial) {
+// confirmDisplays ends the trial: the layout stays. If its file can't be
+// removed the trial goes on (a restart of the agent would undo the layout),
+// and displayTrialLoop tries again. Called with displayMu held.
+func (a *Agent) confirmDisplays() {
 	if err := os.Remove(a.displayTrialPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		a.Log.Error("display trial", "err", err)
+		return
 	}
+	a.Log.Info("display layout confirmed", "revision", a.displayTrial.Revision)
 	a.displayTrial = nil
-	a.Log.Info("display layout confirmed", "revision", t.Revision)
 }
 
 // displayTrialLoop undoes a layout whose players didn't load the device app
-// in time.
+// in time, and finishes what couldn't be done before: an undo or a
+// confirmation that failed.
 func (a *Agent) displayTrialLoop(ctx context.Context) {
 	tick := time.NewTicker(a.displayTrialTime / 30)
 	defer tick.Stop()
@@ -268,19 +343,22 @@ func (a *Agent) displayTrialLoop(ctx context.Context) {
 		case <-tick.C:
 		}
 		a.displayMu.Lock()
-		t := a.displayTrial
-		if t != nil && len(t.pending) == 0 {
-			a.confirmDisplays(t) // no screen connected: nothing to wait for
-		} else if t != nil && time.Since(t.started) > a.displayTrialTime {
+		switch t := a.displayTrial; {
+		case t == nil:
+		case t.undo != "":
+			a.undoDisplays(ctx)
+		case t.restarted.IsZero(): // the session restart is still to come
+		case len(t.pending) == 0:
+			a.confirmDisplays() // no screen connected, or a confirmation to finish
+		case time.Since(t.restarted) > a.displayTrialTime:
 			var missing []string
 			for p := range t.pending {
 				missing = append(missing, p)
 			}
 			sort.Strings(missing)
 			a.Log.Warn("display layout not confirmed; restoring the last confirmed one", "revision", t.Revision, "missing", missing)
-			a.displayTrial = nil
-			a.revertDisplays(ctx, t, fmt.Sprintf("no player on %s within %s",
-				strings.Join(missing, ", "), a.displayTrialTime.Round(time.Second)))
+			t.undo = fmt.Sprintf("no player on %s within %s", strings.Join(missing, ", "), a.displayTrialTime.Round(time.Second))
+			a.undoDisplays(ctx)
 		}
 		a.displayMu.Unlock()
 	}

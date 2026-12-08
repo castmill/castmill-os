@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,18 +15,28 @@ import (
 	"github.com/castmill/castmill-os/agent/internal/session"
 )
 
-// fakeSystemd counts restarts of the display session.
+// fakeSystemd counts restarts of the display session. Like the session, a
+// restart writes the layout file (unreadable here: the layout is planned
+// from display.json).
 type fakeSystemd struct {
 	mu       sync.Mutex
 	restarts int
 	state    string
+	sys      string
+	fail     error // restarts fail with it
 }
 
 func (f *fakeSystemd) RestartUnit(_ context.Context, unit string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.fail != nil {
+		return f.fail
+	}
 	if unit == sessionUnit {
 		f.restarts++
+		layout := filepath.Join(f.sys, session.LayoutFile)
+		os.MkdirAll(filepath.Dir(layout), 0o755)
+		os.WriteFile(layout, []byte("starting"), 0o644)
 	}
 	return nil
 }
@@ -75,7 +86,7 @@ func wallLayout(host string, revision int) map[string]any {
 func TestDisplaysFromCastmill(t *testing.T) {
 	cfg, sys := setup(t, "http://127.0.0.1:1")
 	twoOutputs(t, sys)
-	sd := &fakeSystemd{state: "active"}
+	sd := &fakeSystemd{state: "active", sys: sys}
 	start(t, &Agent{Cfg: cfg, SysRoot: sys, Systemd: sd, displayTrialTime: 3 * time.Second})
 	p := dialPlayer(t, cfg.PlayerSocketPath(), "Virtual-1")
 	host := machineID(t, cfg)
@@ -110,11 +121,21 @@ func TestDisplaysFromCastmill(t *testing.T) {
 	if len(d.Walls) != 1 || d.Outputs["Virtual-2"].Mode != "1920x1080" {
 		t.Fatalf("display.json: %+v", d)
 	}
-	eventually(t, "session restart", 5*time.Second, func() bool { return sd.count() == 1 })
-	// The old player asking doesn't confirm it; the wall's new player does.
-	if rep := p.call("displays")["data"].(map[string]any); rep["trial"] != true || rep["revision"] != float64(1) {
+	// A player of the old session doesn't confirm it: not before the restart,
+	// not after it, and not with a call that was on its way (a second
+	// connection of the old player's, made before the restart).
+	stale := dialPlayer(t, cfg.PlayerSocketPath(), "Virtual-1")
+	if rep := stale.call("displays")["data"].(map[string]any); rep["trial"] != true || rep["revision"] != float64(1) {
 		t.Fatalf("on trial: %v", rep)
 	}
+	eventually(t, "session restart", 5*time.Second, func() bool { return sd.count() == 1 })
+	time.Sleep(20 * time.Millisecond)
+	for _, old := range []*fakePlayer{p, stale} {
+		if rep := old.call("displays")["data"].(map[string]any); rep["trial"] != true {
+			t.Fatalf("a player of the old session confirmed the layout: %v", rep)
+		}
+	}
+	stale.conn.Close()
 	p.conn.Close()
 	p = dialPlayer(t, cfg.PlayerSocketPath(), "Virtual-1")
 	eventually(t, "confirmed", 5*time.Second, func() bool {
@@ -205,4 +226,64 @@ func TestDisplayTrialSurvivesRestart(t *testing.T) {
 	if err := config.ReadJSON(filepath.Join(cfg.StateDir(), "display-revisions.json"), &r); err != nil || r.Accepted != 5 {
 		t.Fatalf("revisions: %+v, %v", r, err)
 	}
+}
+
+func TestDisplayUndoIsRetried(t *testing.T) {
+	cfg, sys := setup(t, "http://127.0.0.1:1")
+	twoOutputs(t, sys)
+	sd := &fakeSystemd{state: "active", sys: sys}
+	start(t, &Agent{Cfg: cfg, SysRoot: sys, Systemd: sd, displayTrialTime: 2 * time.Second})
+	p := dialPlayer(t, cfg.PlayerSocketPath(), "Virtual-1")
+	host := machineID(t, cfg)
+	setFail := func(err error) {
+		sd.mu.Lock()
+		sd.fail = err
+		sd.mu.Unlock()
+	}
+	trialFile := filepath.Join(cfg.StateDir(), "display-trial.json")
+
+	if r := p.callArgs("set_displays", wallLayout(host, 1)); r["ok"] != true {
+		t.Fatalf("set_displays: %v", r)
+	}
+	eventually(t, "session restart", 5*time.Second, func() bool { return sd.count() == 1 })
+
+	// Nobody confirms, and the session can't be restarted for the undo: the
+	// trial stays, on disk too, until the restart works.
+	setFail(errors.New("systemd is busy"))
+	eventually(t, "layout file restored", 10*time.Second, func() bool {
+		return len(session.LoadDisplay(cfg.DisplayConfigPath()).Walls) == 0
+	})
+	time.Sleep(300 * time.Millisecond)
+	if rep := p.call("displays")["data"].(map[string]any); rep["trial"] != true {
+		t.Fatalf("the trial ended although the session still shows its layout: %v", rep)
+	}
+	if _, err := os.Stat(trialFile); err != nil {
+		t.Fatal("the trial file is gone:", err)
+	}
+	if r := p.callArgs("set_displays", wallLayout(host, 2)); r["ok"] == true {
+		t.Fatal("a new layout was accepted during an undo")
+	}
+	setFail(nil)
+	eventually(t, "undo finished", 5*time.Second, func() bool {
+		rep := p.call("displays")["data"].(map[string]any)
+		return sd.count() == 2 && rep["trial"] != true && rep["revision"] == float64(0) && len(rep["errors"].([]any)) == 1
+	})
+	if _, err := os.Stat(trialFile); !os.IsNotExist(err) {
+		t.Fatal("the trial file is still there")
+	}
+
+	// The session can't be restarted for a new layout: undone at once.
+	setFail(errors.New("systemd is busy"))
+	if r := p.callArgs("set_displays", wallLayout(host, 3)); r["ok"] != true {
+		t.Fatalf("set_displays: %v", r)
+	}
+	eventually(t, "layout file restored", 5*time.Second, func() bool {
+		return len(session.LoadDisplay(cfg.DisplayConfigPath()).Walls) == 0
+	})
+	setFail(nil)
+	eventually(t, "undo finished", 5*time.Second, func() bool {
+		rep := p.call("displays")["data"].(map[string]any)
+		errs := rep["errors"].([]any)
+		return rep["trial"] != true && len(errs) == 1 && strings.Contains(errs[0].(string), "could not be restarted")
+	})
 }

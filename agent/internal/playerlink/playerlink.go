@@ -199,7 +199,7 @@ func (s *Server) dispatch(ctx context.Context, c *conn, m msg) {
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
-			cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			cctx, cancel := context.WithTimeout(context.WithValue(ctx, sinceKey{}, c.since), 30*time.Second)
 			defer cancel()
 			data, err := s.handler(cctx, c.output, m.Method, m.Args)
 			r := msg{Type: "reply", ID: m.ID, OK: err == nil, Data: data}
@@ -260,14 +260,13 @@ func (s *Server) Identify(output string, marks []Mark) error {
 	return c.send(msg{Type: "identify", Marks: marks})
 }
 
-// Since is when the player on output connected; zero without one.
-func (s *Server) Since(output string) time.Time {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if c := s.byOut[output]; c != nil {
-		return c.since
-	}
-	return time.Time{}
+type sinceKey struct{}
+
+// Since is when the player making a call connected: the context a Handler
+// gets carries it. Zero for other contexts.
+func Since(ctx context.Context) time.Time {
+	t, _ := ctx.Value(sinceKey{}).(time.Time)
+	return t
 }
 
 // Reload asks the player on output to reload its window.
