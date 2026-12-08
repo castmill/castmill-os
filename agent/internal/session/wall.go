@@ -278,6 +278,33 @@ func outputSize(sysRoot, output, mode string) (w, h int, hz string, ok bool) {
 	return 0, 0, "", false
 }
 
+// FixModes sets the mode of a wall's outputs that have none: the mode each
+// connected display prefers now, and the same mode for displays that aren't
+// connected. The wall's size then doesn't depend on which displays are on
+// when the session starts.
+func FixModes(sysRoot string, d *Display, w api.Wall) {
+	unset := func(m string) bool { return m == "" || m == "preferred" || m == "current" }
+	common := ""
+	for _, o := range w.Outputs {
+		oc := d.Outputs[o]
+		if unset(oc.Mode) {
+			if mode := PreferredMode(sysRoot, o); mode != "" {
+				oc.Mode = mode
+				d.Outputs[o] = oc
+			}
+		}
+		if common == "" && !unset(oc.Mode) {
+			common = oc.Mode
+		}
+	}
+	for _, o := range w.Outputs {
+		if oc := d.Outputs[o]; unset(oc.Mode) && common != "" {
+			oc.Mode = common
+			d.Outputs[o] = oc
+		}
+	}
+}
+
 // PreferredMode is the preferred mode of a connected output with its
 // refresh rate when the EDID gives it ("1920x1080@60"), or "" if unknown.
 func PreferredMode(sysRoot, output string) string {

@@ -221,6 +221,10 @@ agent.on('message', (m) => {
       log('reload requested by agent');
       reloadCurrent();
       break;
+    case 'identify':
+      // Numbers on the screens, asked for in the Castmill dashboard (ADR-0013).
+      if (win && !win.isDestroyed() && Array.isArray(m.marks)) win.webContents.send('castmill:identify', m.marks);
+      break;
   }
 });
 agent.on('connect', () => {

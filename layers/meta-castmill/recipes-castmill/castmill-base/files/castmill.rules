@@ -20,7 +20,7 @@ polkit.addRule(function (action, subject) {
         var unit = action.lookup("unit") || "";
         var verb = action.lookup("verb") || "";
         if (/^castmill-(session|player@[A-Za-z0-9_.-]+)\.service$/.test(unit) &&
-            (verb === "start" || verb === "stop" || verb === "restart")) {
+            (verb === "start" || verb === "stop" || verb === "restart" || verb === "reset-failed")) {
             return polkit.Result.YES;
         }
     }

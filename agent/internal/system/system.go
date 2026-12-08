@@ -47,6 +47,7 @@ func WatchdogInterval() time.Duration {
 // Manager controls systemd units and power state.
 type Manager interface {
 	RestartUnit(ctx context.Context, unit string) error
+	ResetFailedUnit(ctx context.Context, unit string) error
 	Reboot(ctx context.Context) error
 	UnitActive(ctx context.Context, unit string) (string, error)
 	FailedUnits(ctx context.Context) ([]string, error)
@@ -72,6 +73,12 @@ func (m *DBusManager) systemd() dbus.BusObject {
 func (m *DBusManager) RestartUnit(ctx context.Context, unit string) error {
 	var job dbus.ObjectPath
 	return m.systemd().CallWithContext(ctx, "org.freedesktop.systemd1.Manager.RestartUnit", 0, unit, "replace").Store(&job)
+}
+
+// ResetFailedUnit clears a unit's failed state and its start counter, so a
+// deliberate restart doesn't count towards its start limit.
+func (m *DBusManager) ResetFailedUnit(ctx context.Context, unit string) error {
+	return m.systemd().CallWithContext(ctx, "org.freedesktop.systemd1.Manager.ResetFailedUnit", 0, unit).Err
 }
 
 // Reboot asks logind for a reboot.
