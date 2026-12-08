@@ -21,7 +21,15 @@ function decideView(state) {
  * soon as the agent reports that Castmill answers.
  */
 function retryDelay(state) {
-  return state?.online ? 30_000 : 300_000;
+  return reachesCastmill(state) ? 30_000 : 300_000;
+}
+
+/**
+ * Whether the agent's last check of Castmill succeeded. "online" alone stays
+ * true for minutes after the last success; backend_error is the last check.
+ */
+function reachesCastmill(state) {
+  return Boolean(state?.online) && !state.backend_error;
 }
 
 /** https everywhere; plain http only for loopback or on development images. */
@@ -76,4 +84,4 @@ function outputFromArgv(argv) {
   return process.env.CASTMILL_OUTPUT || 'default';
 }
 
-module.exports = { decideView, retryDelay, isNavigationAllowed, isTrustedBridgeSender, outputFromArgv, isAllowedScheme };
+module.exports = { decideView, retryDelay, reachesCastmill, isNavigationAllowed, isTrustedBridgeSender, outputFromArgv, isAllowedScheme };

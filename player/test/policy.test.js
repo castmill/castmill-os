@@ -1,7 +1,8 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { decideView, isNavigationAllowed, isTrustedBridgeSender, outputFromArgv, retryDelay } = require('../app/policy');
+const { decideView, isNavigationAllowed, isTrustedBridgeSender, outputFromArgv, reachesCastmill, retryDelay } =
+  require('../app/policy');
 
 test('decideView', () => {
   assert.deepStrictEqual(decideView(null), { view: 'status', reason: 'starting' });
@@ -18,6 +19,12 @@ test('retryDelay', () => {
   assert.strictEqual(retryDelay({ online: true }), 30_000);
   assert.strictEqual(retryDelay({ online: false }), 300_000);
   assert.strictEqual(retryDelay(null), 300_000);
+  // "online" stays true for minutes after the last successful check.
+  assert.strictEqual(retryDelay({ online: true, backend_error: 'dial tcp: i/o timeout' }), 300_000);
+  assert.ok(reachesCastmill({ online: true }));
+  assert.ok(!reachesCastmill({ online: true, backend_error: 'x' }));
+  assert.ok(!reachesCastmill({ online: false }));
+  assert.ok(!reachesCastmill(null));
 });
 
 test('isNavigationAllowed', () => {

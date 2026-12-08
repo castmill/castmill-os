@@ -21,7 +21,8 @@ const fs = require('node:fs');
 const { AgentLink } = require('./agentlink');
 const { MachineBridge } = require('./bridge');
 const { probeGPU } = require('./gpu');
-const { decideView, isNavigationAllowed, isTrustedBridgeSender, outputFromArgv, retryDelay } = require('./policy');
+const { decideView, isNavigationAllowed, isTrustedBridgeSender, outputFromArgv, reachesCastmill, retryDelay } =
+  require('./policy');
 
 const OUTPUT = outputFromArgv(process.argv);
 const APP_ID = `castmill-output-${OUTPUT}`;
@@ -210,7 +211,7 @@ function reloadCurrent() {
 agent.on('message', (m) => {
   switch (m.type) {
     case 'state': {
-      const cameOnline = Boolean(m.state?.online) && !agentState?.online;
+      const cameOnline = reachesCastmill(m.state) && !reachesCastmill(agentState);
       agentState = m.state;
       if (cameOnline) failedURL = null; // load now, not at the next retry
       apply();
