@@ -33,6 +33,9 @@ const METHODS = new Set([
   'clearCache',
   'getWifiStatus',
   'connectWifi',
+  'getDisplays',
+  'setDisplays',
+  'identifyDisplays',
 ]);
 
 /** Joining a network takes up to 25 s in the agent. */
@@ -184,6 +187,28 @@ class MachineBridge {
         if (typeof psk !== 'string' || psk.length > 64) throw new Error('psk must be a string up to 64 characters');
         if (hidden !== undefined && typeof hidden !== 'boolean') throw new Error('hidden must be a boolean');
         await this.agentCall('wifi_connect', { ssid, psk, hidden: !!hidden }, WIFI_CONNECT_TIMEOUT_MS);
+        return null;
+      }
+      // Video walls from Castmill (ADR-0013): the outputs of this PC and its
+      // walls; a layout from the device channel; numbers on the screens.
+      // The agent validates the layout and undoes it if a player it starts
+      // doesn't ask for getDisplays in time.
+      case 'getDisplays':
+        return this.agentCall('displays');
+      case 'setDisplays': {
+        const [layout] = args;
+        if (layout === null || typeof layout !== 'object' || Array.isArray(layout)) {
+          throw new Error('the display layout must be an object');
+        }
+        await this.agentCall('set_displays', layout);
+        return null;
+      }
+      case 'identifyDisplays': {
+        const [outputs] = args;
+        if (outputs === null || typeof outputs !== 'object' || Array.isArray(outputs)) {
+          throw new Error('outputs must be an object of output names and numbers');
+        }
+        await this.agentCall('identify', { outputs });
         return null;
       }
       case 'restart':

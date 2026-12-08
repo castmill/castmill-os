@@ -384,28 +384,7 @@ func setWall(cfg *config.Agent, args []string) error {
 			}
 			w.Outputs = append(w.Outputs, args[i])
 		}
-		// Fix the modes: the preferred mode of each connected display, and
-		// the same mode for displays not connected now.
-		unset := func(m string) bool { return m == "" || m == "preferred" || m == "current" }
-		common := ""
-		for _, o := range w.Outputs {
-			oc := d.Outputs[o]
-			if unset(oc.Mode) {
-				if mode := session.PreferredMode("/", o); mode != "" {
-					oc.Mode = mode
-					d.Outputs[o] = oc
-				}
-			}
-			if common == "" && !unset(oc.Mode) {
-				common = oc.Mode
-			}
-		}
-		for _, o := range w.Outputs {
-			if oc := d.Outputs[o]; unset(oc.Mode) && common != "" {
-				oc.Mode = common
-				d.Outputs[o] = oc
-			}
-		}
+		session.FixModes("/", &d, w)
 		// One wall per output: drop older walls using any of these outputs.
 		var keep []api.Wall
 		for _, old := range d.Walls {

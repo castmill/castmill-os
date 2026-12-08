@@ -29,6 +29,10 @@ To go back to one player per output:
 castmill-agent display wall clear
 ```
 
+## From Castmill
+
+The device side of setting up walls from the Castmill dashboard is in place ([ADR-0013](../adr/0013-video-walls-from-castmill.md)); the dashboard's Screens section is not yet. A layout from Castmill runs on trial: if a player it starts hasn't loaded the Castmill app within 90 seconds, the device goes back to the layout it had, also after a reboot during those 90 seconds.
+
 ## Checking a wall
 
 `castmill-agent status` lists the walls the display session runs and, under `walls.errors`, any wall that was ignored and why (for example screens with different resolutions). An ignored wall's outputs work as independent outputs.

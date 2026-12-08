@@ -30,6 +30,7 @@ type fakePlayer struct {
 	states  []map[string]any
 	replies map[string]map[string]any
 	reloads int
+	marks   [][]any
 	seq     int
 }
 
@@ -72,6 +73,9 @@ func (p *fakePlayer) read() {
 			p.replies[m["id"].(string)] = m
 		case "reload":
 			p.reloads++
+		case "identify":
+			marks, _ := m["marks"].([]any)
+			p.marks = append(p.marks, marks)
 		}
 		p.mu.Unlock()
 	}

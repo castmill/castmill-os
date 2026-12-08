@@ -75,6 +75,13 @@ type Agent struct {
 	powerOutputs map[string]string
 
 	gpu map[string]state.GPUState // GPU reports per output
+
+	// A display layout from Castmill on trial (ADR-0013); nil otherwise.
+	displayMu        sync.Mutex
+	displayTrial     *displayTrial
+	displayRestart   *time.Timer
+	displayBroken    string // not empty: why no layout can be taken
+	displayTrialTime time.Duration
 }
 
 type recoveryState struct {
@@ -120,9 +127,19 @@ func (a *Agent) Run(ctx context.Context) error {
 		Outputs: map[string]state.OutputState{}}
 	a.mu.Unlock()
 
+	if a.displayTrialTime == 0 {
+		a.displayTrialTime = displayTrialTime
+	}
+	a.restoreDisplayTrial(ctx)
+	defer func() {
+		a.displayMu.Lock()
+		a.stopDisplayRestart()
+		a.displayMu.Unlock()
+	}()
 	if a.player, err = playerlink.Listen(a.Cfg.PlayerSocketPath(), a.call, a.Log.With("c", "player")); err != nil {
 		return fmt.Errorf("player socket: %w", err)
 	}
+	a.player.Tag = a.sessionRun
 	a.writePlayerConfig()
 	a.sampler = &telemetry.Sampler{Root: a.SysRoot, DataPath: a.Cfg.Paths.DataRoot}
 
@@ -167,6 +184,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	loop(a.frameWatchdog)
 	loop(a.probeLoop)
 	loop(a.displayLoop)
+	loop(a.displayTrialLoop)
 	_ = system.Notify("READY=1\nSTATUS=running")
 	a.publishLoop(ctx)
 	return nil
@@ -258,6 +276,12 @@ func (a *Agent) call(ctx context.Context, output, method string, args json.RawMe
 		return a.machineID + "-" + output, nil
 	case "device_info":
 		return a.deviceInfo(), nil
+	case "displays":
+		return a.displaysReport(output, playerlink.Since(ctx), playerlink.Tag(ctx)), nil
+	case "set_displays":
+		return nil, a.setDisplays(ctx, args)
+	case "identify":
+		return nil, a.identifyDisplays(args)
 	case "hardware_info":
 		h := telemetry.ReadHardware(a.SysRoot)
 		h.Host = telemetry.HostSummary(a.SysRoot, a.deviceName())

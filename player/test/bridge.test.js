@@ -132,6 +132,27 @@ test('hardware info: partial when the agent or the GPU probe fails', async () =>
   assert.deepStrictEqual(await noShell.handle('getHardwareInfo'), { memory: '4 GB' });
 });
 
+test('displays: report from the agent, layout and identify to it', async () => {
+  const sent = [];
+  const { b } = bridge({
+    agentCall: async (m, args) => {
+      sent.push([m, args]);
+      return m === 'displays' ? { host: 'abc', revision: 3, outputs: [], walls: [], errors: [] } : null;
+    },
+  });
+  assert.deepStrictEqual(await b.handle('getDisplays'), { host: 'abc', revision: 3, outputs: [], walls: [], errors: [] });
+  const layout = { host: 'abc', revision: 4, walls: [{ grid: '2x1', outputs: ['HDMI-A-1', 'HDMI-A-2'] }] };
+  assert.strictEqual(await b.handle('setDisplays', [layout]), null);
+  assert.strictEqual(await b.handle('identifyDisplays', [{ 'HDMI-A-1': 1 }]), null);
+  assert.deepStrictEqual(sent, [
+    ['displays', undefined],
+    ['set_displays', layout],
+    ['identify', { outputs: { 'HDMI-A-1': 1 } }],
+  ]);
+  await assert.rejects(b.handle('setDisplays', ['2x1']), /must be an object/);
+  await assert.rejects(b.handle('identifyDisplays', [['HDMI-A-1']]), /must be an object/);
+});
+
 test('OS updates: target to the agent, status back', async () => {
   const sent = [];
   const { b } = bridge({

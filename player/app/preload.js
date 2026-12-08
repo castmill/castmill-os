@@ -21,6 +21,44 @@ function tick(ts) {
 }
 requestAnimationFrame(tick);
 
+// Identify (ADR-0013): a large number over the content for 30 s, one per
+// screen of a video wall. Styles are set through the CSSOM, which a page's
+// Content-Security-Policy doesn't restrict.
+const IDENTIFY_MS = 30_000;
+let identifyBox = null;
+let identifyTimer = null;
+ipcRenderer.on('castmill:identify', (_e, marks) => {
+  identifyBox?.remove();
+  clearTimeout(identifyTimer);
+  if (!Array.isArray(marks) || !document.documentElement) return;
+  identifyBox = document.createElement('div');
+  Object.assign(identifyBox.style, { position: 'fixed', inset: '0', zIndex: '2147483647', pointerEvents: 'none' });
+  for (const m of marks.slice(0, 16)) {
+    const cell = document.createElement('div');
+    const whole = !(m.w > 0 && m.h > 0);
+    const h = whole ? window.innerHeight : m.h;
+    Object.assign(cell.style, {
+      position: 'absolute',
+      left: `${whole ? 0 : m.x}px`,
+      top: `${whole ? 0 : m.y}px`,
+      width: whole ? '100%' : `${m.w}px`,
+      height: whole ? '100%' : `${m.h}px`,
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      boxSizing: 'border-box',
+      border: `${Math.round(h / 60)}px solid #fff`,
+      background: 'rgba(0, 0, 0, 0.75)',
+      color: '#fff',
+      font: `bold ${Math.round(h * 0.6)}px sans-serif`,
+    });
+    cell.textContent = String(Number(m.n) || '');
+    identifyBox.appendChild(cell);
+  }
+  document.documentElement.appendChild(identifyBox);
+  identifyTimer = setTimeout(() => identifyBox?.remove(), IDENTIFY_MS);
+});
+
 if (location.protocol === 'https:' || location.protocol === 'http:') {
   contextBridge.exposeInMainWorld(
     'castmillOS',

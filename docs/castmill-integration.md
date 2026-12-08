@@ -51,6 +51,9 @@ Every call is checked by the main process. It must come from the window's **main
 | `getHardwareInfo` | – | agent + kiosk shell | `{cpu, memory, gpu, graphicsAcceleration: "hardware" \| "software", videoDecoding: ["H.264", …], display}`; `display` is the output, its mode and the PC it is on, for example `HDMI-A-2, 1920 × 1080, 60 Hz (2 of 4 outputs connected, castmill-os-1a2b3c4d)`; waits up to 20 s for the GPU probe. Separate from `getDeviceInfo` because Castmill servers reject device info with unknown keys: only a device app that knows these fields asks for them (Castmill's `CastmillOSMachine` merges them into its device info) |
 | `setOsUpdate` | `target` | agent | The OS version Castmill wants: `{version, url, sha256, size, security, activate, override}`, or `{version: null}`. See [OS updates](#os-updates) |
 | `getOsUpdateStatus` | – | agent | `{compatible, current_version, target_version, state, version, progress, last_error, updated}` |
+| `getDisplays` | – | agent | The outputs of this PC and its video walls ([ADR-0013](adr/0013-video-walls-from-castmill.md)): `{host, revision, outputs: [{name, connected, mode, device}], walls: [{grid, outputs, bezel}], errors, trial, undone}` (`undone`: the revision of the last layout that was undone). The device app asks for it when it starts, registered or not: that confirms a layout on trial |
+| `setDisplays` | `layout` | agent | The PC's video walls from Castmill: `{host, revision, walls}`. Refused for another `host`, a `revision` that isn't newer, or an invalid wall. Otherwise the display session restarts with the layout on trial; if a player it starts doesn't ask for `getDisplays` within 90 s, the last confirmed layout comes back |
+| `identifyDisplays` | `outputs` | agent | `{"HDMI-A-1": 1, "HDMI-A-2": 2}`: those screens show their number for 30 s |
 | `getTelemetry` | – | agent | Castmill `TelemetryData`: storage (the data partition), memory, CPU usage and load, temperatures, network, uptime |
 | `getTimezone` | – | agent | IANA name, e.g. `Europe/Madrid` |
 | `reboot` | – | agent | reboots one second later |
@@ -99,10 +102,11 @@ Between the kiosk shell and `castmill-agent`, local only: `/run/castmill-agent/p
 |---|---|
 | shell → agent | `{"type":"hello","output":"HDMI-A-1"}` |
 | shell → agent | `{"type":"frame","output":"HDMI-A-1"}`: frame-rendered heartbeat (health check, watchdog) |
-| shell → agent | `{"type":"call","id":"7","method":"telemetry"}`. Methods: `machine_id`, `device_info`, `hardware_info` (`{cpu, memory}`), `set_os_update`, `os_update_status`, `wifi_status` and `wifi_connect` (from the status page and the device menu; changes only while offline), `telemetry`, `timezone`, `reboot`, `set_timers` (`args: {"timers": "<TIMERS setting>"}`), `gpu_report` (`args: {"rendering": "hardware", "renderer": "…", "video_decode": ["H.264", …], "features": {…}}`, sent once the GPU process is up) |
+| shell → agent | `{"type":"call","id":"7","method":"telemetry"}`. Methods: `machine_id`, `device_info`, `hardware_info` (`{cpu, memory}`), `set_os_update`, `os_update_status`, `displays`, `set_displays` and `identify` (ADR-0013), `wifi_status` and `wifi_connect` (from the status page and the device menu; changes only while offline), `telemetry`, `timezone`, `reboot`, `set_timers` (`args: {"timers": "<TIMERS setting>"}`), `gpu_report` (`args: {"rendering": "hardware", "renderer": "…", "video_decode": ["H.264", …], "features": {…}}`, sent once the GPU process is up) |
 | agent → shell | `{"type":"reply","id":"7","ok":true,"data":{…}}` or `{"type":"reply","id":"7","error":"…"}` |
 | agent → shell | `{"type":"state","state":{"player_url","dev_image","os_version","device_name","online","backend_error"}}` |
 | agent → shell | `{"type":"reload"}`: no frames for 30 s (recovery layer 1, spec 05) |
+| agent → shell | `{"type":"identify","marks":[{"n":2,"x":1920,"y":0,"w":1920,"h":1080}]}`: numbers to draw for 30 s; `w` and `h` are 0 for the whole window, a video wall gets one mark per screen |
 
 ## OS updates
 

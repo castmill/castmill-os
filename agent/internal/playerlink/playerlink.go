@@ -13,6 +13,8 @@
 //
 //	{"type":"state","state":{...}}                          player URL, device facts
 //	{"type":"reload"}
+//	{"type":"identify","marks":[{"n":2,"x":1920,"y":0,"w":1920,"h":1080}]}
+//	                                                        numbers to draw for 30 s (ADR-0013)
 //	{"type":"reply","id":"7","ok":true,"data":{...}}         answer to a call
 //
 // Calls come from the Castmill device app through the kiosk shell's
@@ -54,11 +56,24 @@ type msg struct {
 	Data   any             `json:"data,omitempty"`
 	Error  string          `json:"error,omitempty"`
 	State  *PlayerState    `json:"state,omitempty"`
+	Marks  []Mark          `json:"marks,omitempty"`
+}
+
+// Mark is a number a player draws over its content to identify a screen. W
+// and H are 0 for the whole window; a video wall gets one mark per screen.
+type Mark struct {
+	N int `json:"n"`
+	X int `json:"x"`
+	Y int `json:"y"`
+	W int `json:"w"`
+	H int `json:"h"`
 }
 
 type conn struct {
 	c      net.Conn
 	output string
+	since  time.Time // hello
+	tag    string    // Server.Tag at hello
 	wmu    sync.Mutex
 }
 
@@ -76,6 +91,11 @@ func (c *conn) send(m msg) error {
 
 // Server accepts player connections.
 type Server struct {
+	// Tag, if set before Serve, is called when a player says hello; calls
+	// from that connection carry its result (see Tag). The agent uses it to
+	// know which run of the display session a player belongs to.
+	Tag func(ctx context.Context) string
+
 	log     *slog.Logger
 	handler Handler
 	mu      sync.Mutex
@@ -159,8 +179,14 @@ func (s *Server) dispatch(ctx context.Context, c *conn, m msg) {
 		if m.Output == "" {
 			return
 		}
+		tag := ""
+		if s.Tag != nil {
+			tag = s.Tag(ctx)
+		}
 		s.mu.Lock()
 		c.output = m.Output
+		c.since = time.Now()
+		c.tag = tag
 		s.byOut[m.Output] = c
 		st := s.state
 		s.mu.Unlock()
@@ -184,7 +210,7 @@ func (s *Server) dispatch(ctx context.Context, c *conn, m msg) {
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
-			cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			cctx, cancel := context.WithTimeout(context.WithValue(context.WithValue(ctx, sinceKey{}, c.since), tagKey{}, c.tag), 30*time.Second)
 			defer cancel()
 			data, err := s.handler(cctx, c.output, m.Method, m.Args)
 			r := msg{Type: "reply", ID: m.ID, OK: err == nil, Data: data}
@@ -232,6 +258,35 @@ func (s *Server) LastFrame(output string) time.Time {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.frames[output]
+}
+
+// Identify has the player on output draw marks.
+func (s *Server) Identify(output string, marks []Mark) error {
+	s.mu.Lock()
+	c := s.byOut[output]
+	s.mu.Unlock()
+	if c == nil {
+		return fmt.Errorf("no player on output %s", output)
+	}
+	return c.send(msg{Type: "identify", Marks: marks})
+}
+
+type (
+	sinceKey struct{}
+	tagKey   struct{}
+)
+
+// Tag is what Server.Tag returned when the player making a call connected.
+func Tag(ctx context.Context) string {
+	t, _ := ctx.Value(tagKey{}).(string)
+	return t
+}
+
+// Since is when the player making a call connected: the context a Handler
+// gets carries it. Zero for other contexts.
+func Since(ctx context.Context) time.Time {
+	t, _ := ctx.Value(sinceKey{}).(time.Time)
+	return t
 }
 
 // Reload asks the player on output to reload its window.
