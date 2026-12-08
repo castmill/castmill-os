@@ -25,5 +25,8 @@ do_install() {
         ${UNPACKDIR}/${CASTMILL_RAUC_SYSTEM_CONF} > ${D}${nonarch_libdir}/rauc/system.conf
     install -m 0644 ${CASTMILL_RAUC_KEYRING} ${D}${nonarch_libdir}/rauc/keyring.pem
 }
-do_install[file-checksums] += "${CASTMILL_RAUC_KEYRING}:False"
+# ":True": the file exists, so its content is part of the task's hash.
+# BitBake skips entries marked ":False", and the package with whichever
+# keyring was built first would then be reused from the cache.
+do_install[file-checksums] += "${CASTMILL_RAUC_KEYRING}:True"
 do_install[vardeps] += "CASTMILL_COMPATIBLE CASTMILL_UUID_ROOTFS_A CASTMILL_UUID_ROOTFS_B CASTMILL_RAUC_SYSTEM_CONF"

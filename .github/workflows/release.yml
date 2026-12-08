@@ -94,7 +94,33 @@ jobs:
       - name: Install RAUC
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends rauc
+          sudo apt-get install -y -q --no-install-recommends rauc squashfs-tools e2fsprogs
+
+      # A release image must trust the production root CA and nothing else:
+      # with another keyring it can't install the bundles signed below, and
+      # it would install bundles signed with that other key. Checked in the
+      # root file system each bundle carries, which is the one in the images.
+      - name: Check that the images trust the production keyring
+        run: |
+          ring=layers/meta-castmill/files/keys/production-keyring.pem
+          for b in dist/*.raucb; do
+            d="$RUNNER_TEMP/bundle"
+            rm -rf "$d"
+            unsquashfs -q -n -d "$d" "$b"
+            img="$(find "$d" -name '*.ext4' | head -n 1)"
+            if [ -z "$img" ]; then
+              echo "::error::$(basename "$b"): no root file system found in the bundle."
+              exit 1
+            fi
+            debugfs -R "cat /usr/lib/rauc/keyring.pem" "$img" > "$d/keyring.pem" 2>/dev/null
+            if ! cmp -s "$d/keyring.pem" "$ring"; then
+              echo "::error::$(basename "$b"): the image's RAUC keyring is not the production keyring" \
+                "(subject: $(openssl x509 -in "$d/keyring.pem" -noout -subject 2>/dev/null || echo unreadable))."
+              exit 1
+            fi
+            echo "$(basename "$b"): production keyring"
+          done
+          rm -rf "$RUNNER_TEMP/bundle"
 
       - name: Re-sign bundles with the production key
         env:
