@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -91,10 +92,15 @@ func (a *Agent) displayTrialPath() string {
 	return filepath.Join(a.Cfg.StateDir(), "display-trial.json")
 }
 
-func (a *Agent) loadDisplayRevisions() displayRevisions {
+// loadDisplayRevisions reads the revisions. A file that doesn't exist yet is
+// the initial state; one that can't be read is an error, so that the
+// highest accepted revision is never taken for 0.
+func (a *Agent) loadDisplayRevisions() (displayRevisions, error) {
 	var r displayRevisions
-	_ = config.ReadJSON(a.displayRevisionsPath(), &r)
-	return r
+	if err := config.ReadJSON(a.displayRevisionsPath(), &r); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return displayRevisions{}, fmt.Errorf("display revisions: %w", err)
+	}
+	return r, nil
 }
 
 // restoreDisplayTrial runs when the agent starts: a trial that was never
@@ -133,7 +139,13 @@ func (a *Agent) undoDisplays(ctx context.Context) {
 		failed("restart the display session", err)
 		return
 	}
-	r := a.loadDisplayRevisions()
+	r, err := a.loadDisplayRevisions()
+	if err != nil {
+		// The trial's revision was accepted: the counter is at least that.
+		a.Log.Warn("revisions unreadable; written again from the trial", "err", err)
+		r = displayRevisions{}
+	}
+	r.Accepted = max(r.Accepted, t.Revision)
 	r.Running = t.PreviousRevision
 	r.Error = fmt.Sprintf("layout %d undone: %s", t.Revision, t.undo)
 	if err := config.WriteJSONAtomic(a.displayRevisionsPath(), r, 0o644); err != nil {
@@ -192,7 +204,10 @@ func (a *Agent) setDisplays(ctx context.Context, args json.RawMessage) error {
 	if a.displayTrial != nil && a.displayTrial.undo != "" {
 		return errors.New("set_displays: the last layout is being undone; try again in a moment")
 	}
-	r := a.loadDisplayRevisions()
+	r, err := a.loadDisplayRevisions()
+	if err != nil {
+		return fmt.Errorf("set_displays: %w", err)
+	}
 	if in.Revision <= r.Accepted {
 		return fmt.Errorf("set_displays: revision %d is not newer than %d", in.Revision, r.Accepted)
 	}
@@ -308,9 +323,12 @@ func (a *Agent) displaysReport(ctx context.Context, output string, since time.Ti
 	d := session.LoadDisplay(a.Cfg.DisplayConfigPath())
 	l := a.layout()
 	connected := telemetry.ConnectedOutputs(a.SysRoot)
-	r := a.loadDisplayRevisions()
+	r, err := a.loadDisplayRevisions()
 	rep := DisplaysReport{Host: a.machineID, Revision: r.Running, Walls: []api.Wall{},
 		Errors: append([]string{}, l.Errors...), Trial: a.displayTrial != nil}
+	if err != nil {
+		rep.Errors = append(rep.Errors, err.Error())
+	}
 	if r.Error != "" {
 		rep.Errors = append(rep.Errors, r.Error)
 	}

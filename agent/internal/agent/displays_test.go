@@ -308,6 +308,19 @@ func TestDisplaysWithoutUnitControl(t *testing.T) {
 	if r := p.callArgs("set_displays", wallLayout(host, 9)); r["ok"] == true {
 		t.Fatal("a layout was taken without a way to restart the session")
 	}
+	// Nor with revisions that can't be read: the counter isn't taken for 0.
+	revisions := filepath.Join(cfg.StateDir(), "display-revisions.json")
+	if err := os.WriteFile(revisions, []byte("{broken"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := &Agent{Cfg: cfg}
+	if _, err := a.loadDisplayRevisions(); err == nil {
+		t.Fatal("broken revisions were read as the initial state")
+	}
+	if rep := p.call("displays")["data"].(map[string]any); len(rep["errors"].([]any)) == 0 {
+		t.Fatalf("unreadable revisions not reported: %v", rep)
+	}
+	os.Remove(revisions)
 	time.Sleep(300 * time.Millisecond)
 	if rep := p.call("displays")["data"].(map[string]any); rep["trial"] != true {
 		t.Fatalf("the trial ended without restarting the session: %v", rep)
