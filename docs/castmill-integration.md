@@ -24,7 +24,7 @@ How a Castmill OS device works with the Castmill platform ([ADR-0008](adr/0008-r
 2. Each kiosk-shell process (`castmill-player@<output>`) loads that URL: Castmill's device app.
 3. The device app finds `window.castmillOS` and uses `CastmillOSMachine` instead of the browser machine.
 4. The first time, it registers with Castmill: it shows a pincode and a QR code, and an operator claims the screen in the dashboard. Each output is a separate Castmill device, except in a [video wall](operate/video-walls.md), which is the device of its first output.
-5. From then on the device app connects to Castmill as usual. When the backend can't be reached, the kiosk shell shows its local status page and retries every 30 seconds.
+5. From then on the device app connects to Castmill as usual. When the backend can't be reached, the kiosk shell shows its local status page. It loads the device app again when the agent reports that Castmill answers, and tries on its own every 5 minutes (every 30 seconds while the agent reaches Castmill).
 
 ## The castmillOS bridge (version 1)
 

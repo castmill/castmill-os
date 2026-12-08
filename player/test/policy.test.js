@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { decideView, isNavigationAllowed, isTrustedBridgeSender, outputFromArgv } = require('../app/policy');
+const { decideView, isNavigationAllowed, isTrustedBridgeSender, outputFromArgv, retryDelay } = require('../app/policy');
 
 test('decideView', () => {
   assert.deepStrictEqual(decideView(null), { view: 'status', reason: 'starting' });
@@ -12,6 +12,12 @@ test('decideView', () => {
   assert.strictEqual(decideView({ player_url: 'http://localhost:4000/' }).view, 'content');
   // Development images may use a plain-http Castmill dev server.
   assert.strictEqual(decideView({ player_url: 'http://10.0.2.2:4000/', dev_image: true }).view, 'content');
+});
+
+test('retryDelay', () => {
+  assert.strictEqual(retryDelay({ online: true }), 30_000);
+  assert.strictEqual(retryDelay({ online: false }), 300_000);
+  assert.strictEqual(retryDelay(null), 300_000);
 });
 
 test('isNavigationAllowed', () => {

@@ -61,7 +61,7 @@ The kiosk shell runs on Electron, but it isn't Castmill's desktop Electron playe
 
 The bridge only answers the top-level page of the Castmill server the device loaded. Iframes and other sites can't reach it. The details, including every method, are in [Castmill integration](../castmill-integration.md).
 
-When the server can't be reached, the kiosk shell shows a local status page with the device name, the output, the OS version and the connection state, and tries again every 30 seconds. Once the device app has loaded, Castmill's service worker keeps it available offline.
+When the server can't be reached, the kiosk shell shows a local status page with the device name, the output, the OS version and the connection state, and loads the device app as soon as the server answers. Once the device app has loaded, Castmill's service worker keeps it available offline.
 
 ## Self-healing
 

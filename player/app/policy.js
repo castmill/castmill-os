@@ -14,6 +14,16 @@ function decideView(state) {
   return { view: 'content', url: state.player_url };
 }
 
+/**
+ * How long the status page stays after a failed load before the next try.
+ * The agent checks the same address: while it can't reach Castmill a try
+ * would only blank the screen, so tries are rare, and the shell loads as
+ * soon as the agent reports that Castmill answers.
+ */
+function retryDelay(state) {
+  return state?.online ? 30_000 : 300_000;
+}
+
 /** https everywhere; plain http only for loopback or on development images. */
 function isAllowedScheme(u, allowHttp = false) {
   try {
@@ -66,4 +76,4 @@ function outputFromArgv(argv) {
   return process.env.CASTMILL_OUTPUT || 'default';
 }
 
-module.exports = { decideView, isNavigationAllowed, isTrustedBridgeSender, outputFromArgv, isAllowedScheme };
+module.exports = { decideView, retryDelay, isNavigationAllowed, isTrustedBridgeSender, outputFromArgv, isAllowedScheme };

@@ -21,14 +21,13 @@ const fs = require('node:fs');
 const { AgentLink } = require('./agentlink');
 const { MachineBridge } = require('./bridge');
 const { probeGPU } = require('./gpu');
-const { decideView, isNavigationAllowed, isTrustedBridgeSender, outputFromArgv } = require('./policy');
+const { decideView, isNavigationAllowed, isTrustedBridgeSender, outputFromArgv, retryDelay } = require('./policy');
 
 const OUTPUT = outputFromArgv(process.argv);
 const APP_ID = `castmill-output-${OUTPUT}`;
 const SOCKET = process.env.CASTMILL_AGENT_SOCKET || '/run/castmill-agent/player.sock';
 const PLAYER_CONFIG = process.env.CASTMILL_PLAYER_CONFIG || '/data/castmill/config/agent/player.json';
 const STATUS_PAGE = path.join(__dirname, 'status.html');
-const RETRY_LOAD_MS = 30_000;
 const HANG_RELOAD_MS = 10_000;
 // Development only: a normal window instead of a fullscreen kiosk window,
 // for running the shell on a workstation (see player/README.md).
@@ -63,6 +62,10 @@ let agentState = null;
 let current = { view: null, url: null };
 let hangTimer = null;
 let retryTimer = null;
+// The URL whose load failed. The status page stays until the retry timer
+// fires or the agent reaches Castmill: loading blanks the window until the
+// load fails, so not on every state message from the agent.
+let failedURL = null;
 
 const agent = new AgentLink(SOCKET, OUTPUT);
 let bridge = null;
@@ -137,12 +140,14 @@ function createWindow() {
     log(`load failed (${code} ${desc}): ${url}`);
     // Not from inside the failing navigation's event: a load started here
     // can be dropped, leaving an unpainted window.
+    failedURL = current.url;
     setImmediate(() => showStatus({ reason: 'offline', detail: desc }));
     clearTimeout(retryTimer);
     retryTimer = setTimeout(() => {
+      failedURL = null;
       current = { view: null, url: null };
       apply();
-    }, RETRY_LOAD_MS);
+    }, retryDelay(agentState));
   });
   wc.on('did-finish-load', () => {
     log('showing', current.view === 'content' ? current.url : 'status page');
@@ -182,6 +187,10 @@ function apply() {
     return;
   }
   if (current.view === 'content' && current.url === d.url) return;
+  if (d.url === failedURL) {
+    showStatus(lastStatus); // the page shows the agent's new state
+    return;
+  }
   clearTimeout(retryTimer);
   current = { view: 'content', url: d.url };
   log('loading', d.url);
@@ -200,10 +209,13 @@ function reloadCurrent() {
 
 agent.on('message', (m) => {
   switch (m.type) {
-    case 'state':
+    case 'state': {
+      const cameOnline = Boolean(m.state?.online) && !agentState?.online;
       agentState = m.state;
+      if (cameOnline) failedURL = null; // load now, not at the next retry
       apply();
       break;
+    }
     case 'reload':
       log('reload requested by agent');
       reloadCurrent();
