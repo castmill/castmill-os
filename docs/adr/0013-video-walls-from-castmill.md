@@ -29,6 +29,15 @@ Setting up a wall has to be something an operator does in the dashboard in a min
 
 The wall stays the Castmill device of its first cell (ADR-0012). The dashboard therefore enables a wall **on a device**: that device's output becomes the first cell, and it keeps its pairing, name and content. Devices on the wall's other outputs are shown as "part of the wall of *device*" and not as offline; disabling the wall brings them back.
 
+### Who may change a PC's layout
+
+Every output has its own pairing and token, and a wall stops the players of the outputs it takes. Control of one screen must not give control of another one:
+
+- Castmill groups devices by PC **inside one organization**. Devices of other organizations on the same PC are never shown, and their outputs appear as "in use".
+- A layout change needs the operator's permission to manage every registered device whose output it takes or releases, not only the device the wall is enabled on.
+- An output with a device of another organization, or one the operator may not manage, can't be put in a wall.
+- `host` is what the device says about itself. It is used to group and to draw the Screens section, never as proof: the checks above use the devices' pairings in Castmill.
+
 ### The device describes the PC
 
 Each player reports the PC it runs on, on the device channel (`displays:report`, on join and when it changes):
@@ -52,17 +61,19 @@ Each player reports the PC it runs on, on the device channel (`displays:report`,
 
 ### Castmill sends the layout
 
-The backend pushes `displays` on the device channel to the wall's device: `{walls: [{grid, outputs, bezel}]}`, or `{walls: []}` for independent screens. The device app passes it to the bridge (`setDisplays`). The agent:
+Castmill keeps the layout of the PC and always sends all of it: `displays` on the device channel, `{walls: [{grid, outputs, bezel}, …]}`, with every wall the PC should have. Enabling, changing or disabling one wall sends the list with only that wall changed, so a PC with two 2×1 walls keeps the other one. `{walls: []}` means no walls at all. The message goes to a device of the PC that is online; the device app passes it to the bridge (`setDisplays`). The agent:
 
 1. validates it with ADR-0012's rules and refuses an invalid layout without changing anything;
-2. keeps the layout it had, writes the new one to `display.json` and restarts the display session (a few seconds of black);
+2. saves the layout it has as the last good one, marks the new one as on trial, writes it to `display.json` and restarts the display session (a few seconds of black);
 3. reports the result with `displays:report`.
 
-Every output of a PC shares one `display.json`. As with OS updates, the most recent instruction wins, and a wall replaces the walls it overlaps.
+Every output of a PC shares one `display.json`: the list replaces all of its walls, and the most recent list wins.
 
 ### Automatic revert
 
-A wrong layout must never leave a screen nobody can reach. After a change, the wall's player has 90 seconds to load the device app and report. If it doesn't, the agent restores the layout it kept, restarts the session and reports the failure in `errors`. A layout that survives those 90 seconds is kept across reboots.
+A wrong layout must never leave a screen nobody can reach. After a change, every player the new layout starts has 90 seconds to load the device app and report. If one doesn't, the agent restores the last good layout, restarts the session and reports the failure in `errors`. A layout that passes is confirmed: the trial mark is removed.
+
+The last good layout and the trial mark are files on `/data`, written before the session restarts. If the agent restarts or the device reboots during a trial, the layout was never confirmed: the agent restores the last good one before the display session starts.
 
 ### Identify
 
