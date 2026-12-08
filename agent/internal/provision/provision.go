@@ -193,13 +193,14 @@ func writeWiFi(nmDir, ssid, psk string, hidden bool) error {
 }
 
 // keyfileValue escapes a string the way NetworkManager writes its keyfiles:
-// a backslash starts an escape, a leading space is dropped, and in an SSID
-// ";" separates a list of bytes.
+// a backslash starts an escape, a leading space or tab is dropped, and in
+// an SSID ";" separates a list of bytes.
 func keyfileValue(s string, ssid bool) string {
 	s = strings.ReplaceAll(s, `\`, `\\`)
 	if ssid {
 		s = strings.ReplaceAll(s, ";", `\\;`)
 	}
+	s = strings.ReplaceAll(s, "\t", `\t`)
 	if strings.HasPrefix(s, " ") {
 		s = `\s` + s[1:]
 	}

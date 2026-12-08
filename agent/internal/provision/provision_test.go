@@ -259,6 +259,7 @@ func TestKeyfileValue(t *testing.T) {
 		{`My;Net\1`, true, `My\\;Net\\1`},
 		{`My;Net\1-pw`, false, `My;Net\\1-pw`},
 		{" lead", true, `\slead`},
+		{"\tStore\t1", true, `\tStore\t1`},
 	} {
 		if got := keyfileValue(c.in, c.ssid); got != c.want {
 			t.Errorf("keyfileValue(%q, %v) = %q, want %q", c.in, c.ssid, got, c.want)
