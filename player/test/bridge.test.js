@@ -109,6 +109,17 @@ test('hardware info: agent and kiosk shell facts, documented fields only', async
   assert.deepStrictEqual(calls, ['hardware_info']);
 });
 
+test('hardware info: the display line names the PC and its outputs', async () => {
+  const { b } = bridge({
+    agentCall: async () => ({ memory: '8 GB', host: '2 of 4 outputs connected, castmill-os-1a2b3c4d' }),
+    hardware: async () => ({ display: 'HDMI-A-2, 1920 × 1080, 60 Hz' }),
+  });
+  assert.deepStrictEqual(await b.handle('getHardwareInfo'), {
+    memory: '8 GB',
+    display: 'HDMI-A-2, 1920 × 1080, 60 Hz (2 of 4 outputs connected, castmill-os-1a2b3c4d)',
+  });
+});
+
 test('hardware info: partial when the agent or the GPU probe fails', async () => {
   const { b } = bridge({
     agentCall: async () => {

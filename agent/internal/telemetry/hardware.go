@@ -14,11 +14,26 @@ import (
 type Hardware struct {
 	CPU    string `json:"cpu,omitempty"`    // e.g. "Intel N100 (4 cores)"
 	Memory string `json:"memory,omitempty"` // installed RAM, e.g. "8 GB"
+	// Host tells the outputs of one PC apart from other PCs: each output is
+	// its own Castmill device. E.g. "2 of 4 outputs connected, castmill-os-1a2b3c4d".
+	Host string `json:"host,omitempty"`
 }
 
 // ReadHardware describes the CPU and memory of the system at root.
 func ReadHardware(root string) Hardware {
 	return Hardware{CPU: cpuModel(root), Memory: memorySize(root)}
+}
+
+// HostSummary is Hardware.Host for the outputs of the system at root.
+func HostSummary(root, deviceName string) string {
+	connected, total := 0, 0
+	for _, c := range ConnectedOutputs(root) {
+		total++
+		if c {
+			connected++
+		}
+	}
+	return fmt.Sprintf("%d of %d outputs connected, %s", connected, total, deviceName)
 }
 
 // Arm CPU part numbers (implementer 0x41) of the cores in supported and
