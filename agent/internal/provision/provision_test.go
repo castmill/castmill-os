@@ -245,3 +245,24 @@ func TestWiFiCountryLoadedStack(t *testing.T) {
 		t.Fatalf("set %v, want ES then 00", set)
 	}
 }
+
+func TestKeyfileValue(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		ssid bool
+		want string
+	}{
+		{"Store-Signage", true, "Store-Signage"},
+		{`a\b`, false, `a\\b`},
+		{" lead; ing ", false, `\slead; ing `},
+		// As NetworkManager 1.x writes them (nmcli connection add).
+		{`My;Net\1`, true, `My\\;Net\\1`},
+		{`My;Net\1-pw`, false, `My;Net\\1-pw`},
+		{" lead", true, `\slead`},
+		{"\tStore\t1", true, `\tStore\t1`},
+	} {
+		if got := keyfileValue(c.in, c.ssid); got != c.want {
+			t.Errorf("keyfileValue(%q, %v) = %q, want %q", c.in, c.ssid, got, c.want)
+		}
+	}
+}
