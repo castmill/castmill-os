@@ -39,11 +39,11 @@ table inet castmill {
         ct state established,related accept
         oif lo accept
         # IPv6 needs neighbour discovery, router solicitation and multicast
-        # listener reports; errors and ping in both families.
+        # listener reports; errors in both families.
         icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem,
-                      echo-request, nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert,
+                      nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert,
                       mld-listener-report, mld2-listener-report } accept
-        icmp type { destination-unreachable, time-exceeded, parameter-problem, echo-request } accept
+        icmp type { destination-unreachable, time-exceeded, parameter-problem } accept
         # DHCP, DHCPv6 (to all servers, and to one server when it renews).
         udp sport 68 udp dport 67 accept
         meta nfproto ipv6 udp sport 546 udp dport 547 accept
@@ -57,6 +57,9 @@ table inet castmill {
         # through Castmill). output_lan has the exceptions.
         ip daddr @lan4 jump output_lan
         ip6 daddr @lan6 jump output_lan
+        # Ping, but not to the local network: it would find its machines.
+        icmp type echo-request accept
+        icmpv6 type echo-request accept
         # The web, and nothing else: HTTP, HTTPS, HTTP/3.
         tcp dport { 80, 443 } accept
         udp dport 443 accept

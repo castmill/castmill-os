@@ -280,6 +280,13 @@ func TestProxyFirewallRules(t *testing.T) {
 	if got := ProxyFirewallRules(env); got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
+	// An address without a scheme is an http proxy.
+	os.WriteFile(env, []byte("http_proxy=10.0.0.5:8080\nhttps_proxy=proxy.lan\n"), 0o644)
+	want = "flush chain inet castmill output_proxy\n" +
+		"add rule inet castmill output_proxy tcp dport { 80, 8080 } accept\n"
+	if got := ProxyFirewallRules(env); got != want {
+		t.Fatalf("without a scheme: got %q, want %q", got, want)
+	}
 	// Nothing from the file reaches the rules but port numbers.
 	os.WriteFile(env, []byte("http_proxy=http://x:99999\nhttps_proxy=http://y:80 } accept; flush ruleset; #\n"), 0o644)
 	if got := ProxyFirewallRules(env); got != "flush chain inet castmill output_proxy\n" {

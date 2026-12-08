@@ -292,6 +292,11 @@ func ProxyFirewallRules(proxyEnv string) string {
 		if !ok || (k != "http_proxy" && k != "https_proxy") {
 			continue
 		}
+		// "10.0.0.5:3128" is a proxy too: Go's and Chromium's proxy settings
+		// take an address without a scheme as http.
+		if !strings.Contains(v, "://") {
+			v = "http://" + v
+		}
 		u, err := url.Parse(v)
 		if err != nil || u.Host == "" {
 			continue
