@@ -275,7 +275,7 @@ func (a *Agent) call(ctx context.Context, output, method string, args json.RawMe
 	case "device_info":
 		return a.deviceInfo(), nil
 	case "displays":
-		return a.displaysReport(output, playerlink.Since(ctx)), nil
+		return a.displaysReport(ctx, output, playerlink.Since(ctx)), nil
 	case "set_displays":
 		return nil, a.setDisplays(ctx, args)
 	case "identify":

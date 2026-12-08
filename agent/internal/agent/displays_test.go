@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,9 +16,8 @@ import (
 	"github.com/castmill/castmill-os/agent/internal/session"
 )
 
-// fakeSystemd counts restarts of the display session. Like the session, a
-// restart writes the layout file (unreadable here: the layout is planned
-// from display.json).
+// fakeSystemd counts restarts of the display session; every restart is a
+// new run of it.
 type fakeSystemd struct {
 	mu       sync.Mutex
 	restarts int
@@ -34,11 +34,13 @@ func (f *fakeSystemd) RestartUnit(_ context.Context, unit string) error {
 	}
 	if unit == sessionUnit {
 		f.restarts++
-		layout := filepath.Join(f.sys, session.LayoutFile)
-		os.MkdirAll(filepath.Dir(layout), 0o755)
-		os.WriteFile(layout, []byte("starting"), 0o644)
 	}
 	return nil
+}
+func (f *fakeSystemd) InvocationID(context.Context, string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return fmt.Sprintf("run-%d", f.restarts), nil
 }
 func (f *fakeSystemd) ResetFailedUnit(context.Context, string) error { return nil }
 func (f *fakeSystemd) Reboot(context.Context) error                  { return nil }
@@ -286,4 +288,31 @@ func TestDisplayUndoIsRetried(t *testing.T) {
 		errs := rep["errors"].([]any)
 		return rep["trial"] != true && len(errs) == 1 && strings.Contains(errs[0].(string), "could not be restarted")
 	})
+}
+
+// Without a connection to systemd the agent can't restart the display
+// session: it takes no layout, and a trial found at start stays on disk.
+func TestDisplaysWithoutUnitControl(t *testing.T) {
+	cfg, sys := setup(t, "http://127.0.0.1:1")
+	twoOutputs(t, sys)
+	os.MkdirAll(cfg.StateDir(), 0o755)
+	trialFile := filepath.Join(cfg.StateDir(), "display-trial.json")
+	trial := displayTrial{Revision: 5, Previous: session.Display{}, PreviousRevision: 4}
+	if err := config.WriteJSONAtomic(trialFile, trial, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	start(t, &Agent{Cfg: cfg, SysRoot: sys, displayTrialTime: time.Second})
+	p := dialPlayer(t, cfg.PlayerSocketPath(), "Virtual-1")
+	host := machineID(t, cfg)
+
+	if r := p.callArgs("set_displays", wallLayout(host, 9)); r["ok"] == true {
+		t.Fatal("a layout was taken without a way to restart the session")
+	}
+	time.Sleep(300 * time.Millisecond)
+	if rep := p.call("displays")["data"].(map[string]any); rep["trial"] != true {
+		t.Fatalf("the trial ended without restarting the session: %v", rep)
+	}
+	if _, err := os.Stat(trialFile); err != nil {
+		t.Fatal("the trial file is gone:", err)
+	}
 }

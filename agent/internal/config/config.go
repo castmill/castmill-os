@@ -268,6 +268,20 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
+// RemoveSync removes a file and flushes its directory, so a power cut
+// doesn't bring the file back. A file that isn't there is not an error.
+func RemoveSync(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	d, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}
+
 // WriteJSONAtomic marshals v and writes it atomically.
 func WriteJSONAtomic(path string, v any, perm os.FileMode) error {
 	b, err := json.MarshalIndent(v, "", "  ")

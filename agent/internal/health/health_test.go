@@ -58,7 +58,10 @@ type fakeSystemd struct{ states map[string]string }
 
 func (f *fakeSystemd) RestartUnit(context.Context, string) error     { return nil }
 func (f *fakeSystemd) ResetFailedUnit(context.Context, string) error { return nil }
-func (f *fakeSystemd) Reboot(context.Context) error                  { return nil }
+func (f *fakeSystemd) InvocationID(context.Context, string) (string, error) {
+	return "", nil
+}
+func (f *fakeSystemd) Reboot(context.Context) error { return nil }
 func (f *fakeSystemd) UnitActive(_ context.Context, u string) (string, error) {
 	if s, ok := f.states[u]; ok {
 		return s, nil

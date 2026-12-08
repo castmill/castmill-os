@@ -5,6 +5,7 @@ package system
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -50,6 +51,7 @@ type Manager interface {
 	ResetFailedUnit(ctx context.Context, unit string) error
 	Reboot(ctx context.Context) error
 	UnitActive(ctx context.Context, unit string) (string, error)
+	InvocationID(ctx context.Context, unit string) (string, error)
 	FailedUnits(ctx context.Context) ([]string, error)
 }
 
@@ -102,6 +104,22 @@ func (m *DBusManager) UnitActive(ctx context.Context, unit string) (string, erro
 	}
 	s, _ := v.Value().(string)
 	return s, nil
+}
+
+// InvocationID identifies one run of a unit: it changes every time the unit
+// starts. Empty for a unit that never ran.
+func (m *DBusManager) InvocationID(ctx context.Context, unit string) (string, error) {
+	var path dbus.ObjectPath
+	if err := m.systemd().CallWithContext(ctx, "org.freedesktop.systemd1.Manager.LoadUnit", 0, unit).Store(&path); err != nil {
+		return "", err
+	}
+	var v dbus.Variant
+	if err := m.conn.Object("org.freedesktop.systemd1", path).CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0,
+		"org.freedesktop.systemd1.Unit", "InvocationID").Store(&v); err != nil {
+		return "", err
+	}
+	b, _ := v.Value().([]byte)
+	return hex.EncodeToString(b), nil
 }
 
 // FailedUnits lists units in the failed state.
