@@ -45,6 +45,7 @@ function signalLevel(signal) {
 function signalIcon(signal) {
   const el = document.createElement('span');
   el.className = `signal level-${signalLevel(signal)}`;
+  el.setAttribute('role', 'img');
   el.setAttribute('aria-label', `Signal ${signalLevel(signal)} of 4`);
   for (let i = 0; i < 4; i++) el.appendChild(document.createElement('i'));
   return el;
