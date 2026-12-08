@@ -152,7 +152,13 @@ class MachineBridge {
           this.agentCall('hardware_info').catch(() => ({})),
           this.hardwareFn ? this.hardwareFn().catch(() => ({})) : {},
         ]);
-        return hardwareInfo({ ...os, ...shell });
+        const h = { ...os, ...shell };
+        // Each output is its own Castmill device: the display line also
+        // says which PC it is on and how many outputs that PC has.
+        if (typeof h.display === 'string' && h.display && typeof os.host === 'string' && os.host) {
+          h.display = `${h.display} (${os.host})`;
+        }
+        return hardwareInfo(h);
       }
       // OS updates from Castmill (ADR-0010): the target version Castmill sent
       // on the device channel, and the agent's progress for the dashboard.

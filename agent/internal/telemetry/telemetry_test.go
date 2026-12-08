@@ -77,4 +77,12 @@ func TestConnectedOutputs(t *testing.T) {
 	if !got["HDMI-A-1"] || got["HDMI-A-2"] || !got["Virtual-1"] || len(got) != 3 {
 		t.Fatalf("got %v", got)
 	}
+	if h := HostSummary(root, "castmill-os-1a2b3c4d"); h != "2 of 3 outputs connected, castmill-os-1a2b3c4d" {
+		t.Fatalf("HostSummary: %q", h)
+	}
+	// The same connector name on a second card counts as another output.
+	write(t, root, "sys/class/drm/card1-HDMI-A-1/status", "disconnected\n")
+	if h := HostSummary(root, "x"); h != "2 of 4 outputs connected, x" {
+		t.Fatalf("HostSummary with two cards: %q", h)
+	}
 }

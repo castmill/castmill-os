@@ -259,7 +259,9 @@ func (a *Agent) call(ctx context.Context, output, method string, args json.RawMe
 	case "device_info":
 		return a.deviceInfo(), nil
 	case "hardware_info":
-		return telemetry.ReadHardware(a.SysRoot), nil
+		h := telemetry.ReadHardware(a.SysRoot)
+		h.Host = telemetry.HostSummary(a.SysRoot, a.deviceName())
+		return h, nil
 	case "telemetry":
 		a.mu.Lock()
 		defer a.mu.Unlock()
