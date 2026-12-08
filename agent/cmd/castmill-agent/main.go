@@ -6,6 +6,9 @@
 //	                           (castmill-health.service, root)
 //	castmill-agent health --report-only   periodic check (castmill-health.timer)
 //	castmill-agent provision   apply castmill.conf (castmill-provision.service, root)
+//	castmill-agent firewall-proxy
+//	                           allow the proxy of castmill.conf in the firewall
+//	                           (castmill-firewall-proxy.service, root)
 //	castmill-agent provision-usb /dev/PARTITION
 //	                           apply castmill.conf from a USB stick while offline
 //	                           (castmill-usb-provision@.service, root, started by udev)
@@ -97,6 +100,8 @@ func main() {
 		err = runHealth(ctx, cfg, log, *reportOnly)
 	case "provision":
 		err = runProvision(cfg, log)
+	case "firewall-proxy":
+		err = firewallProxy(cfg)
 	case "provision-usb":
 		err = runProvisionUSB(cfg, log, fs.Arg(0))
 	case "status":
@@ -264,7 +269,6 @@ func runProvision(cfg *config.Agent, log *slog.Logger) error {
 	if cc := provision.ApplyWiFiCountry(p, wifiCountryConf(cfg), log); cc != "" {
 		log.Info("Wi-Fi country", "country", cc)
 	}
-	applyProxyFirewall(p, log)
 	if err != nil {
 		return err
 	}
@@ -276,15 +280,19 @@ func runProvision(cfg *config.Agent, log *slog.Logger) error {
 	return nil
 }
 
-// applyProxyFirewall lets the device reach castmill.conf's proxy on the
-// local network, which the firewall otherwise refuses (castmill.nft). Every
-// boot, and after castmill.conf was applied from a USB stick.
-func applyProxyFirewall(p provision.Paths, log *slog.Logger) {
+// firewallProxy lets the device reach the proxy of castmill.conf, which the
+// firewall otherwise refuses when it is on the local network or on another
+// port than the web's (castmill.nft, chain output_proxy). Run by
+// castmill-firewall-proxy.service: at boot and whenever the proxy settings
+// change, in the device's own network namespace (provisioning from a USB
+// stick runs without a network).
+func firewallProxy(cfg *config.Agent) error {
 	cmd := exec.Command("nft", "-f", "-")
-	cmd.Stdin = strings.NewReader(provision.ProxyFirewallRules(p.ProxyEnv))
+	cmd.Stdin = strings.NewReader(provision.ProxyFirewallRules(provisionPaths(cfg, nil).ProxyEnv))
 	if out, err := cmd.CombinedOutput(); err != nil {
-		log.Warn("firewall: proxy exception not applied", "err", err, "output", strings.TrimSpace(string(out)))
+		return fmt.Errorf("nft: %w: %s", err, strings.TrimSpace(string(out)))
 	}
+	return nil
 }
 
 // wifiCountryConf: the cfg80211 option, linked from

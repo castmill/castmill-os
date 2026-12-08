@@ -44,12 +44,14 @@ table inet castmill {
                       echo-request, nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert,
                       mld-listener-report, mld2-listener-report } accept
         icmp type { destination-unreachable, time-exceeded, parameter-problem, echo-request } accept
-        # DHCP, DHCPv6.
+        # DHCP, DHCPv6 (to all servers, and to one server when it renews).
         udp sport 68 udp dport 67 accept
-        ip6 daddr ff02::1:2 udp sport 546 udp dport 547 accept
+        meta nfproto ipv6 udp sport 546 udp dport 547 accept
         # Names and time: the network's own servers are often on the LAN.
         meta l4proto { tcp, udp } th dport 53 accept
         udp dport 123 accept
+        # The proxy of castmill.conf, wherever it is and whatever its port.
+        jump output_proxy
         # Nothing else to the local network: a player has no business with
         # the venue's other machines (integrations with local systems go
         # through Castmill). output_lan has the exceptions.
@@ -62,13 +64,14 @@ table inet castmill {
     }
 
     # Exceptions for the local network: development images add rules through
-    # the include, and castmill-agent provision fills output_proxy with the
-    # ports of the proxy that castmill.conf names.
+    # the include.
     chain output_lan {
         include "/etc/nftables/castmill-output-lan.d/*.nft"
-        jump output_proxy
         reject with icmpx type admin-prohibited
     }
+
+    # The ports of the proxy that castmill.conf names, filled by
+    # castmill-agent firewall-proxy.
     chain output_proxy {
     }
 }

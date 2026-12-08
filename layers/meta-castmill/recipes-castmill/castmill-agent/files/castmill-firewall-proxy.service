@@ -1,0 +1,18 @@
+[Unit]
+Description=Castmill OS firewall: allow the proxy of castmill.conf
+Documentation=https://os.castmill.com/operate/network
+# The firewall refuses a proxy on the local network or on another port than
+# the web's; this adds the proxy's port (castmill-agent firewall-proxy). At
+# boot once provisioning has written the proxy settings, and whenever they
+# change (castmill-firewall-proxy.path): provisioning from a USB stick runs
+# without a network and can't change the firewall itself.
+After=castmill-firewall.service castmill-provision.service
+Wants=castmill-firewall.service
+Before=castmill-agent.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/castmill-agent firewall-proxy
+
+[Install]
+WantedBy=multi-user.target

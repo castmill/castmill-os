@@ -28,7 +28,7 @@ Refused connections fail at once, they don't time out.
 
 ## Proxies
 
-Set the proxy in [`castmill.conf`](../setup/castmill-conf.md) (`[network.proxy]`). A proxy is usually on the local network: the device then also allows connections to the local network on the proxy's port, and on nothing else.
+Set the proxy in [`castmill.conf`](../setup/castmill-conf.md) (`[network.proxy]`). The device then also allows connections on the proxy's port, whatever the port and wherever the proxy is: usually on the local network, where nothing else is allowed.
 
 ## Content that stops loading
 
