@@ -8,11 +8,30 @@ main { height: 100%; display: flex; flex-direction: column; align-items: center;
 .facts dt { text-align: right; }
 .facts dd { margin: 0; text-align: left; color: #c9ced4; font-family: monospace; }
 .dev { position: fixed; right: 1vw; bottom: 1vh; background: #c00; color: #fff; font-weight: 700; padding: .5vh 1vw; }
+/* The rules below set display on forms and labels, which would show them
+   although they are hidden. */
+[hidden] { display: none !important; }
 .wifi { width: min(70vw, 640px); text-align: left; }
 .wifi h2 { font-size: 2.6vh; font-weight: 600; margin: 0; color: #e8eaed; }
 .networks { list-style: none; margin: 1.5vh 0 0; padding: 0; display: grid; gap: .8vh; max-height: 30vh; overflow-y: auto; }
 .networks button, .wifi button { font: inherit; font-size: 2.2vh; }
 .networks button { width: 100%; text-align: left; padding: 1.2vh 1.4vw; background: #1a1e24; color: #e8eaed; border: 1px solid #2d333b; border-radius: 6px; }
+.networks button { display: flex; align-items: center; gap: 1vw; }
+.networks .ssid { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.networks .note { font-size: 1.8vh; color: #b0b6bd; }
+.networks .lock { width: 2.2vh; height: 2.2vh; flex: none; }
+.networks .lock rect { fill: #b0b6bd; }
+.networks .lock path { fill: none; stroke: #b0b6bd; stroke-width: 1.6; }
+.networks .signal { display: flex; align-items: flex-end; gap: .25vh; height: 2.2vh; flex: none; }
+.networks .signal i { width: .5vh; background: #3a414a; border-radius: 1px; }
+.networks .signal i:nth-child(1) { height: 25%; }
+.networks .signal i:nth-child(2) { height: 50%; }
+.networks .signal i:nth-child(3) { height: 75%; }
+.networks .signal i:nth-child(4) { height: 100%; }
+.networks .signal.level-1 i:nth-child(-n+1),
+.networks .signal.level-2 i:nth-child(-n+2),
+.networks .signal.level-3 i:nth-child(-n+3),
+.networks .signal.level-4 i:nth-child(-n+4) { background: #e8eaed; }
 .networks button:focus, .networks button:hover { border-color: #fb923c; outline: none; }
 .wifi form { display: grid; gap: 1.2vh; margin-top: 2vh; }
 .wifi label { display: grid; gap: .6vh; font-size: 2vh; color: #b0b6bd; }
