@@ -24,6 +24,7 @@ Short documents that record significant decisions, their context and their conse
 | [0010](0010-os-updates-from-castmill.md) | OS updates from Castmill | Accepted |
 | [0011](0011-dm-verity.md) | dm-verity on the system slots | Proposed |
 | [0012](0012-video-walls.md) | Video walls: one player across several outputs | Proposed |
+| [0013](0013-video-walls-from-castmill.md) | Video walls set up from the Castmill dashboard | Proposed |
 
 ## Template
 
