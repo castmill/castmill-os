@@ -34,8 +34,35 @@ window.castmillKiosk?.onState(render);
 
 const wifi = { visible: false, selected: null, timer: null, busy: false };
 
-function bars(signal) {
-  return signal >= 70 ? '▂▄▆█' : signal >= 45 ? '▂▄▆' : signal >= 20 ? '▂▄' : '▂';
+// Signal strength and "secured" are drawn, not written: the image has no
+// font with block or emoji characters, which showed as empty boxes.
+const SVG = 'http://www.w3.org/2000/svg';
+
+function signalLevel(signal) {
+  return signal >= 70 ? 4 : signal >= 45 ? 3 : signal >= 20 ? 2 : 1;
+}
+
+function signalIcon(signal) {
+  const el = document.createElement('span');
+  el.className = `signal level-${signalLevel(signal)}`;
+  el.setAttribute('role', 'img');
+  el.setAttribute('aria-label', `Signal ${signalLevel(signal)} of 4`);
+  for (let i = 0; i < 4; i++) el.appendChild(document.createElement('i'));
+  return el;
+}
+
+function lockIcon() {
+  const svg = document.createElementNS(SVG, 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('class', 'lock');
+  svg.setAttribute('role', 'img');
+  svg.setAttribute('aria-label', 'Password needed');
+  const body = document.createElementNS(SVG, 'rect');
+  for (const [k, v] of Object.entries({ x: 3, y: 7, width: 10, height: 8, rx: 1.5 })) body.setAttribute(k, v);
+  const shackle = document.createElementNS(SVG, 'path');
+  shackle.setAttribute('d', 'M5 7V5a3 3 0 0 1 6 0v2');
+  svg.append(body, shackle);
+  return svg;
 }
 
 function wifiMessage(text) {
@@ -60,9 +87,20 @@ function renderNetworks(networks) {
     const li = document.createElement('li');
     const b = document.createElement('button');
     b.type = 'button';
-    b.textContent = net
-      ? `${net.ssid}  ${bars(net.signal)}${net.secure ? '  🔒' : ''}${net.active ? '  (connected)' : ''}`
-      : 'Other network…';
+    const name = document.createElement('span');
+    name.className = 'ssid';
+    name.textContent = net ? net.ssid : 'Other network…';
+    b.appendChild(name);
+    if (net) {
+      if (net.active) {
+        const note = document.createElement('span');
+        note.className = 'note';
+        note.textContent = 'connected';
+        b.appendChild(note);
+      }
+      if (net.secure) b.appendChild(lockIcon());
+      b.appendChild(signalIcon(net.signal));
+    }
     b.addEventListener('click', () => selectNetwork(net));
     li.appendChild(b);
     list.appendChild(li);
