@@ -21,7 +21,9 @@ for c in $(git rev-list --no-merges "$range"); do
     echo "  expected: <type>(<scope>)!: <summary>, type one of: ${types//|/, }" >&2
     fail=1
   fi
-  if ! grep -qF "Signed-off-by: $author" <<< "$body"; then
+  if ! grep -qF "Signed-off-by: $author" <<< "$body" &&
+     ! { [[ "$author" == 'dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>' ]] &&
+         grep -qxF 'Signed-off-by: dependabot[bot] <support@github.com>' <<< "$body"; }; then
     echo "::error::$short: missing DCO sign-off \"Signed-off-by: $author\" (use git commit -s)" >&2
     fail=1
   fi

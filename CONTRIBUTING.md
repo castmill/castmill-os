@@ -47,7 +47,7 @@ Signed-off-by: Your Name <you@example.com>
 - **breaking changes:** add `!` after the type/scope and explain in a `BREAKING CHANGE:` footer. For Castmill OS that includes device API changes, disk layout changes that need a reinstall, `castmill.conf` format changes and dropped hardware support.
 - Summary in the imperative ("add", not "added"), lower case, no trailing period, at most 100 characters.
 
-CI checks every commit of a pull request (`scripts/check-commits.sh`). Run it locally with `scripts/check-commits.sh origin/main HEAD`.
+CI checks every commit of a pull request (`scripts/check-commits.sh`). Run it locally with `scripts/check-commits.sh origin/main HEAD`. Dependabot's `support@github.com` sign-off is also accepted for commits authored by its GitHub bot identity.
 
 ## Versioning
 
