@@ -178,18 +178,32 @@ func writeWiFi(nmDir, ssid, psk string, hidden bool) error {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "[connection]\nid=castmill-wifi\ntype=wifi\nautoconnect=true\nautoconnect-priority=10\n\n")
-	fmt.Fprintf(&b, "[wifi]\nmode=infrastructure\nssid=%s\n", ssid)
+	fmt.Fprintf(&b, "[wifi]\nmode=infrastructure\nssid=%s\n", keyfileValue(ssid, true))
 	if hidden {
 		b.WriteString("hidden=true\n")
 	}
 	if psk != "" {
-		fmt.Fprintf(&b, "\n[wifi-security]\nkey-mgmt=wpa-psk\npsk=%s\n", psk)
+		fmt.Fprintf(&b, "\n[wifi-security]\nkey-mgmt=wpa-psk\npsk=%s\n", keyfileValue(psk, false))
 	}
 	b.WriteString("\n[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\naddr-gen-mode=stable-privacy\n")
 	if err := os.MkdirAll(nmDir, 0o700); err != nil {
 		return err
 	}
 	return config.WriteFileAtomic(filepath.Join(nmDir, "castmill-wifi.nmconnection"), []byte(b.String()), 0o600)
+}
+
+// keyfileValue escapes a string the way NetworkManager writes its keyfiles:
+// a backslash starts an escape, a leading space is dropped, and in an SSID
+// ";" separates a list of bytes.
+func keyfileValue(s string, ssid bool) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	if ssid {
+		s = strings.ReplaceAll(s, ";", `\\;`)
+	}
+	if strings.HasPrefix(s, " ") {
+		s = `\s` + s[1:]
+	}
+	return s
 }
 
 // SetTimezone points the localtime symlink at a zoneinfo file.
