@@ -9,9 +9,11 @@ Conflicts=shutdown.target
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/sbin/nft -f /etc/nftables/castmill.nft
-# A restart empties the proxy's exception: put it back. At boot there is
+# A restart empties the proxy's exception and the attached networks: put
+# them back. At boot there is
 # nothing to read yet (castmill-firewall-proxy.service does it later).
 ExecStartPost=-/usr/bin/castmill-agent firewall-proxy
+ExecStartPost=-/usr/bin/castmill-agent firewall-onlink
 ExecStop=/usr/sbin/nft flush ruleset
 
 [Install]

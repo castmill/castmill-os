@@ -22,7 +22,7 @@ If NTP is blocked, the device takes the time from the Castmill server's answers.
 **Outgoing:**
 
 - Anything that isn't the web, names, time or address assignment: mail, SSH, file sharing, databases, any other port.
-- Anything to the local network (private and link-local addresses) except DNS, NTP and DHCP: no web, no ping. A player has no business with the venue's other machines, and one that was compromised couldn't probe them. Integrations with systems on the local network go through Castmill, not through the device.
+- Anything to the local network except DNS, NTP and DHCP: no web, no ping. The local network is every private and link-local address, and every network the device is directly attached to, whatever its addresses (IPv6 networks often use public ones). A player has no business with the venue's other machines, and one that was compromised couldn't probe them. Integrations with systems on the local network go through Castmill, not through the device.
 
 Refused connections fail at once, they don't time out.
 

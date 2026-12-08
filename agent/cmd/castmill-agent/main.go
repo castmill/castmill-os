@@ -6,6 +6,9 @@
 //	                           (castmill-health.service, root)
 //	castmill-agent health --report-only   periodic check (castmill-health.timer)
 //	castmill-agent provision   apply castmill.conf (castmill-provision.service, root)
+//	castmill-agent firewall-onlink
+//	                           tell the firewall which networks the device is
+//	                           attached to (castmill-firewall-onlink.service, root)
 //	castmill-agent firewall-proxy
 //	                           allow the proxy of castmill.conf in the firewall
 //	                           (castmill-firewall-proxy.service, root)
@@ -51,6 +54,7 @@ import (
 	"github.com/castmill/castmill-os/agent/internal/api"
 	"github.com/castmill/castmill-os/agent/internal/config"
 	"github.com/castmill/castmill-os/agent/internal/display"
+	"github.com/castmill/castmill-os/agent/internal/firewall"
 	"github.com/castmill/castmill-os/agent/internal/health"
 	"github.com/castmill/castmill-os/agent/internal/provision"
 	"github.com/castmill/castmill-os/agent/internal/rauc"
@@ -102,6 +106,8 @@ func main() {
 		err = runProvision(cfg, log)
 	case "firewall-proxy":
 		err = firewallProxy(cfg)
+	case "firewall-onlink":
+		err = firewallOnLink()
 	case "provision-usb":
 		err = runProvisionUSB(cfg, log, fs.Arg(0))
 	case "status":
@@ -277,6 +283,24 @@ func runProvision(cfg *config.Agent, log *slog.Logger) error {
 		return nil
 	}
 	log.Info("provisioning applied", "source", res.Source, "applied", strings.Join(res.Applied, ","))
+	return nil
+}
+
+// firewallOnLink tells the firewall which networks the device is directly
+// attached to, so that it treats them as the local network whatever their
+// addresses are (castmill.nft, sets onlink4 and onlink6). Run by
+// castmill-firewall-onlink.service: when NetworkManager reports a change,
+// and every minute.
+func firewallOnLink() error {
+	routes := func(family string) string {
+		out, _ := exec.Command("ip", family, "route", "show").Output()
+		return string(out)
+	}
+	cmd := exec.Command("nft", "-f", "-")
+	cmd.Stdin = strings.NewReader(firewall.OnLinkRules(routes("-4"), routes("-6")))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("nft: %w: %s", err, strings.TrimSpace(string(out)))
+	}
 	return nil
 }
 

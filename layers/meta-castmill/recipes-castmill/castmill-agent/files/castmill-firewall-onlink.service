@@ -1,0 +1,14 @@
+[Unit]
+Description=Castmill OS firewall: the networks the device is attached to
+Documentation=https://os.castmill.com/operate/network
+# The firewall treats the networks the device is directly attached to as
+# the local network, whatever their addresses (castmill-agent
+# firewall-onlink). Started by NetworkManager's dispatcher when addresses
+# or routes change (50-castmill-firewall), and by its timer every minute in
+# case a change was missed.
+After=castmill-firewall.service
+Wants=castmill-firewall.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/castmill-agent firewall-onlink
