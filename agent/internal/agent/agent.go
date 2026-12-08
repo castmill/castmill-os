@@ -61,6 +61,7 @@ type Agent struct {
 	sampler   *telemetry.Sampler
 
 	mu         sync.Mutex
+	publishMu  sync.Mutex // serializes publish()
 	devcfg     api.DeviceConfig
 	rt         state.Runtime
 	osVersion  string
@@ -342,15 +343,24 @@ func (a *Agent) probeLoop(ctx context.Context) {
 	for {
 		err := a.probe(ctx)
 		a.mu.Lock()
+		was := a.rt.BackendError == "" && !a.rt.BackendOK.IsZero()
 		if err == nil {
 			a.rt.BackendOK, a.rt.BackendError = time.Now().UTC(), ""
 		} else {
 			a.rt.BackendError = err.Error()
 		}
 		a.mu.Unlock()
+		// The players wait for this to load the device app: tell them now,
+		// not at the next periodic publish.
+		if (err == nil) != was {
+			a.publish()
+		}
 		wait := time.Minute
 		if err != nil {
-			wait = 20 * time.Second
+			// Often while Castmill can't be reached: a screen that just got
+			// its network (Wi-Fi joined, cable plugged in) should start
+			// within seconds. A check without a network fails at once.
+			wait = 5 * time.Second
 		}
 		select {
 		case <-ctx.Done():
@@ -524,6 +534,11 @@ func (a *Agent) publishLoop(ctx context.Context) {
 }
 
 func (a *Agent) publish() {
+	// One at a time, from the snapshot to the players and the file: two
+	// callers (the periodic loop, a changed check of Castmill) must not
+	// deliver their snapshots in the wrong order.
+	a.publishMu.Lock()
+	defer a.publishMu.Unlock()
 	conn := telemetry.ConnectedOutputs(a.SysRoot)
 	attached := a.player.Outputs()
 	a.mu.Lock()
