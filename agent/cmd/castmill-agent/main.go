@@ -264,6 +264,7 @@ func runProvision(cfg *config.Agent, log *slog.Logger) error {
 	if cc := provision.ApplyWiFiCountry(p, wifiCountryConf(cfg), log); cc != "" {
 		log.Info("Wi-Fi country", "country", cc)
 	}
+	applyProxyFirewall(p, log)
 	if err != nil {
 		return err
 	}
@@ -273,6 +274,17 @@ func runProvision(cfg *config.Agent, log *slog.Logger) error {
 	}
 	log.Info("provisioning applied", "source", res.Source, "applied", strings.Join(res.Applied, ","))
 	return nil
+}
+
+// applyProxyFirewall lets the device reach castmill.conf's proxy on the
+// local network, which the firewall otherwise refuses (castmill.nft). Every
+// boot, and after castmill.conf was applied from a USB stick.
+func applyProxyFirewall(p provision.Paths, log *slog.Logger) {
+	cmd := exec.Command("nft", "-f", "-")
+	cmd.Stdin = strings.NewReader(provision.ProxyFirewallRules(p.ProxyEnv))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		log.Warn("firewall: proxy exception not applied", "err", err, "output", strings.TrimSpace(string(out)))
+	}
 }
 
 // wifiCountryConf: the cfg80211 option, linked from

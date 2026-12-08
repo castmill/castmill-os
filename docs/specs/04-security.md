@@ -24,8 +24,8 @@ Status: v0.3 · Related: SEC-* · Items marked *planned* are not implemented yet
 ## Network exposure
 
 - nftables policy: **drop all inbound** except established and related connections. No SSH daemon in production images.
-- Outbound only: Castmill backend (WebSocket + HTTPS), CDN for bundles and media, NTP.
-- Optional allowlist mode for locked-down customer networks (document the required hosts and ports).
+- Outbound only, and only what a player needs: the web (TCP 80 and 443, UDP 443), DNS, NTP and DHCP. Everything else is refused, and so is the local network except DNS, NTP, DHCP and the port of a configured proxy ([network requirements](../operate/network.md)).
+- Optional allowlist of hosts for locked-down customer networks: not yet. The firewall can't filter by name; the player will, with a list from Castmill.
 - HTTP(S) proxy support, including a custom CA.
 
 ## Identity and secrets

@@ -71,6 +71,7 @@ func runProvisionUSB(cfg *config.Agent, log *slog.Logger, dev string) error {
 	if cc := provision.ApplyWiFiCountry(p, wifiCountryConf(cfg), log); cc != "" {
 		log.Info("Wi-Fi country", "country", cc)
 	}
+	applyProxyFirewall(p, log)
 	if slices.Contains(res.Applied, "wifi") {
 		if err := nm.ReloadConnections(ctx); err != nil {
 			log.Warn("NetworkManager reload", "err", err)

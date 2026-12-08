@@ -16,6 +16,9 @@ import (
 
 	"github.com/castmill/castmill-os/agent/internal/config"
 	"github.com/castmill/castmill-os/agent/internal/wifi"
+	"net/url"
+	"sort"
+	"strconv"
 )
 
 // Paths used by Apply (injectable for tests).
@@ -275,4 +278,43 @@ func ApplyWiFiCountry(p Paths, modprobeConf string, log *slog.Logger) string {
 		}
 	}
 	return cc
+}
+
+// ProxyFirewallRules is the nftables input that lets the device reach the
+// proxy of castmill.conf on the local network: the firewall refuses
+// everything else there (castmill.nft, chain output_lan). proxyEnv is the
+// environment file Apply writes. Without a proxy the chain is emptied.
+func ProxyFirewallRules(proxyEnv string) string {
+	ports := map[int]bool{}
+	b, _ := os.ReadFile(proxyEnv)
+	for _, line := range strings.Split(string(b), "\n") {
+		k, v, ok := strings.Cut(line, "=")
+		if !ok || (k != "http_proxy" && k != "https_proxy") {
+			continue
+		}
+		u, err := url.Parse(v)
+		if err != nil || u.Host == "" {
+			continue
+		}
+		port := u.Port()
+		if port == "" {
+			port = map[string]string{"https": "443"}[u.Scheme]
+			if port == "" {
+				port = "80"
+			}
+		}
+		if n, err := strconv.Atoi(port); err == nil && n > 0 && n < 65536 {
+			ports[n] = true
+		}
+	}
+	var list []string
+	for p := range ports {
+		list = append(list, strconv.Itoa(p))
+	}
+	sort.Strings(list)
+	rules := "flush chain inet castmill output_proxy\n"
+	if len(list) > 0 {
+		rules += "add rule inet castmill output_proxy tcp dport { " + strings.Join(list, ", ") + " } accept\n"
+	}
+	return rules
 }
