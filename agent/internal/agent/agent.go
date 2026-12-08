@@ -61,6 +61,7 @@ type Agent struct {
 	sampler   *telemetry.Sampler
 
 	mu         sync.Mutex
+	publishMu  sync.Mutex // serializes publish()
 	devcfg     api.DeviceConfig
 	rt         state.Runtime
 	osVersion  string
@@ -533,6 +534,11 @@ func (a *Agent) publishLoop(ctx context.Context) {
 }
 
 func (a *Agent) publish() {
+	// One at a time, from the snapshot to the players and the file: two
+	// callers (the periodic loop, a changed check of Castmill) must not
+	// deliver their snapshots in the wrong order.
+	a.publishMu.Lock()
+	defer a.publishMu.Unlock()
 	conn := telemetry.ConnectedOutputs(a.SysRoot)
 	attached := a.player.Outputs()
 	a.mu.Lock()
