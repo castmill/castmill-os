@@ -72,7 +72,7 @@ Every output of a PC shares one `display.json`: the list replaces all of its wal
 
 ### Automatic revert
 
-A wrong layout must never leave a screen nobody can reach. After a change, every player the new layout starts has 90 seconds to load the device app and report. If one doesn't, the agent restores the last good layout, restarts the session and reports the failure in `errors`. A layout that passes is confirmed: the trial mark is removed.
+A wrong layout must never leave a screen nobody can reach. After a change, every player the new layout starts has 90 seconds to load the device app. The sign is local: the device app asks the bridge for `getDisplays` when it starts, registered or not, so an output that shows a registration code counts too, and no answer from Castmill is needed. If one doesn't, the agent restores the last good layout, restarts the session and reports the failure in `errors`. A layout that passes is confirmed: the trial mark is removed.
 
 The last good layout and the trial mark are files on `/data`, written before the session restarts. If the agent restarts or the device reboots during a trial, the layout was never confirmed: the agent restores the last good one before the display session starts.
 
