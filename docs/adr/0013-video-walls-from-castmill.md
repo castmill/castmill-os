@@ -36,7 +36,8 @@ Every output has its own pairing and token, and a wall stops the players of the 
 - Castmill groups devices by PC **inside one organization**. Devices of other organizations on the same PC are never shown, and their outputs appear as "in use".
 - A layout change needs the operator's permission to manage every registered device whose output it takes or releases, not only the device the wall is enabled on.
 - An output with a device of another organization, or one the operator may not manage, can't be put in a wall.
-- `host` is what the device says about itself. It is used to group and to draw the Screens section, never as proof: the checks above use the devices' pairings in Castmill.
+- A device's PC is the machine ID in the hardware ID it registered with (`<machine ID>-<output>`), which can't change without registering again. The `host` in a later report is not used to group: a report with another `host` than the registered one is ignored.
+- A layout is sent only to a device registered on that PC, and the agent refuses a layout that names an output the PC doesn't have. A device that registered with another PC's machine ID is therefore shown with that PC, inside its own organization, but can neither receive that PC's layout elsewhere nor be put in a wall without the permissions above. Registering a device is already an operator's decision.
 
 ### The device describes the PC
 
@@ -45,6 +46,7 @@ Each player reports the PC it runs on, on the device channel (`displays:report`,
 ```json
 {
   "host": "1a2b3c4d5e6f…",
+  "revision": 12,
   "outputs": [
     {"name": "HDMI-A-1", "connected": true, "mode": "1920x1080@60", "device": true},
     {"name": "HDMI-A-2", "connected": true, "mode": "1920x1080@60", "device": true},
@@ -55,20 +57,22 @@ Each player reports the PC it runs on, on the device channel (`displays:report`,
 }
 ```
 
-- `host` is the PC's machine ID, the same on every output. A player's Castmill hardware ID is already `<machine ID>-<output>`, so Castmill groups devices by `host` and matches each to its output.
+- `host` is the PC's machine ID, the same on every output. A player's Castmill hardware ID is already `<machine ID>-<output>`: Castmill groups devices by the machine ID they registered with and matches each to its output (see "Who may change a PC's layout").
 - `walls` is what the display session runs now; `errors` lists walls it refused and why (ADR-0012's rules, for example screens with different resolutions). The dashboard shows them next to the grid.
 - The bridge gets `getDisplays`; the agent already has all of it (`castmill-agent status`).
 
 ### Castmill sends the layout
 
-Castmill keeps the layout of the PC and always sends all of it: `displays` on the device channel, `{walls: [{grid, outputs, bezel}, …]}`, with every wall the PC should have. Enabling, changing or disabling one wall sends the list with only that wall changed, so a PC with two 2×1 walls keeps the other one. `{walls: []}` means no walls at all. The message goes to a device of the PC that is online; the device app passes it to the bridge (`setDisplays`). The agent:
+Castmill keeps the layout of the PC and always sends all of it: `displays` on the device channel, `{revision: 12, walls: [{grid, outputs, bezel}, …]}`, with every wall the PC should have. Enabling, changing or disabling one wall sends the list with only that wall changed, so a PC with two 2×1 walls keeps the other one. `{walls: []}` means no walls at all. The message goes to a device of the PC that is online; the device app passes it to the bridge (`setDisplays`). The agent:
 
 1. fixes the mode of every wall output that has none, as `display wall` does (ADR-0012): the mode its display prefers now, or the mode of the wall's other outputs if it isn't connected. The wall's size then doesn't depend on which screens are on at a later start;
 2. validates the result with ADR-0012's rules and refuses an invalid layout without changing anything;
 3. saves the `display.json` it has (walls and per-output settings) as the last good one, marks the new one as on trial, writes it and restarts the display session (a few seconds of black);
 4. reports the result with `displays:report`.
 
-Every output of a PC shares one `display.json`: the list replaces all of its walls, and the most recent list wins.
+Every output of a PC shares one `display.json`: the list replaces all of its walls.
+
+`revision` is a number Castmill raises with every change to a PC's layout. The agent stores the revision it applied and ignores a message whose revision isn't higher, so a message that arrives late through another output's channel can't undo a newer change. `displays:report` carries the revision the device runs (`"revision": 12`); the dashboard shows a change as pending until the report has it.
 
 ### Automatic revert
 
@@ -76,7 +80,7 @@ A wrong layout must never leave a screen nobody can reach. After a change, every
 
 The last good layout and the trial mark are files on `/data`, written before the session restarts. If the agent restarts or the device reboots during a trial, the layout was never confirmed: the agent restores the last good one before the display session starts.
 
-The last good layout changes only when a trial is confirmed. A new list that arrives during a trial replaces the layout on trial and starts the 90 seconds again; a failure still goes back to the last confirmed layout, never to another unconfirmed one.
+The last good layout changes only when a trial is confirmed. A newer revision that arrives during a trial replaces the layout on trial and starts the 90 seconds again; a failure still goes back to the last confirmed layout, never to another unconfirmed one.
 
 ### Identify
 
