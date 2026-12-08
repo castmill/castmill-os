@@ -287,6 +287,11 @@ func TestProxyFirewallRules(t *testing.T) {
 	if got := ProxyFirewallRules(env); got != want {
 		t.Fatalf("without a scheme: got %q, want %q", got, want)
 	}
+	// A SOCKS proxy without a port is on 1080.
+	os.WriteFile(env, []byte("https_proxy=socks5://proxy.lan\n"), 0o644)
+	if got := ProxyFirewallRules(env); !strings.Contains(got, "tcp dport { 1080 } accept") {
+		t.Fatalf("socks: %q", got)
+	}
 	// Nothing from the file reaches the rules but port numbers.
 	os.WriteFile(env, []byte("http_proxy=http://x:99999\nhttps_proxy=http://y:80 } accept; flush ruleset; #\n"), 0o644)
 	if got := ProxyFirewallRules(env); got != "flush chain inet castmill output_proxy\n" {

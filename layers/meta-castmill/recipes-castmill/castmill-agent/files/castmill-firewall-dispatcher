@@ -2,6 +2,12 @@
 # NetworkManager dispatcher: addresses or routes changed, so the networks
 # the device is attached to may have (castmill-firewall-onlink.service).
 case "$2" in
+pre-up)
+    # NetworkManager waits for this before it reports the connection as up:
+    # the firewall knows the new network before the player and the agent
+    # are told there is one.
+    systemctl start castmill-firewall-onlink.service
+    ;;
 up | down | dhcp4-change | dhcp6-change | connectivity-change)
     systemctl start --no-block castmill-firewall-onlink.service
     ;;

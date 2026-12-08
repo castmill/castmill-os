@@ -292,12 +292,18 @@ func runProvision(cfg *config.Agent, log *slog.Logger) error {
 // castmill-firewall-onlink.service: when NetworkManager reports a change,
 // and every minute.
 func firewallOnLink() error {
-	routes := func(family string) string {
-		out, _ := exec.Command("ip", family, "route", "show").Output()
-		return string(out)
+	// Both tables or nothing: with half the routes the sets would lose
+	// networks, and what they hold now stays until the next run.
+	var routes [2]string
+	for i, family := range []string{"-4", "-6"} {
+		out, err := exec.Command("ip", family, "route", "show").Output()
+		if err != nil {
+			return fmt.Errorf("ip %s route show: %w", family, err)
+		}
+		routes[i] = string(out)
 	}
 	cmd := exec.Command("nft", "-f", "-")
-	cmd.Stdin = strings.NewReader(firewall.OnLinkRules(routes("-4"), routes("-6")))
+	cmd.Stdin = strings.NewReader(firewall.OnLinkRules(routes[0], routes[1]))
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("nft: %w: %s", err, strings.TrimSpace(string(out)))
 	}

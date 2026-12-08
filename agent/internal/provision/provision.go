@@ -303,7 +303,8 @@ func ProxyFirewallRules(proxyEnv string) string {
 		}
 		port := u.Port()
 		if port == "" {
-			port = map[string]string{"https": "443"}[u.Scheme]
+			// The defaults of Go's proxy support and of Chromium.
+			port = map[string]string{"https": "443", "socks5": "1080", "socks5h": "1080", "socks4": "1080", "socks": "1080"}[u.Scheme]
 			if port == "" {
 				port = "80"
 			}

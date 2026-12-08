@@ -82,6 +82,9 @@ do_install() {
     # NetworkManager tells the firewall when the attached networks change.
     install -D -m 0755 ${UNPACKDIR}/castmill-firewall-dispatcher \
         ${D}${sysconfdir}/NetworkManager/dispatcher.d/50-castmill-firewall
+    # pre-up scripts are the ones NetworkManager waits for.
+    install -d ${D}${sysconfdir}/NetworkManager/dispatcher.d/pre-up.d
+    ln -s ../50-castmill-firewall ${D}${sysconfdir}/NetworkManager/dispatcher.d/pre-up.d/50-castmill-firewall
 
     # castmill.conf on a USB stick (applied while offline).
     install -D -m 0644 ${UNPACKDIR}/61-castmill-usb.rules \

@@ -46,7 +46,6 @@ table inet castmill {
     # agent see an error at once instead of waiting for a timeout.
     chain output {
         type filter hook output priority filter; policy drop;
-        ct state established,related accept
         oif lo accept
         # IPv6 needs neighbour discovery, router solicitation and multicast
         # listener reports; errors in both families.
@@ -69,6 +68,11 @@ table inet castmill {
         ip daddr @onlink4 jump output_lan
         ip6 daddr @lan6 jump output_lan
         ip6 daddr @onlink6 jump output_lan
+        # Connections that exist, only now: one to the local network is cut
+        # as soon as the rules above cover it (the attached networks are
+        # learned when the network comes up). Answers on a development
+        # image's SSH connections pass here.
+        ct state established,related accept
         # Ping, but not to the local network: it would find its machines.
         icmp type echo-request accept
         icmpv6 type echo-request accept
