@@ -21,6 +21,11 @@ SRC_URI = " \
     file://castmill-health-report.service \
     file://castmill-health-report.timer \
     file://castmill-provision.service \
+    file://castmill-firewall-proxy.service \
+    file://castmill-firewall-proxy.path \
+    file://castmill-firewall-onlink.service \
+    file://castmill-firewall-onlink.timer \
+    file://castmill-firewall-dispatcher \
     file://60-castmill-display.rules \
     file://castmill-display.conf \
     file://castmill-usb-provision@.service \
@@ -62,7 +67,9 @@ do_install() {
 
     install -d ${D}${systemd_system_unitdir}
     for u in castmill-agent.service castmill-health.service castmill-health-report.service \
-             castmill-health-report.timer castmill-provision.service castmill-usb-provision@.service; do
+             castmill-health-report.timer castmill-provision.service castmill-usb-provision@.service \
+             castmill-firewall-proxy.service castmill-firewall-proxy.path \
+             castmill-firewall-onlink.service castmill-firewall-onlink.timer; do
         install -m 0644 ${UNPACKDIR}/$u ${D}${systemd_system_unitdir}/
     done
 
@@ -72,15 +79,24 @@ do_install() {
     install -D -m 0644 ${UNPACKDIR}/castmill-display.conf \
         ${D}${nonarch_libdir}/modules-load.d/castmill-display.conf
 
+    # NetworkManager tells the firewall when the attached networks change.
+    install -D -m 0755 ${UNPACKDIR}/castmill-firewall-dispatcher \
+        ${D}${sysconfdir}/NetworkManager/dispatcher.d/50-castmill-firewall
+    # pre-up scripts are the ones NetworkManager waits for.
+    install -d ${D}${sysconfdir}/NetworkManager/dispatcher.d/pre-up.d
+    ln -s ../50-castmill-firewall ${D}${sysconfdir}/NetworkManager/dispatcher.d/pre-up.d/50-castmill-firewall
+
     # castmill.conf on a USB stick (applied while offline).
     install -D -m 0644 ${UNPACKDIR}/61-castmill-usb.rules \
         ${D}${nonarch_base_libdir}/udev/rules.d/61-castmill-usb.rules
 }
 do_install[vardeps] += "CASTMILL_BACKEND_URL CASTMILL_BACKEND_CA CASTMILL_DEV_IMAGE CASTMILL_COMPATIBLE"
 
-SYSTEMD_SERVICE:${PN} = "castmill-agent.service castmill-health.service castmill-health-report.timer castmill-provision.service"
+SYSTEMD_SERVICE:${PN} = "castmill-agent.service castmill-health.service castmill-health-report.timer castmill-provision.service \
+    castmill-firewall-proxy.service castmill-firewall-proxy.path castmill-firewall-onlink.timer"
 # castmill-health-report.service is started by its timer, not enabled itself.
-FILES:${PN} += "${systemd_system_unitdir} ${nonarch_base_libdir}/udev/rules.d ${nonarch_libdir}/modules-load.d"
+FILES:${PN} += "${systemd_system_unitdir} ${nonarch_base_libdir}/udev/rules.d ${nonarch_libdir}/modules-load.d \
+    ${sysconfdir}/NetworkManager/dispatcher.d"
 
 RDEPENDS:${PN} = "castmill-base"
 # DDC/CI needs i2c-dev; built into the linux-yocto kernels (castmill.cfg).

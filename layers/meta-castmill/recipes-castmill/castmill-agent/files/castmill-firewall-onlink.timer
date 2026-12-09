@@ -1,0 +1,10 @@
+[Unit]
+Description=Castmill OS firewall: check the attached networks every minute
+
+[Timer]
+OnBootSec=15s
+OnUnitActiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

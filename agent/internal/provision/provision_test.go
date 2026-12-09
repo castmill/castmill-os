@@ -266,3 +266,35 @@ func TestKeyfileValue(t *testing.T) {
 		}
 	}
 }
+
+func TestProxyFirewallRules(t *testing.T) {
+	env := filepath.Join(t.TempDir(), "proxy.env")
+	// No proxy: the chain is emptied.
+	if got := ProxyFirewallRules(env); got != "flush chain inet castmill output_proxy\n" {
+		t.Fatalf("without a proxy: %q", got)
+	}
+	os.WriteFile(env, []byte("http_proxy=http://proxy.lan:3128\nHTTP_PROXY=http://proxy.lan:3128\n"+
+		"https_proxy=https://10.0.0.5\nno_proxy=localhost;drop table x\n"), 0o644)
+	want := "flush chain inet castmill output_proxy\n" +
+		"add rule inet castmill output_proxy tcp dport { 3128, 443 } accept\n"
+	if got := ProxyFirewallRules(env); got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	// An address without a scheme is an http proxy.
+	os.WriteFile(env, []byte("http_proxy=10.0.0.5:8080\nhttps_proxy=proxy.lan\n"), 0o644)
+	want = "flush chain inet castmill output_proxy\n" +
+		"add rule inet castmill output_proxy tcp dport { 80, 8080 } accept\n"
+	if got := ProxyFirewallRules(env); got != want {
+		t.Fatalf("without a scheme: got %q, want %q", got, want)
+	}
+	// A SOCKS proxy without a port is on 1080.
+	os.WriteFile(env, []byte("https_proxy=socks5://proxy.lan\n"), 0o644)
+	if got := ProxyFirewallRules(env); !strings.Contains(got, "tcp dport { 1080 } accept") {
+		t.Fatalf("socks: %q", got)
+	}
+	// Nothing from the file reaches the rules but port numbers.
+	os.WriteFile(env, []byte("http_proxy=http://x:99999\nhttps_proxy=http://y:80 } accept; flush ruleset; #\n"), 0o644)
+	if got := ProxyFirewallRules(env); got != "flush chain inet castmill output_proxy\n" {
+		t.Fatalf("bad ports: %q", got)
+	}
+}

@@ -75,6 +75,7 @@ do_install() {
     install -D -m 0644 ${CASTMILL_LOGO} ${D}${datadir}/castmill/logo.txt
     install -D -m 0644 ${S}/castmill.nft ${D}${sysconfdir}/nftables/castmill.nft
     install -d ${D}${sysconfdir}/nftables/castmill-input.d
+    install -d ${D}${sysconfdir}/nftables/castmill-output-lan.d
     install -D -m 0644 ${S}/NetworkManager.conf ${D}${sysconfdir}/NetworkManager/conf.d/50-castmill.conf
     install -D -m 0644 ${S}/castmill.rules ${D}${datadir}/polkit-1/rules.d/50-castmill.rules
     install -D -m 0644 ${S}/castmill-rauc.dbus.conf ${D}${datadir}/dbus-1/system.d/castmill-rauc.conf

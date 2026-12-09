@@ -1,5 +1,7 @@
 #!/usr/sbin/nft -f
-# Castmill OS firewall (SEC-004): no inbound ports; outbound only.
+# Castmill OS firewall (SEC-004): no inbound ports. Outbound: only what a
+# signage player needs (the web, names, time), and nothing else to the
+# local network.
 flush ruleset
 
 table inet castmill {
@@ -20,7 +22,78 @@ table inet castmill {
     chain forward {
         type filter hook forward priority filter; policy drop;
     }
+    # Addresses of local networks: private, link-local and carrier-grade
+    # NAT, and the addresses that reach every machine on the link (multicast,
+    # broadcast).
+    set lan4 {
+        type ipv4_addr; flags interval
+        elements = { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10,
+                     224.0.0.0/4, 240.0.0.0/4 }
+    }
+    set lan6 {
+        type ipv6_addr; flags interval
+        elements = { fc00::/7, fe80::/10, ff00::/8 }
+    }
+
+    # The networks the device is directly attached to, whatever their
+    # addresses: many IPv6 networks, and some IPv4 ones, use public addresses
+    # on the LAN. Filled by castmill-agent firewall-onlink.
+    set onlink4 {
+        type ipv4_addr; flags interval; auto-merge
+    }
+    set onlink6 {
+        type ipv6_addr; flags interval; auto-merge
+    }
+
+    # Refused connections are rejected, not dropped: the player and the
+    # agent see an error at once instead of waiting for a timeout.
     chain output {
-        type filter hook output priority filter; policy accept;
+        type filter hook output priority filter; policy drop;
+        oif lo accept
+        # IPv6 needs neighbour discovery, router solicitation and multicast
+        # listener reports; errors in both families.
+        icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem,
+                      nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert,
+                      mld-listener-report, mld2-listener-report } accept
+        icmp type { destination-unreachable, time-exceeded, parameter-problem } accept
+        # DHCP, DHCPv6 (to all servers, and to one server when it renews).
+        udp sport 68 udp dport 67 accept
+        meta nfproto ipv6 udp sport 546 udp dport 547 accept
+        # Names and time: the network's own servers are often on the LAN.
+        meta l4proto { tcp, udp } th dport 53 accept
+        udp dport 123 accept
+        # The proxy of castmill.conf, wherever it is and whatever its port.
+        jump output_proxy
+        # Nothing else to the local network: a player has no business with
+        # the venue's other machines (integrations with local systems go
+        # through Castmill). output_lan has the exceptions.
+        ip daddr @lan4 jump output_lan
+        ip daddr @onlink4 jump output_lan
+        ip6 daddr @lan6 jump output_lan
+        ip6 daddr @onlink6 jump output_lan
+        # Connections that exist, only now: one to the local network is cut
+        # as soon as the rules above cover it (the attached networks are
+        # learned when the network comes up). Answers on a development
+        # image's SSH connections pass here.
+        ct state established,related accept
+        # Ping, but not to the local network: it would find its machines.
+        icmp type echo-request accept
+        icmpv6 type echo-request accept
+        # The web, and nothing else: HTTP, HTTPS, HTTP/3.
+        tcp dport { 80, 443 } accept
+        udp dport 443 accept
+        reject with icmpx type admin-prohibited
+    }
+
+    # Exceptions for the local network: development images add rules through
+    # the include.
+    chain output_lan {
+        include "/etc/nftables/castmill-output-lan.d/*.nft"
+        reject with icmpx type admin-prohibited
+    }
+
+    # The ports of the proxy that castmill.conf names, filled by
+    # castmill-agent firewall-proxy.
+    chain output_proxy {
     }
 }

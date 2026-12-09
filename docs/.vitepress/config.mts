@@ -111,6 +111,7 @@ const guideSidebar: DefaultTheme.SidebarItem[] = [
       { text: 'Device schedule', link: '/operate/device-schedule' },
       { text: 'Video walls', link: '/operate/video-walls' },
       { text: 'Updates and rollback', link: '/operate/updates' },
+      { text: 'Network requirements', link: '/operate/network' },
       { text: 'Factory reset', link: '/operate/factory-reset' },
       { text: 'Troubleshooting', link: '/operate/troubleshooting' },
     ],

@@ -32,7 +32,7 @@ journalctl -b -u 'castmill-player@*'        # the kiosk shells, one per output
 
 - **Ethernet:** check the cable and that the network gives out addresses with DHCP.
 - **Wi-Fi:** set it up on the status page with a USB keyboard, or with a USB stick ([Wi-Fi on site](../setup/wifi.md)). With `castmill.conf` on the boot partition, check its `ssid` and `psk`: a file with an error stays on the boot partition and isn't applied.
-- **Firewalls and proxies:** the device needs outgoing HTTPS (port 443) to the Castmill server. Behind a proxy, set [`[network.proxy]`](../setup/castmill-conf.md#proxy); behind a TLS-inspecting proxy, add its CA certificate.
+- **Firewalls and proxies:** the device needs outgoing HTTPS (port 443) to the Castmill server; [Network requirements](network.md) has the full list. Behind a proxy, set [`[network.proxy]`](../setup/castmill-conf.md#proxy); behind a TLS-inspecting proxy, add its CA certificate.
 - The device retries every 30 seconds, so it recovers by itself once the network is fixed.
 
 ### `castmill.conf` wasn't applied
