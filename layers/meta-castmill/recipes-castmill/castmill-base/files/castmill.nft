@@ -22,14 +22,17 @@ table inet castmill {
     chain forward {
         type filter hook forward priority filter; policy drop;
     }
-    # Addresses of local networks: private, link-local and carrier-grade NAT.
+    # Addresses of local networks: private, link-local and carrier-grade
+    # NAT, and the addresses that reach every machine on the link (multicast,
+    # broadcast).
     set lan4 {
         type ipv4_addr; flags interval
-        elements = { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10 }
+        elements = { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10,
+                     224.0.0.0/4, 240.0.0.0/4 }
     }
     set lan6 {
         type ipv6_addr; flags interval
-        elements = { fc00::/7, fe80::/10 }
+        elements = { fc00::/7, fe80::/10, ff00::/8 }
     }
 
     # The networks the device is directly attached to, whatever their
