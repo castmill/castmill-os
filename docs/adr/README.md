@@ -25,6 +25,7 @@ Short documents that record significant decisions, their context and their conse
 | [0011](0011-dm-verity.md) | dm-verity on the system slots | Accepted |
 | [0012](0012-video-walls.md) | Video walls: one player across several outputs | Accepted |
 | [0013](0013-video-walls-from-castmill.md) | Video walls set up from the Castmill dashboard | Accepted (stage 1) |
+| [0014](0014-trial-boot-verdicts.md) | What a trial boot must prove | Proposed |
 
 ## Template
 
