@@ -8,7 +8,7 @@ How to build Castmill OS and test it on your own machine before anything ships.
 |---|---|
 | Builds | GitHub Actions (all targets), on GitHub-hosted runners by default: for every release, and on demand ("Run workflow" on `build.yml`) |
 | Functional testing | **Development VM on your Mac** (`vm-arm64` target), or an arm64/x86-64 Linux machine |
-| Media/performance testing | Real hardware: a Raspberry Pi 5 and an Intel mini PC on your desk (a hardware lab with self-hosted runners is planned after 1.0, see the [roadmap](specs/11-roadmap.md)) |
+| Media/performance testing | Real hardware: a Raspberry Pi 5 and an Intel mini PC on your desk (a hardware lab driven from CI is planned after 1.0: a GitHub-hosted larger runner with a static IP drives it remotely and nothing runs inside the lab, see [spec 10](specs/10-build-release-testing.md)) |
 
 Yocto doesn't build natively on macOS, so the normal flow is: **push a branch → start a build of it (*Actions > build > Run workflow*) → download the image → run it locally.** Pull requests and pushes to `main` run the fast checks (`checks.yml`), which build no images; a push to `main` builds images only when it makes a release ([Release signing](release-signing.md)).
 

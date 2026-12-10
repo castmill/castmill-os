@@ -131,7 +131,7 @@ Castmill decides which Castmill OS version each device runs ([ADR-0010](adr/0010
 For development, or with a Castmill backend that has no OS updates, request an update on the device (development images have a root shell):
 
 ```sh
-castmill-agent update [--now] https://example.com/castmill-os-bundle-genericarm64.raucb 0.5.2
+castmill-agent update --now https://example.com/castmill-os-bundle-genericarm64.raucb 0.5.2
 castmill-agent status
 ```
 

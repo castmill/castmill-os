@@ -34,7 +34,7 @@ castmill-agent <command> [options]
 | `--now` | `update`: activate as soon as it's installed, ignoring the maintenance window |
 | `--report-only` | `health`: report only, never mark slots or reboot |
 
-Options go right after the command, before its arguments: `castmill-agent update --now URL VERSION`. An option after the arguments is ignored.
+The options above go right after the command, before its arguments: `castmill-agent update --now URL VERSION`. An option after the arguments is ignored. The exception is `display wall --bezel H,V`, which goes after the grid and the outputs: `castmill-agent display wall 2x2 HDMI-A-1 HDMI-A-2 HDMI-A-3 HDMI-A-4 --bezel 40,40`.
 
 ## `status`
 

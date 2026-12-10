@@ -63,7 +63,7 @@ Claim each screen in the Castmill dashboard with its pincode. See [Pair with Cas
 ## Known limitations
 
 - **Nothing is verified on a Pi yet**, as said at the top of this page.
-- **A/B updates are not verified on a Pi.** They use the firmware's tryboot ([ADR-0009](../adr/0009-raspberry-pi-tryboot.md)), tested with a script only. A version that fails very early in the boot, before the health check runs, isn't left by the firmware: that Pi doesn't recover by itself ([Updates](../operate/updates.md#reboot-loops-after-an-update)).
+- **A/B updates are not verified on a Pi.** They use the firmware's tryboot ([ADR-0009](../adr/0009-raspberry-pi-tryboot.md)), tested with a script only. During an update's trial boot the firmware runs the new version once and returns to the previous one on the next reset, even if the health check never ran. Once a version is committed, a failure very early in the boot, before the health check runs, isn't left by the firmware: that Pi doesn't recover by itself ([Updates](../operate/updates.md#reboot-loops-after-an-update)).
 - **Images that can't update.** Pis flashed with v0.1.0 have an older partition layout, and the images of v0.3.0-rc.2 to v0.4.0 reject release updates. Flash them once with v0.5.0 or later (the device then has to be paired again). See [Devices that need a reinstall](../operate/updates.md#devices-that-need-a-reinstall).
 - **No hardware video decoding.** The decoding path for the Pi isn't chosen yet, so expect video to be decoded by the CPU.
 - **No boot logo in the bootloader.** The logo shows on the console once Linux starts.

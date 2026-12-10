@@ -75,7 +75,7 @@ Fixes to the update path, then the first update on real hardware.
 
 What an operator needs when the device is on a wall somewhere else.
 
-- [ ] Time zone and maintenance window set from Castmill (today: time zone only in `castmill.conf`, window fixed at 03:00–05:00 UTC)
+- [ ] Time zone and maintenance window set from Castmill (today: the window is 03:00–05:00 in the device's time zone, and the time zone can be set only in `castmill.conf`; without it the device runs on UTC)
 - [ ] Logs and a screenshot from a release device, on request from Castmill
 - [ ] Factory reset from Castmill, and a way for an owner to take back a device paired to another account (needs an ADR; no reset that anyone with a USB stick can do on an online device)
 - [ ] The device menu on a paired device can be locked
