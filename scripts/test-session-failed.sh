@@ -61,10 +61,16 @@ ln -s "$T/target" "$STATE"
 [ "$(run B 60)" = reboot ] || fail "with a link"
 [ "$(cat "$T/target")" = keep ] || fail "wrote through a link"
 [ ! -L "$STATE" ] || fail "the link is still there"
-# A link to a directory: nothing lands inside it, and without a saved
-# count the device doesn't reboot.
+# A link to a directory: nothing lands inside it. GNU mv -T replaces the
+# link (the count is saved, so a reboot is fine); BusyBox refuses (nothing
+# saved, so the device must not reboot).
 rm -f "$STATE"; mkdir -p "$T/dir"; ln -s "$T/dir" "$STATE"
-[ "$(run B 60)" = stop ] || fail "rebooted without saving the count"
+got=$(run B 60)
 [ -z "$(ls -A "$T/dir")" ] || fail "the count was written into the directory"
-grep -q "can't record it" "$T/console" || fail "no message when the count can't be saved"
+if [ -L "$STATE" ]; then
+    [ "$got" = stop ] || fail "rebooted without saving the count"
+    grep -q "can't record it" "$T/console" || fail "no message when the count can't be saved"
+else
+    [ "$got" = reboot ] && [ "$(cat "$STATE")" = "B 1" ] || fail "count not saved over the link"
+fi
 echo "castmill-session-failed: all tests passed"
