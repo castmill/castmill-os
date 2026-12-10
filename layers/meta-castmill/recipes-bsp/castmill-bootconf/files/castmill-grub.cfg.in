@@ -46,19 +46,13 @@ for S in $ORDER; do
 done
 
 if [ -z "$SLOT" ]; then
-    # Every bootable slot used up its attempts (for example repeated power
-    # cuts during boot). Booting degraded beats not booting at all.
-    for S in $ORDER; do
-        if [ "$S" = "A" ]; then OK="$A_OK"; else OK="$B_OK"; fi
-        if [ "$OK" = "1" ]; then SLOT="$S"; break; fi
-    done
-    if [ -z "$SLOT" ]; then
-        # No slot is marked bootable: take the first in ORDER.
-        for S in $ORDER; do SLOT="$S"; break; done
-        if [ -z "$SLOT" ]; then SLOT=A; fi
-    fi
-    # Put it last, so the next boot tries the other slot unless this one
-    # reaches castmill-health (mark-good) and is chosen normally again.
+    # No good slot has attempts left (a broken slot, or repeated power cuts
+    # during boot), or none is marked good. Booting degraded beats not
+    # booting at all: take the first slot in ORDER, good or not, and put it
+    # last, so the slots alternate until one reaches castmill-health
+    # (mark-good) and is chosen normally again.
+    for S in $ORDER; do SLOT="$S"; break; done
+    if [ -z "$SLOT" ]; then SLOT=A; fi
     if [ "$SLOT" = "A" ]; then ORDER="B A"; else ORDER="A B"; fi
 fi
 
@@ -100,6 +94,16 @@ if [ "$SLOT" = "A" ]; then OTHER=B; OTHER_OK="$B_OK"; else OTHER=A; OTHER_OK="$A
 if [ "$ENV_OK" = "0" ]; then OTHER_OK=1; fi
 if [ "$OTHER_OK" = "1" ]; then
     echo "Castmill OS: slot $SLOT can't be booted; booting slot $OTHER"
+    # This is an attempt of the other slot too: count it, so a slot that
+    # fails later in its boot uses up its attempts. The boot doesn't depend
+    # on the save working.
+    if [ "$OTHER" = "A" ]; then TRY="$A_TRY"; else TRY="$B_TRY"; fi
+    NEXT=""
+    if [ "$TRY" = "0" ]; then NEXT=1; elif [ "$TRY" = "1" ]; then NEXT=2; elif [ "$TRY" = "2" ]; then NEXT=3; fi
+    if [ -n "$NEXT" ]; then
+        if [ "$OTHER" = "A" ]; then A_TRY="$NEXT"; else B_TRY="$NEXT"; fi
+        save_env --file ${prefix}/grubenv ORDER A_OK A_TRY B_OK B_TRY
+    fi
     load_slot $OTHER
     if [ "$SLOT_CFG_OK" = "1" ]; then
         boot
