@@ -31,7 +31,7 @@ dm-verity is decided in [ADR-0011](../adr/0011-dm-verity.md): the kernel sets it
 - Outbound only, and only what a player needs: the web (TCP 80 and 443, UDP 443), DNS, NTP and DHCP. Everything else is refused, and so is the local network except DNS, NTP and DHCP. A configured proxy's port is allowed everywhere ([network requirements](../operate/network.md)).
 - The outbound rules are in releases since 0.6.0; earlier releases filter inbound only. They are not verified as a built image on real hardware, and neither are IPv6 or a proxy.
 - Optional allowlist of hosts for locked-down customer networks: not yet. The firewall can't filter by name; the player will, with a list from Castmill.
-- HTTP(S) proxy support, including a custom CA. The proxy from `castmill.conf` is used by the agent and the player. *Not implemented yet:* the proxy's CA certificate is stored but not used, and RAUC doesn't get the proxy settings, so updates don't go through the proxy.
+- HTTP(S) proxy support, including a custom CA. The proxy from `castmill.conf` is used by the agent and the player. RAUC gets the proxy settings too, in releases after 0.6.0. *Not implemented yet:* the proxy's CA certificate is stored but not used.
 
 ## Identity and secrets
 
@@ -52,7 +52,8 @@ Devices use Castmill's own device identity ([ADR-0008](../adr/0008-reuse-castmil
 ## Least privilege
 
 - `player` user: owns the compositor session and Electron; no capabilities; can only write to the player cache.
-- `agent` user: talks to RAUC and logind over D-Bus via polkit rules; may trigger reboots; no general root shell.
+- `agent` user: talks to RAUC and logind over D-Bus via polkit rules; may trigger reboots and restart the display session, the players and RAUC (not stop them); no general root shell.
+- Proxy settings from `castmill.conf` reach services, root ones included, only as a checked copy: the proxy variables alone, each value made of the characters a proxy address or a `no_proxy` list can contain. `castmill.conf` with anything else in a proxy value is rejected.
 - systemd hardening on all services: `ProtectSystem=strict`, `ProtectHome`, `NoNewPrivileges`, `PrivateTmp`, `RestrictAddressFamilies`, `SystemCallFilter`, `CapabilityBoundingSet`. *Today* only the agent has the full set; the players and the health check have a partial set (no system call filter), and the display session and the root helpers (provisioning, firewall, outputs, `data` setup) have none.
 - Electron: `contextIsolation: true`, `sandbox: true`, no Node.js in content renderers, a strict IPC surface in a preload script, and navigation limited to Castmill origins plus allowed content origins. The kiosk shell reads a list of allowed origins from its configuration, but nothing sets it yet.
 - An AppArmor or SELinux profile for the player MAY follow after v1.

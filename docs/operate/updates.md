@@ -85,7 +85,7 @@ Install them once from release **v0.5.0 or later**: with the [installer stick](.
 ## Known limitations
 
 - **Not verified on hardware:** an update from the dashboard on an Intel PC, a rollback, a power cut during an update, and anything on a Raspberry Pi. The update path is tested in the virtual machine.
-- **Updates don't go through a proxy.** RAUC downloads the bundle directly, so a device whose only way out is a [proxy](../setup/castmill-conf.md#proxy) can't update.
+- **Up to 0.6.0, updates don't go through a proxy.** RAUC downloads the bundle directly, so a device whose only way out is a [proxy](../setup/castmill-conf.md#proxy) can't update. Later releases use the proxy, but not a TLS-inspecting one.
 - **A rollback bans the version on that device** until a factory reset, also when the cause was an outage of Castmill or of the internet connection during the trial (see above).
 - **The maintenance window and the time zone can't be set from Castmill.**
 

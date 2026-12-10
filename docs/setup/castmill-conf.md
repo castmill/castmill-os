@@ -70,15 +70,17 @@ Section `[network.proxy]`.
 | `no_proxy` | string | Comma-separated hosts and domains that bypass the proxy |
 | `ca_cert_file` | path | PEM certificate of a TLS-inspecting proxy, relative to `castmill.conf`. Accepted and stored, but nothing uses it yet. |
 
-The agent and the players use the proxy. The [firewall](../operate/network.md#proxies) that comes with the next release lets the proxy's port through.
+Proxy addresses may contain letters, digits and `. _ ~ : / @ % + [ ] -`; `no_proxy` also `, *`. A value with anything else (spaces, quotes, line breaks) makes the whole file invalid, so a typo can't leave the device without its proxy unnoticed in the log.
+
+The agent, the players and, in releases after 0.6.0, OS updates use the proxy. The [firewall](../operate/network.md#proxies) lets the proxy's port through.
 
 ::: warning Known limitations
-- **OS updates don't go through the proxy.** The updater downloads the bundle directly, so a device whose only way out is the proxy pairs and plays but can't install updates.
+- **Up to 0.6.0, OS updates don't go through the proxy.** The updater downloads the bundle directly, so a device whose only way out is the proxy pairs and plays but can't install updates.
 - **TLS-inspecting proxies don't work.** The certificate in `ca_cert_file` isn't given to the agent or the players, so they refuse the proxy's certificates.
 - **Proxies that ask for a user name and password aren't supported** by the players.
-- **No real proxy has been tested.**
+- **No real proxy has been tested,** only a simple one in the virtual machine.
 
-Updates through the proxy and the proxy's certificate are on the [roadmap](../specs/11-roadmap.md).
+The proxy's certificate is on the [roadmap](../specs/11-roadmap.md).
 :::
 
 ### Time
@@ -118,7 +120,7 @@ Section `[enrollment]`.
 | `/data/castmill/config/castmill.conf.applied` | Copy of the last applied file (readable by root only) |
 | `/data/castmill/config/network/` | The Wi-Fi connection |
 | `/data/castmill/config/provisioning.json` | What the agent keeps: time zone, Wi-Fi country, the enrollment keys |
-| `/data/castmill/config/proxy.env` | Proxy settings for the agent and the players |
+| `/data/castmill/config/proxy.env` | Proxy settings. The agent, the players and OS updates load a checked copy of them (`/run/castmill-proxy.env`) |
 | `/data/castmill/config/proxy-ca.pem` | The proxy's certificate (not used yet) |
 | `/data/castmill/config/timesyncd.conf` | NTP servers |
 

@@ -20,7 +20,8 @@ Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/901/bus
 Environment=CASTMILL_USER_DATA=/data/castmill/player
 Environment=CASTMILL_AGENT_SOCKET=/run/castmill-agent/player.sock
 Environment=CASTMILL_PLAYER_CONFIG=/data/castmill/config/agent/player.json
-EnvironmentFile=-/data/castmill/config/proxy.env
+# Proxy settings, checked by castmill-proxy-env.service.
+EnvironmentFile=-/run/castmill-proxy.env
 ExecStart=/usr/bin/castmill-player %i
 Restart=always
 # Restart without passing through "failed": OnFailure= (the session restart)

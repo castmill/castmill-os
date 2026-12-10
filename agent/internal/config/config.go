@@ -221,6 +221,16 @@ func ParseCastmillConf(path string) (*CastmillConf, error) {
 	if c.Network.WiFi != nil && c.Network.WiFi.SSID == "" {
 		return nil, fmt.Errorf("%s: [network.wifi] needs ssid", path)
 	}
+	if px := c.Network.Proxy; px != nil {
+		for _, v := range [][2]string{{"http", px.HTTP}, {"https", px.HTTPS}} {
+			if v[1] != "" && !ValidProxyURL(v[1]) {
+				return nil, fmt.Errorf("%s: [network.proxy] %s %q is not a proxy address, like \"http://proxy.example:3128\"", path, v[0], v[1])
+			}
+		}
+		if px.NoProxy != "" && !ValidNoProxy(px.NoProxy) {
+			return nil, fmt.Errorf("%s: [network.proxy] no_proxy %q is not a list of hosts, like \"localhost,.example.com\"", path, px.NoProxy)
+		}
+	}
 	if cc := c.Network.WiFiCountry; cc != "" {
 		c.Network.WiFiCountry = strings.ToUpper(cc)
 		if !wifi.ValidCountry(c.Network.WiFiCountry) {
@@ -228,6 +238,32 @@ func ParseCastmillConf(path string) (*CastmillConf, error) {
 		}
 	}
 	return c, nil
+}
+
+// ValidProxyURL reports whether s can be a proxy setting: a URL or
+// host:port made of the characters a URL uses, without spaces, quotes,
+// backslashes or control characters. The value ends up in environment files
+// of root services, so nothing that could change their meaning passes.
+func ValidProxyURL(s string) bool {
+	return len(s) <= 512 && onlyChars(s, "._~:/@%+[]-")
+}
+
+// ValidNoProxy reports whether s can be a no_proxy list: host names,
+// domains, addresses and networks separated by commas.
+func ValidNoProxy(s string) bool {
+	return len(s) <= 2048 && onlyChars(s, "._~:/%[]-,*")
+}
+
+func onlyChars(s, extra string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune(extra, r)) {
+			return false
+		}
+	}
+	return true
 }
 
 // WriteFileAtomic writes data to path via a temp file + fsync + rename, so a

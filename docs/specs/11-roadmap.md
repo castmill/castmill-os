@@ -57,7 +57,7 @@ Five stages, in this order. The first two come first because they decide what is
 
 Fixes to the update path, then the first update on real hardware.
 
-- [ ] RAUC downloads bundles through the configured proxy (today only the agent and the player use it)
+- [x] RAUC downloads bundles through the configured proxy
 - [ ] The trial boot tells a bad release from a bad night: Castmill unreachable, or a screen that is off, no longer rolls back a good release and bans its version
 - [ ] A release that breaks the network adapter is rolled back, not committed
 - [ ] The trial boot has a deadline that doesn't depend on the release under test
