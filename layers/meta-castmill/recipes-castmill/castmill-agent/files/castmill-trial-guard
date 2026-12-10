@@ -25,7 +25,9 @@ up=$(cut -d. -f1 "$R/proc/uptime")
 if ! grep -q '^[^ ]* /data ' "$R/proc/mounts"; then
     # Not while /data is being checked or repaired (a large disk can take
     # a while).
-    if [ "$up" -ge 1200 ] && ! systemctl -q is-active castmill-data-setup.service; then
+    # (It stays "active" once done: RemainAfterExit.)
+    if [ "$up" -ge 1200 ] &&
+        [ "$(systemctl show -p ActiveState --value castmill-data-setup.service)" != activating ]; then
         echo "castmill-trial-guard: /data not mounted 20 minutes after boot; rebooting"
         systemctl reboot
         sleep 120
@@ -39,12 +41,16 @@ grep -Eq '"state": *"(activating|installed)"' "$UPDATE" || exit 0
 target=$(sed -n 's/.*"target_slot": *"\([A-Za-z0-9]*\)".*/\1/p' "$UPDATE")
 booted=$(sed -n 's/.*rauc\.slot=\([A-Za-z0-9]*\).*/\1/p' "$R/proc/cmdline")
 [ -n "$target" ] && [ "$target" = "$booted" ] || exit 0
-# Committed by the health check: the report names this slot and this
-# version (a report from an older version on the same slot doesn't count).
+# Committed by the health check: the report names this slot, this version
+# and this attempt (a report of an older trial on the same slot doesn't
+# count; a release without attempts writes none).
 version() { sed -n 's/^ *"version": *"v\{0,1\}\([^"]*\)".*/\1/p' "$1" | head -n 1; }
+attempt() { sed -n 's/^ *"attempt": *\([0-9]*\).*/\1/p' "$1" | head -n 1; }
+trial=$(attempt "$UPDATE")
 if [ -f "$HEALTH" ] && grep -q '"committed": *true' "$HEALTH" &&
     grep -q "\"slot\": *\"$booted\"" "$HEALTH" &&
-    [ "$(version "$HEALTH")" = "$(version "$UPDATE")" ]; then
+    [ "$(version "$HEALTH")" = "$(version "$UPDATE")" ] &&
+    { [ -z "$(attempt "$HEALTH")" ] || [ "$(attempt "$HEALTH")" = "$trial" ]; }; then
     exit 0
 fi
 
@@ -78,7 +84,9 @@ if wait "$pid"; then
     if tmp=$(mktemp "$R/data/.castmill-trial-guard.XXXXXX"); then
         # Readable by the agent (mktemp makes it 0600).
         # mv -T: a link to a directory at the note's name isn't entered.
-        if echo "$reason" > "$tmp" && chmod 644 "$tmp" && mv -T -f "$tmp" "$NOTE"; then :; else rm -f "$tmp"; fi
+        # The attempt first, so the agent matches the note to this trial.
+        if printf 'attempt %s\n%s\n' "${trial:-0}" "$reason" > "$tmp" && chmod 644 "$tmp" &&
+            mv -T -f "$tmp" "$NOTE"; then :; else rm -f "$tmp"; fi
     fi
     sync
 fi

@@ -3,6 +3,7 @@ package updater
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -111,9 +112,21 @@ func (h *harness) boot() *Updater {
 	return u
 }
 
+// health writes the health check's report on the trial of the saved update,
+// as castmill-health does (slot, version and attempt).
 func (h *harness) health(slot string, committed bool, result string) {
+	cur := state.LoadUpdate(filepath.Join(h.dir, "update.json"))
 	if err := config.WriteJSONAtomic(filepath.Join(h.dir, "health.json"), api.HealthReport{Slot: slot,
+		Version: cur.Version, Attempt: cur.Attempt, Trial: true,
 		Committed: committed, Result: result, Checks: []api.HealthCheck{{Name: "frames", OK: result == "pass", Detail: "x"}}}, 0o644); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// guardNote writes castmill-trial-guard's note on the saved update's trial.
+func (h *harness) guardNote(reason string) {
+	cur := state.LoadUpdate(filepath.Join(h.dir, "update.json"))
+	if err := os.WriteFile(filepath.Join(h.dir, "trial-guard"), []byte(fmt.Sprintf("attempt %d\n%s\n", cur.Attempt, reason)), 0o644); err != nil {
 		h.t.Fatal(err)
 	}
 }
@@ -299,7 +312,7 @@ func TestTrialGuardReason(t *testing.T) {
 	u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u"})
 	step(t, u)
 	step(t, u)
-	os.WriteFile(filepath.Join(h.dir, "trial-guard"), []byte("health check silent for 5 minutes\n"), 0o644)
+	h.guardNote("health check silent for 5 minutes")
 	h.dev.booted = "A"
 	u = h.boot()
 	if s := u.Status(); !strings.Contains(s.LastError, "trial guard: health check silent") {
@@ -679,7 +692,7 @@ func TestGuardRollbackOfAnInstalledTrial(t *testing.T) {
 	u := h.boot()
 	u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u"})
 	step(t, u) // installed; the activation isn't recorded
-	os.WriteFile(filepath.Join(h.dir, "trial-guard"), []byte("health check silent for 5 minutes\n"), 0o644)
+	h.guardNote("health check silent for 5 minutes")
 	u = h.boot() // booted A again after the guard's rollback
 	if s := u.Status(); s.State != api.UpdateRolledBack || !strings.Contains(s.LastError, "trial guard") {
 		t.Fatalf("%+v", s)
@@ -750,5 +763,33 @@ func TestNoActivationWithoutSavingTheBaseline(t *testing.T) {
 	}
 	if h.dev.reboots != 0 || slices.Contains(h.dev.marks, "active:other") {
 		t.Fatalf("activated: marks %v, reboots %d", h.dev.marks, h.dev.reboots)
+	}
+}
+
+// Reports and notes of another attempt don't count: an old failure of the
+// same version on the same slot neither fails a new installation nor an old
+// commit ends a new trial.
+func TestOutcomesMatchTheirAttempt(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "02:00", End: "05:00"}}
+	h.now = time.Date(2026, 11, 23, 3, 0, 0, 0, time.UTC)
+	d := &api.Desired{Version: "v1", BundleURL: "u"}
+	u := h.failTrial(h.boot(), d) // attempt 1 failed; its report stays
+	h.now = h.now.Add(24 * time.Hour)
+	u.SetDesired(d)
+	step(t, u) // attempt 2 installed, not activated yet
+	if st := state.LoadUpdate(u.StatePath); st.Attempt != 2 || st.State != api.UpdateInstalled {
+		t.Fatalf("%+v", st)
+	}
+	h.dev.versions["B"] = "v1" // the slot holds the new installation
+	u = h.boot()               // restart: attempt 1's failure must not count against attempt 2
+	if st := state.LoadUpdate(u.StatePath); st.State != api.UpdateInstalled || st.Failures["v1"] != 1 {
+		t.Fatalf("an old report failed the new installation: %+v", st)
+	}
+	// A guard note of attempt 1 doesn't count either.
+	os.WriteFile(filepath.Join(h.dir, "trial-guard"), []byte("attempt 1\nold\n"), 0o644)
+	u = h.boot()
+	if st := state.LoadUpdate(u.StatePath); st.State != api.UpdateInstalled || st.Failures["v1"] != 1 {
+		t.Fatalf("an old note failed the new installation: %+v", st)
 	}
 }

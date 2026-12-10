@@ -51,6 +51,9 @@ type HealthReport struct {
 	Result    string        `json:"result"` // pass / fail / pending
 	Checks    []HealthCheck `json:"checks"`
 	Committed bool          `json:"committed"`
+	// Attempt identifies the installation the trial is of (the update
+	// state's attempt); 0 outside a trial and from releases without it.
+	Attempt int `json:"attempt,omitempty"`
 }
 
 // HealthCheck is one item of a HealthReport.

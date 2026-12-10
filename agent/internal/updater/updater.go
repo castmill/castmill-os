@@ -122,7 +122,7 @@ func (u *Updater) Resume(ctx context.Context) error {
 			// then): it's on trial, the health check treats it the same.
 			u.set(func(s *state.Update) { s.State, s.ActivatedAt = api.UpdateActivating, u.now().UTC() })
 			u.RefreshCommit(booted.Bootname)
-		} else if reason, failed := u.trialFailure(u.get().TargetSlot, u.get().InstalledAt); failed {
+		} else if reason, failed := u.trialFailure(u.get()); failed {
 			// Activated without it being recorded, and its trial failed (the
 			// health check or castmill-trial-guard rejected it).
 			u.failTrial(reason)
@@ -133,12 +133,12 @@ func (u *Updater) Resume(ctx context.Context) error {
 		cur := u.get()
 		if booted.Bootname == cur.TargetSlot {
 			var rep api.HealthReport
-			if err := config.ReadJSON(u.HealthPath, &rep); err == nil && rep.Committed && rep.Slot == booted.Bootname {
+			if err := config.ReadJSON(u.HealthPath, &rep); err == nil && rep.Committed && reportOf(rep, cur, true) {
 				u.set(committed)
 			}
 			// Otherwise the health check is still running; WaitCommit picks it up.
 		} else {
-			reason, failed := u.trialFailure(cur.TargetSlot, cur.ActivatedAt)
+			reason, failed := u.trialFailure(cur)
 			if !failed {
 				reason = "new version failed to boot (bootloader fallback)"
 			}
@@ -197,23 +197,42 @@ func (u *Updater) nextRetry() time.Time {
 	return retry.UTC()
 }
 
-// trialFailure tells whether the trial of the update in slot target, which
-// started at since, was rejected by the health check or castmill-trial-guard,
-// and why. The guard's note is consumed.
-func (u *Updater) trialFailure(target string, since time.Time) (string, bool) {
+// trialFailure tells whether the trial of the update cur was rejected by the
+// health check or castmill-trial-guard, and why. Both name the attempt they
+// are about (ADR-0014); a report or note of another attempt doesn't count.
+// The guard's note is consumed.
+func (u *Updater) trialFailure(cur state.Update) (string, bool) {
 	reason, failed := "", false
 	var rep api.HealthReport
-	if err := config.ReadJSON(u.HealthPath, &rep); err == nil && rep.Slot == target && rep.Result == "fail" {
+	if err := config.ReadJSON(u.HealthPath, &rep); err == nil && rep.Result == "fail" && reportOf(rep, cur, false) {
 		reason, failed = "health check failed: "+summarize(rep.Checks), true
 	}
 	guard := filepath.Join(filepath.Dir(u.StatePath), "trial-guard")
-	if fi, err := os.Lstat(guard); err == nil && fi.Mode().IsRegular() && !fi.ModTime().Before(since) {
+	if fi, err := os.Lstat(guard); err == nil && fi.Mode().IsRegular() {
 		if b, err := os.ReadFile(guard); err == nil {
-			reason, failed = "trial guard: "+strings.TrimSpace(string(b)), true
+			// "attempt N" on the first line, the reason on the second.
+			attempt, why, _ := strings.Cut(string(b), "\n")
+			if cur.Attempt != 0 && strings.TrimSpace(attempt) == fmt.Sprintf("attempt %d", cur.Attempt) {
+				reason, failed = "trial guard: "+strings.TrimSpace(why), true
+			}
 		}
 	}
 	_ = os.Remove(guard)
 	return reason, failed
+}
+
+// reportOf tells whether a health report is about the trial of cur: its
+// slot, its version and its attempt. A commit from a release that doesn't
+// number attempts (attempt 0) is taken by slot and version, so a downgrade
+// to one doesn't stay "activating"; a failure isn't.
+func reportOf(rep api.HealthReport, cur state.Update, commit bool) bool {
+	if rep.Slot != cur.TargetSlot || strings.TrimPrefix(rep.Version, "v") != strings.TrimPrefix(cur.Version, "v") {
+		return false
+	}
+	if rep.Attempt == 0 {
+		return commit
+	}
+	return rep.Attempt == cur.Attempt
 }
 
 // rollBack records that the current version rolled back: it's never
@@ -232,7 +251,7 @@ func (u *Updater) RefreshCommit(bootedSlot string) {
 		return
 	}
 	var rep api.HealthReport
-	if err := config.ReadJSON(u.HealthPath, &rep); err == nil && rep.Committed && rep.Slot == bootedSlot {
+	if err := config.ReadJSON(u.HealthPath, &rep); err == nil && rep.Committed && rep.Slot == bootedSlot && reportOf(rep, cur, true) {
 		u.set(committed)
 	}
 }
@@ -431,7 +450,8 @@ func (u *Updater) Step(ctx context.Context) error {
 func (u *Updater) install(ctx context.Context, d *api.Desired, from, target string) error {
 	if ok, err := u.begin(state.Update{State: api.UpdateInstalling, Version: d.Version, BundleURL: d.BundleURL,
 		ActivatePolicy: d.ActivatePolicy, Security: d.Security, TargetSlot: target, FromVersion: from,
-		Rejected: u.get().Rejected, Failures: u.get().Failures, Retry: u.get().Retry}); !ok {
+		Rejected: u.get().Rejected, Failures: u.get().Failures, Retry: u.get().Retry,
+		Attempt: u.get().Attempt + 1}); !ok {
 		return err
 	}
 	u.Log.Info("installing update", "version", d.Version, "url", d.BundleURL, "slot", target)

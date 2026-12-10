@@ -264,6 +264,9 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 	fellBack := (upd.State == api.UpdateActivating || upd.State == api.UpdateRolledBack) &&
 		upd.TargetSlot != "" && upd.TargetSlot != booted.Bootname
 	rep := api.HealthReport{Slot: booted.Bootname, Version: booted.BundleVersion, Trial: trial}
+	if trial {
+		rep.Attempt = upd.Attempt
+	}
 
 	var markErr error
 	if reportOnly {

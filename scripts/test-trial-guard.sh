@@ -19,8 +19,8 @@ done
 # while the guard waits for it.
 REAL_SLEEP=$(PATH="/bin:/usr/bin" command -v sleep)
 printf '#!/bin/sh\necho "sleep $*" >> "%s/calls"\nexec %s 0.05\n' "$T" "$REAL_SLEEP" > "$T/bin/sleep"
-# castmill-data-setup.service has finished (is-active fails).
-printf '#!/bin/sh\necho "systemctl $*" >> "%s/calls"\n[ "$2" = is-active ] && exit 3\nexit 0\n' "$T" > "$T/bin/systemctl"
+# castmill-data-setup.service has finished: "active" (RemainAfterExit).
+printf '#!/bin/sh\necho "systemctl $*" >> "%s/calls"\n[ "$1" = show ] && echo "%s"\nexit 0\n' "$T" "active" > "$T/bin/systemctl"
 # mv -T (no target directory) as in BusyBox and GNU; macOS's mv lacks it.
 if mv -T /dev/null /dev/null 2>&1 | grep -q "illegal option\|invalid option"; then
     cat > "$T/bin/mv" <<'SHIM'
@@ -43,14 +43,15 @@ setup() {
     mkdir -p "$R/data/castmill/state" "$R/data/log/castmill" "$R/run/castmill-health" "$R/proc"
     echo "/dev/sda4 /data ext4 rw,noatime 0 0" > "$R/proc/mounts"
     # As the agent writes it (encoding/json, indented).
-    printf '{\n  "state": "%s",\n  "version": "1.2.3",\n  "target_slot": "%s"\n}\n' "$1" "$2" \
+    printf '{\n  "state": "%s",\n  "version": "1.2.3",\n  "target_slot": "%s",\n  "attempt": 4\n}\n' "$1" "$2" \
         > "$R/data/castmill/state/update.json"
     echo "BOOT_IMAGE=x root=PARTUUID=y ro rauc.slot=$3 quiet" > "$R/proc/cmdline"
     echo "$4.17 12.00" > "$R/proc/uptime"
     [ "${5:--}" = - ] || echo "$5" > "$R/run/castmill-health/alive"
     if [ "${6:--}" != - ]; then
-        printf '{\n  "slot": "%s",\n  "version": "%s",\n  "result": "pass",\n  "committed": true\n}\n' "$6" "${7:-1.2.3}" \
-            > "$R/data/log/castmill/health.json"
+        printf '{\n  "slot": "%s",\n  "version": "%s",\n  "result": "pass",\n  "committed": true%s\n}\n' "$6" "${7:-1.2.3}" \
+            "${8:+,
+  \"attempt\": $8}" > "$R/data/log/castmill/health.json"
     fi
 }
 acted() { [ -f "$T/calls" ] && grep -q "rauc status mark-bad booted" "$T/calls" && grep -q "systemctl reboot" "$T/calls"; }
@@ -61,6 +62,7 @@ setup activating B A 5000;           sh "$GUARD" >/dev/null; quiet || fail "acte
 setup activating B B 600;            sh "$GUARD" >/dev/null; quiet || fail "acted 10 minutes after boot"
 setup activating B B 1300;           sh "$GUARD" >/dev/null; acted || fail "no health check 20 minutes after boot"
 grep -q "not running 20 minutes" "$CASTMILL_TRIAL_GUARD_ROOT/data/castmill/state/trial-guard" || fail "no note"
+[ "$(head -n 1 "$CASTMILL_TRIAL_GUARD_ROOT/data/castmill/state/trial-guard")" = "attempt 4" ] || fail "the note doesn't name the attempt"
 [ -n "$(find "$CASTMILL_TRIAL_GUARD_ROOT/data/castmill/state/trial-guard" -perm -044)" ] || fail "the agent can't read the note"
 setup activating B B 5000 4900;      sh "$GUARD" >/dev/null; quiet || fail "acted on a fresh heartbeat"
 setup activating B B 5000 4600;      sh "$GUARD" >/dev/null; acted || fail "a silent health check was kept"
@@ -69,6 +71,8 @@ setup activating B B 5000 4600 B;    sh "$GUARD" >/dev/null; quiet || fail "acte
 setup activating B B 5000 4600 A;    sh "$GUARD" >/dev/null; acted || fail "another slot's commit counted"
 setup activating B B 5000 4600 B 1.0.0; sh "$GUARD" >/dev/null; acted || fail "an older version's commit counted"
 setup activating B B 5000 4600 B v1.2.3; sh "$GUARD" >/dev/null; quiet || fail "a leading v made the versions differ"
+setup activating B B 5000 4600 B 1.2.3 4; sh "$GUARD" >/dev/null; quiet || fail "this attempt's commit didn't count"
+setup activating B B 5000 4600 B 1.2.3 3; sh "$GUARD" >/dev/null; acted || fail "an older attempt's commit counted"
 setup activating B B 130000 129990;  sh "$GUARD" >/dev/null; acted || fail "36 hours undecided was kept"
 # Activated, but power was cut before "activating" was saved.
 setup installed B B 1300;            sh "$GUARD" >/dev/null; acted || fail "an installed update on its trial was ignored"
@@ -94,9 +98,9 @@ sh "$GUARD" >/dev/null; grep -q "systemctl reboot" "$T/calls" || fail "no reboot
 grep -q "rauc" "$T/calls" && fail "used RAUC without /data"
 # ...but not while /data is being checked.
 setup idle B B 1300;       : > "$CASTMILL_TRIAL_GUARD_ROOT/proc/mounts"
-printf '#!/bin/sh\necho "systemctl $*" >> "%s/calls"\n[ "$2" = is-active ] && exit 0\nexit 0\n' "$T" > "$T/bin/systemctl"
+printf '#!/bin/sh\necho "systemctl $*" >> "%s/calls"\n[ "$1" = show ] && echo "%s"\nexit 0\n' "$T" "activating" > "$T/bin/systemctl"
 sh "$GUARD" >/dev/null; grep -q "systemctl reboot" "$T/calls" && fail "rebooted during the check of /data"
-printf '#!/bin/sh\necho "systemctl $*" >> "%s/calls"\n[ "$2" = is-active ] && exit 3\nexit 0\n' "$T" > "$T/bin/systemctl"
+printf '#!/bin/sh\necho "systemctl $*" >> "%s/calls"\n[ "$1" = show ] && echo "%s"\nexit 0\n' "$T" "active" > "$T/bin/systemctl"
 # A RAUC that never answers doesn't hold up the reboot.
 setup activating B B 1300
 # The guard's own sleep returns at once; RAUC's is real.

@@ -107,6 +107,10 @@ type Update struct {
 	// version that activates.
 	Baseline     *Baseline `json:"baseline,omitempty"`
 	TrialSeconds int64     `json:"trial_seconds,omitempty"`
+	// Attempt numbers the installations; the health check's report and the
+	// trial guard's note carry it, so an outcome is matched to its trial
+	// without trusting the clock or the slot alone.
+	Attempt int `json:"attempt,omitempty"`
 }
 
 // Baseline is what the running version had just before it activated an
