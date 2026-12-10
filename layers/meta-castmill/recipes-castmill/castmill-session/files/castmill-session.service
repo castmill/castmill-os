@@ -12,9 +12,6 @@ RequiresMountsFor=/data
 StartLimitIntervalSec=10min
 StartLimitBurst=5
 OnFailure=castmill-session-failed.service
-# Restart without passing through "failed": OnFailure= then runs only when
-# the start limit is hit, not on every crash (as castmill-player@).
-RestartMode=direct
 
 [Service]
 Type=notify
@@ -39,6 +36,10 @@ ExecStart=/usr/libexec/castmill/castmill-session
 # No ExecStartPost: every command of this unit hangs up tty7 first
 # (TTYVHangup), which would kill Weston with SIGHUP.
 Restart=always
+# Restart without passing through "failed": OnFailure= (the reboot handler)
+# then runs only when the start limit is hit, not on every crash (as
+# castmill-player@).
+RestartMode=direct
 RestartSec=3
 WatchdogSec=60
 

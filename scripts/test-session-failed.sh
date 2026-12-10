@@ -73,4 +73,9 @@ if [ -L "$STATE" ]; then
 else
     [ "$got" = reboot ] && [ "$(cat "$STATE")" = "B 1" ] || fail "count not saved over the link"
 fi
+# A directory at the count's name: the count can't be saved, so the device
+# stops instead of rebooting with the old count.
+rm -rf "$STATE"; mkdir -p "$STATE"
+[ "$(run B 60)" = stop ] || fail "rebooted without saving the count"
+grep -q "can't record it" "$T/console" || fail "no message when the count can't be saved"
 echo "castmill-session-failed: all tests passed"
