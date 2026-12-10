@@ -2,6 +2,8 @@
 # Tests castmill-trial-guard (ADR-0014) with temporary files in place of
 # /data, /run and /proc, and fake rauc, systemctl, reboot and sleep that
 # record what they were asked to do.
+# The fake commands written below expand $* and $2 when they run, not here.
+# shellcheck disable=SC2016
 set -eu
 
 GUARD="$(cd "$(dirname "$0")/.." && pwd)/layers/meta-castmill/recipes-castmill/castmill-agent/files/castmill-trial-guard"
@@ -13,6 +15,8 @@ for c in rauc systemctl reboot sleep; do
     printf '#!/bin/sh\necho "%s $*" >> "%s/calls"\n' "$c" "$T" > "$T/bin/$c"
     chmod +x "$T/bin/$c"
 done
+# castmill-data-setup.service has finished (is-active fails).
+printf '#!/bin/sh\necho "systemctl $*" >> "%s/calls"\n[ "$2" = is-active ] && exit 3\nexit 0\n' "$T" > "$T/bin/systemctl"
 PATH="$T/bin:$PATH"
 
 fail() { echo "FAIL: $*"; exit 1; }
@@ -22,6 +26,7 @@ setup() {
     rm -rf "$CASTMILL_TRIAL_GUARD_ROOT" "$T/calls"
     R=$CASTMILL_TRIAL_GUARD_ROOT
     mkdir -p "$R/data/castmill/state" "$R/data/log/castmill" "$R/run/castmill-health" "$R/proc"
+    echo "/dev/sda4 /data ext4 rw,noatime 0 0" > "$R/proc/mounts"
     # As the agent writes it (encoding/json, indented).
     printf '{\n  "state": "%s",\n  "version": "1.2.3",\n  "target_slot": "%s"\n}\n' "$1" "$2" \
         > "$R/data/castmill/state/update.json"
@@ -64,4 +69,15 @@ printf '#!/bin/sh\necho "rauc $*" >> "%s/calls"\nexit 1\n' "$T" > "$T/bin/rauc"
 sh "$GUARD" >/dev/null
 [ ! -e "$CASTMILL_TRIAL_GUARD_ROOT/data/castmill/state/trial-guard" ] || fail "a note without a rollback"
 grep -q "systemctl reboot" "$T/calls" || fail "no reboot after a failed mark-bad"
+# /data not mounted: rebooted after 20 minutes, whatever the state.
+setup activating B B 600;  : > "$CASTMILL_TRIAL_GUARD_ROOT/proc/mounts"
+sh "$GUARD" >/dev/null; quiet || fail "rebooted 10 minutes after boot without /data"
+setup idle B B 1300;       : > "$CASTMILL_TRIAL_GUARD_ROOT/proc/mounts"
+sh "$GUARD" >/dev/null; grep -q "systemctl reboot" "$T/calls" || fail "no reboot without /data"
+grep -q "rauc" "$T/calls" && fail "used RAUC without /data"
+# ...but not while /data is being checked.
+setup idle B B 1300;       : > "$CASTMILL_TRIAL_GUARD_ROOT/proc/mounts"
+printf '#!/bin/sh\necho "systemctl $*" >> "%s/calls"\n[ "$2" = is-active ] && exit 0\nexit 0\n' "$T" > "$T/bin/systemctl"
+sh "$GUARD" >/dev/null; grep -q "systemctl reboot" "$T/calls" && fail "rebooted during the check of /data"
+printf '#!/bin/sh\necho "systemctl $*" >> "%s/calls"\n[ "$2" = is-active ] && exit 3\nexit 0\n' "$T" > "$T/bin/systemctl"
 echo "castmill-trial-guard: all tests passed"

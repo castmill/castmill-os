@@ -1,7 +1,7 @@
 [Unit]
 Description=Castmill OS: roll back a trial boot that isn't being decided
 Documentation=https://github.com/castmill/castmill-os/blob/main/docs/adr/0014-trial-boot-verdicts.md
-RequiresMountsFor=/data
+# Not RequiresMountsFor=/data: it must also run when /data never mounts.
 
 [Service]
 Type=oneshot

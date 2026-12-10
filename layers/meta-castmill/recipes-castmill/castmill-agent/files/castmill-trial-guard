@@ -16,6 +16,24 @@ HEALTH=$R/data/log/castmill/health.json
 ALIVE=$R/run/castmill-health/alive
 NOTE=$R/data/castmill/state/trial-guard
 
+up=$(cut -d. -f1 "$R/proc/uptime")
+
+# Without /data there is no update state, RAUC or health check, so nothing
+# can be decided: a release that can't mount it is restarted. GRUB counts
+# each of these boots, and nothing marks them good, so after 3 it boots
+# the other slot (on the Pi any reset of a trial does).
+if ! grep -q '^[^ ]* /data ' "$R/proc/mounts"; then
+    # Not while /data is being checked or repaired (a large disk can take
+    # a while).
+    if [ "$up" -ge 1200 ] && ! systemctl -q is-active castmill-data-setup.service; then
+        echo "castmill-trial-guard: /data not mounted 20 minutes after boot; rebooting"
+        systemctl reboot
+        sleep 120
+        reboot -f
+    fi
+    exit 0
+fi
+
 [ -f "$UPDATE" ] || exit 0
 grep -Eq '"state": *"(activating|installed)"' "$UPDATE" || exit 0
 target=$(sed -n 's/.*"target_slot": *"\([A-Za-z0-9]*\)".*/\1/p' "$UPDATE")
@@ -26,7 +44,6 @@ if [ -f "$HEALTH" ] && grep -q '"committed": *true' "$HEALTH" &&
     exit 0
 fi
 
-up=$(cut -d. -f1 "$R/proc/uptime")
 reason=""
 if [ "$up" -ge 129600 ]; then
     reason="trial still undecided after 36 hours"
