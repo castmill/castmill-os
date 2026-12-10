@@ -11,6 +11,17 @@ export CASTMILL_SESSION_FAILED_CONSOLE="$T/console"
 mkdir -p "$T/bin" "$T/root/data/castmill/state" "$T/root/proc"
 printf '#!/bin/sh\necho "systemctl $*" >> "%s/calls"\n' "$T" > "$T/bin/systemctl"
 chmod +x "$T/bin/systemctl"
+# mv -T (no target directory) as in BusyBox and GNU; macOS's mv lacks it.
+if ! mv -T /dev/null /dev/null 2>&1 | grep -q "illegal option\|invalid option"; then :; else
+    cat > "$T/bin/mv" <<'SHIM'
+#!/bin/sh
+[ "$1" = -T ] && shift
+[ "$1" = -f ] && shift
+[ -d "$2" ] && { echo "mv: '$2' is a directory" >&2; exit 1; }
+exec /bin/mv -f "$1" "$2"
+SHIM
+    chmod +x "$T/bin/mv"
+fi
 PATH="$T/bin:$PATH"
 STATE="$T/root/data/castmill/state/session-reboots"
 
@@ -50,4 +61,10 @@ ln -s "$T/target" "$STATE"
 [ "$(run B 60)" = reboot ] || fail "with a link"
 [ "$(cat "$T/target")" = keep ] || fail "wrote through a link"
 [ ! -L "$STATE" ] || fail "the link is still there"
+# A link to a directory: nothing lands inside it, and without a saved
+# count the device doesn't reboot.
+rm -f "$STATE"; mkdir -p "$T/dir"; ln -s "$T/dir" "$STATE"
+[ "$(run B 60)" = stop ] || fail "rebooted without saving the count"
+[ -z "$(ls -A "$T/dir")" ] || fail "the count was written into the directory"
+grep -q "can't record it" "$T/console" || fail "no message when the count can't be saved"
 echo "castmill-session-failed: all tests passed"

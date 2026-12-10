@@ -26,17 +26,30 @@ fi
 count=$((count + 1))
 
 # The agent can write that directory: the file is made in /data (root's)
-# and renamed into place, so a link the agent left isn't followed.
+# and renamed into place without following a link or entering a directory
+# left there (mv -T). Only a saved count allows a reboot: otherwise every
+# boot would read the old count, and the device would reboot forever.
+saved=0
 if tmp=$(mktemp "$R/data/.castmill-session-reboots.XXXXXX"); then
-    if echo "$slot $count" > "$tmp" && mv -f "$tmp" "$STATE"; then :; else rm -f "$tmp"; fi
-    sync
+    if echo "$slot $count" > "$tmp" && mv -T -f "$tmp" "$STATE" && sync; then
+        saved=1
+    else
+        rm -f "$tmp"
+    fi
 fi
 
-if [ "$count" -le "$MAX" ]; then
+if [ "$saved" = 1 ] && [ "$count" -le "$MAX" ]; then
     echo "castmill-session-failed: display session failed; rebooting ($count of $MAX)"
     systemctl reboot
     exit 0
 fi
-msg="Castmill OS: the display can't start on this device (it failed after $MAX reboots). Its status is reported to Castmill."
-echo "castmill-session-failed: $msg Not rebooting again."
+if [ "$saved" = 1 ]; then
+    msg="Castmill OS: the display can't start on this device (it failed after $MAX reboots). Its status is reported to Castmill."
+else
+    msg="Castmill OS: the display can't start, and the device can't record it (is the data partition full?). Not rebooting."
+fi
+echo "castmill-session-failed: $msg"
 printf '\n%s\n' "$msg" > "$CONSOLE" 2>/dev/null || true
+# The session switched the screen to VT7; show the console with the message.
+[ "$CONSOLE" = /dev/tty1 ] && chvt 1 2>/dev/null
+exit 0

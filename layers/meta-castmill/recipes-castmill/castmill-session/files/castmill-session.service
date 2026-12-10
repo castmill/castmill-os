@@ -12,6 +12,9 @@ RequiresMountsFor=/data
 StartLimitIntervalSec=10min
 StartLimitBurst=5
 OnFailure=castmill-session-failed.service
+# Restart without passing through "failed": OnFailure= then runs only when
+# the start limit is hit, not on every crash (as castmill-player@).
+RestartMode=direct
 
 [Service]
 Type=notify
