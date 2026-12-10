@@ -793,3 +793,44 @@ func TestOutcomesMatchTheirAttempt(t *testing.T) {
 		t.Fatalf("an old note failed the new installation: %+v", st)
 	}
 }
+
+// Power cut after the activation started and before it was recorded, then
+// the trial failed before anything wrote an outcome: still a failed trial.
+func TestUnrecordedActivationThatFailed(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "02:00", End: "05:00"}}
+	h.now = time.Date(2026, 11, 23, 3, 0, 0, 0, time.UTC)
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u"})
+	step(t, u)
+	h.dev.versions["B"] = "v1"
+	// What the activation saves before RAUC switches slots, without the
+	// "activating" that follows it.
+	u.set(func(s *state.Update) { s.ActivationIntent = s.Attempt })
+	u = h.boot() // A again, no report, no note
+	if s := u.Status(); s.State != api.UpdateRolledBack {
+		t.Fatalf("%+v", s)
+	}
+	step(t, u)
+	if h.dev.reboots != 0 {
+		t.Fatal("activated again at once")
+	}
+}
+
+// A target written with a leading "v" is the committed version, not a new one.
+func TestCommittedTargetWithALeadingV(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "00:00", End: "00:00"}}
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v0.7.0", BundleURL: "u"})
+	step(t, u)
+	step(t, u)
+	h.dev.booted, h.dev.versions["B"] = "B", "0.7.0"
+	h.health("B", true, "pass")
+	u = h.boot()
+	u.SetDesired(&api.Desired{Version: "v0.7.0", BundleURL: "u"})
+	step(t, u)
+	if h.dev.installs != 1 {
+		t.Fatalf("the committed version was installed again: %d installs", h.dev.installs)
+	}
+}

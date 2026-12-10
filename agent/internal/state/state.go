@@ -111,6 +111,10 @@ type Update struct {
 	// trial guard's note carry it, so an outcome is matched to its trial
 	// without trusting the clock or the slot alone.
 	Attempt int `json:"attempt,omitempty"`
+	// ActivationIntent is the attempt whose activation was started: saved
+	// before RAUC switches slots, so a trial whose start wasn't recorded is
+	// still known after a power cut.
+	ActivationIntent int `json:"activation_intent,omitempty"`
 }
 
 // Baseline is what the running version had just before it activated an

@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/castmill/castmill-os/agent/internal/api"
@@ -57,6 +58,11 @@ type Checker struct {
 	// HeartbeatPath gets the uptime at every attempt of a trial, for
 	// castmill-trial-guard; empty: none.
 	HeartbeatPath string
+	// VerdictLockPath is locked (flock) while the trial's verdict is given:
+	// mark-good or mark-bad and the report. castmill-trial-guard takes the
+	// same lock, so it can't reject a slot the check is committing; empty:
+	// no lock.
+	VerdictLockPath string
 	// FailingPath keeps, per check, the uptime at which it started failing
 	// in this boot, so a restart of the health check doesn't reset the 10
 	// minutes of ADR-0014, rule 3 (it lives in /run); empty: in memory.
@@ -345,7 +351,7 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 		c.heartbeat()
 		if AllOK(rep.Checks) {
 			if c.commit(ctx, &rep, booted.Bootname) {
-				return &Outcome{Report: rep}, c.save(rep, false)
+				return &Outcome{Report: rep}, nil
 			}
 		}
 		up := c.uptime().Seconds()
@@ -385,7 +391,7 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 				// screens weren't confirmed (off at the wall). Keep it.
 				c.Log.Warn("trial ended with screens not confirmed; keeping the slot", "slot", booted.Bootname)
 				if c.commit(ctx, &rep, booted.Bootname) {
-					return &Outcome{Report: rep}, c.save(rep, false)
+					return &Outcome{Report: rep}, nil
 				}
 			} else if len(failing) > 0 {
 				// Anything else still failing at the end: roll back
@@ -405,6 +411,8 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 	}
 	rep.Result = "fail"
 	c.Log.Error("health check failed; rejecting slot", "slot", booted.Bootname, "checks", failedNames(rep.Checks))
+	unlock := c.verdictLock()
+	defer unlock()
 	if err := c.save(rep, false); err != nil {
 		c.Log.Error("saving health report", "err", err)
 	}
@@ -418,9 +426,12 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 // none.
 const defaultTrialFor = 24 * time.Hour
 
-// commit marks the booted slot good; false when RAUC refused (retried at
-// the next attempt: committing is essential).
+// commit marks the booted slot good and saves the report, under the verdict
+// lock; false when RAUC refused (retried at the next attempt: committing is
+// essential).
 func (c *Checker) commit(ctx context.Context, rep *api.HealthReport, slot string) bool {
+	unlock := c.verdictLock()
+	defer unlock()
 	if err := c.mark(ctx, "good", "booted"); err != nil {
 		c.Log.Error("mark-good failed", "err", err)
 		return false
@@ -428,7 +439,32 @@ func (c *Checker) commit(ctx context.Context, rep *api.HealthReport, slot string
 	rep.Result, rep.Committed = "pass", true
 	c.resetBootCount() // a new image: earlier boots of this slot don't count
 	c.Log.Info("slot committed", "slot", slot)
+	if err := c.save(*rep, false); err != nil {
+		c.Log.Error("saving health report", "err", err)
+	}
 	return true
+}
+
+// verdictLock takes the verdict lock (VerdictLockPath); it returns the unlock.
+func (c *Checker) verdictLock() func() {
+	if c.VerdictLockPath == "" {
+		return func() {}
+	}
+	if err := os.MkdirAll(c.VerdictLockPath, 0o755); err != nil {
+		c.Log.Warn("verdict lock", "err", err)
+		return func() {}
+	}
+	d, err := os.Open(c.VerdictLockPath)
+	if err != nil {
+		c.Log.Warn("verdict lock", "err", err)
+		return func() {}
+	}
+	if err := syscall.Flock(int(d.Fd()), syscall.LOCK_EX); err != nil {
+		d.Close()
+		c.Log.Warn("verdict lock", "err", err)
+		return func() {}
+	}
+	return func() { d.Close() }
 }
 
 // heartbeat tells castmill-trial-guard that the trial is being decided: the

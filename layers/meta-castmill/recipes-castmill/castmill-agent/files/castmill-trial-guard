@@ -16,6 +16,14 @@ HEALTH=$R/data/log/castmill/health.json
 ALIVE=$R/run/castmill-health/alive
 NOTE=$R/data/castmill/state/trial-guard
 
+# Decide under the health check's verdict lock: it can't commit the slot
+# while this rejects it, and this sees its commit (ADR-0014).
+LOCK=$R/run/castmill-health
+if [ -z "${CASTMILL_TRIAL_GUARD_LOCKED:-}" ]; then
+    mkdir -p "$LOCK"
+    CASTMILL_TRIAL_GUARD_LOCKED=1 exec flock "$LOCK" sh "$0" "$@"
+fi
+
 up=$(cut -d. -f1 "$R/proc/uptime")
 
 # Without /data there is no update state, RAUC or health check, so nothing
@@ -76,8 +84,15 @@ while kill -0 "$pid" 2>/dev/null && [ "$n" -lt 60 ]; do
     sleep 1
     n=$((n + 1))
 done
-kill "$pid" 2>/dev/null
-if wait "$pid"; then
+marked=false
+if kill -0 "$pid" 2>/dev/null; then
+    # Still running after the minute: stop it for good; no wait, which a
+    # RAUC that ignores the signal would make endless.
+    kill -9 "$pid" 2>/dev/null
+elif wait "$pid"; then
+    marked=true
+fi
+if $marked; then
     # The reason, for the agent to report after the reboot. Written in /data
     # (root's), then renamed into the agent's directory: a link the agent
     # left at either name isn't followed.

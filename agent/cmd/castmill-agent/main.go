@@ -206,6 +206,7 @@ func runHealth(ctx context.Context, cfg *config.Agent, log *slog.Logger, reportO
 		// castmill-trial-guard (ADR-0014).
 		c.HeartbeatPath = "/run/castmill-health/alive"
 		c.FailingPath = "/run/castmill-health/failing.json"
+		c.VerdictLockPath = "/run/castmill-health"
 	}
 	if reportOnly {
 		// Before RAUC is asked anything (it may take its 30 s to not

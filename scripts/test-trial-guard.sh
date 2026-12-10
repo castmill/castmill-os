@@ -32,6 +32,11 @@ exec /bin/mv -f "$1" "$2"
 SHIM
     chmod +x "$T/bin/mv"
 fi
+# flock as on the device (util-linux and BusyBox); macOS has none.
+if ! command -v flock > /dev/null; then
+    printf '#!/bin/sh\nshift\nexec "$@"\n' > "$T/bin/flock"
+    chmod +x "$T/bin/flock"
+fi
 PATH="$T/bin:$PATH"
 
 fail() { echo "FAIL: $*"; [ -f "$T/calls" ] && cat "$T/calls"; exit 1; }
@@ -111,4 +116,11 @@ sh "$GUARD" >/dev/null
 [ $(( $(date +%s) - start )) -lt 20 ] || fail "waited for a RAUC that doesn't answer"
 grep -q "systemctl reboot" "$T/calls" || fail "no reboot after RAUC hung"
 [ ! -e "$CASTMILL_TRIAL_GUARD_ROOT/data/castmill/state/trial-guard" ] || fail "a note without a rollback"
+# ...also one that ignores SIGTERM.
+setup activating B B 1300
+printf '#!/bin/sh\necho "rauc $*" >> "%s/calls"\ntrap "" TERM\nexec %s 30\n' "$T" "$REAL_SLEEP" > "$T/bin/rauc"
+start=$(date +%s)
+sh "$GUARD" >/dev/null
+[ $(( $(date +%s) - start )) -lt 20 ] || fail "waited for a RAUC that ignores SIGTERM"
+grep -q "systemctl reboot" "$T/calls" || fail "no reboot after RAUC ignored SIGTERM"
 echo "castmill-trial-guard: all tests passed"

@@ -126,7 +126,12 @@ func (u *Updater) Resume(ctx context.Context) error {
 			// Activated without it being recorded, and its trial failed (the
 			// health check or castmill-trial-guard rejected it).
 			u.failTrial(reason)
-		} else if o := st.Other(); o == nil || o.BundleVersion != u.get().Version {
+		} else if cur := u.get(); cur.ActivationIntent != 0 && cur.ActivationIntent == cur.Attempt {
+			// Activation was started (saved before RAUC switched slots), and
+			// the previous version runs: the trial failed before anything
+			// recorded it (or power was cut before the switch: one retry).
+			u.failTrial("new version failed to boot (bootloader fallback)")
+		} else if o := st.Other(); o == nil || !sameVersion(o.BundleVersion, u.get().Version) {
 			u.set(func(s *state.Update) { s.State = api.UpdateIdle })
 		}
 	case api.UpdateActivating:
@@ -151,7 +156,7 @@ func (u *Updater) Resume(ctx context.Context) error {
 		cur := u.get()
 		o := st.Other()
 		if !cur.ActivatedAt.IsZero() && o != nil && o.Bootname == cur.TargetSlot && booted.Bootname != cur.TargetSlot &&
-			o.BootStatus == "bad" && o.BundleVersion == cur.Version {
+			o.BootStatus == "bad" && sameVersion(o.BundleVersion, cur.Version) {
 			reason := "rejected after it was committed (boot loop)"
 			u.rollBack(reason)
 		}
@@ -221,12 +226,18 @@ func (u *Updater) trialFailure(cur state.Update) (string, bool) {
 	return reason, failed
 }
 
+// sameVersion compares versions as Castmill and RAUC write them, with or
+// without a leading "v".
+func sameVersion(a, b string) bool {
+	return strings.TrimPrefix(a, "v") == strings.TrimPrefix(b, "v")
+}
+
 // reportOf tells whether a health report is about the trial of cur: its
 // slot, its version and its attempt. A commit from a release that doesn't
 // number attempts (attempt 0) is taken by slot and version, so a downgrade
 // to one doesn't stay "activating"; a failure isn't.
 func reportOf(rep api.HealthReport, cur state.Update, commit bool) bool {
-	if rep.Slot != cur.TargetSlot || strings.TrimPrefix(rep.Version, "v") != strings.TrimPrefix(cur.Version, "v") {
+	if rep.Slot != cur.TargetSlot || !sameVersion(rep.Version, cur.Version) {
 		return false
 	}
 	if rep.Attempt == 0 {
@@ -396,7 +407,7 @@ func (u *Updater) Step(ctx context.Context) error {
 	if booted == nil || other == nil {
 		return errors.New("A/B slots not found")
 	}
-	if d.Version == booted.BundleVersion {
+	if sameVersion(d.Version, booted.BundleVersion) {
 		return nil
 	}
 	if booted.BootStatus == "bad" {
@@ -517,6 +528,7 @@ func (u *Updater) maybeActivate(ctx context.Context) error {
 	// Saved before the activation: the new slot's trial needs them.
 	next := u.get()
 	next.Baseline, next.TrialSeconds = base, int64(trialFor/time.Second)
+	next.ActivationIntent = next.Attempt
 	if err := state.SaveUpdate(u.StatePath, next); err != nil {
 		return fmt.Errorf("saving the trial's baseline: %w", err)
 	}
