@@ -50,7 +50,18 @@ type Checker struct {
 	Now func() time.Time
 	// Interval between attempts during a trial boot.
 	Interval time.Duration
+	// Baseline is what the device had before the update was activated
+	// (ADR-0014); nil outside a trial and for an update activated by a
+	// version that didn't record one.
+	Baseline *state.Baseline
+	// HeartbeatPath gets the uptime at every attempt of a trial, for
+	// castmill-trial-guard; empty: none.
+	HeartbeatPath string
 }
+
+// Checks that prove the new version is at fault when they keep failing,
+// and checks that only make a trial wait (ADR-0014, rules 3 and 4).
+var waitChecks = map[string]bool{"backend": true, "outputs": true}
 
 func (c *Checker) now() time.Time {
 	if c.Now != nil {
@@ -118,7 +129,12 @@ func (c *Checker) Check(ctx context.Context) []api.HealthCheck {
 	}
 	sort.Strings(standby)
 	haveOutput := len(connected) > 0 || len(standby) > 0
-	if c.Cfg.Health.RequireOutput {
+	if b := c.Baseline; b != nil {
+		// As many screens as before the update (a TV switched off at the
+		// wall since then makes the trial wait, not fail).
+		add("outputs", len(connected)+len(standby) >= b.Connected, "connected: %s; in scheduled standby: %s; before the update: %d",
+			orNone(connected), orNone(standby), b.Connected)
+	} else if c.Cfg.Health.RequireOutput {
 		add("outputs", haveOutput, "connected: %s; in scheduled standby: %s", orNone(connected), orNone(standby))
 	}
 
@@ -139,24 +155,46 @@ func (c *Checker) Check(ctx context.Context) []api.HealthCheck {
 			stale = append(stale, o)
 		}
 	}
-	add("frames", len(stale) == 0 && (haveOutput || !c.Cfg.Health.RequireOutput),
-		"no recent frame on: %s", orNone(stale))
+	add("frames", len(stale) == 0, "no recent frame on: %s", orNone(stale))
 
-	// 5. Backend reached, or the network is down for reasons outside the device.
-	switch {
-	case rt != nil && rtErr == nil && c.now().Sub(rt.BackendOK) <= backendMaxAge:
-		add("backend", true, "reached at %s", rt.BackendOK.Format(time.RFC3339))
-	default:
-		down, why := NetworkDown(c.SysRoot)
+	// 5. Castmill answered (any HTTP answer, a server error included). Not
+	// reaching it makes a trial wait; whether the network is up is only
+	// detail: a version that breaks the network must not pass this way.
+	reached := false
+	if rt != nil && rtErr == nil {
+		seen := rt.BackendSeen
+		if rt.BackendOK.After(seen) {
+			seen = rt.BackendOK
+		}
+		if c.now().Sub(seen) <= backendMaxAge {
+			reached = true
+			add("backend", true, "reached at %s", seen.Format(time.RFC3339))
+		}
+	}
+	if !reached {
+		_, why := NetworkDown(c.SysRoot)
 		detail := "backend not reached"
 		if rt != nil && rt.BackendError != "" {
 			detail += ": " + rt.BackendError
 		}
-		if down {
-			add("backend", true, "network down outside the device (%s); %s", why, detail)
-		} else {
-			add("backend", false, "%s (network is up: %s)", detail, why)
+		add("backend", false, "%s (%s)", detail, why)
+	}
+
+	// 6. Nothing missing that the device had before the update: a graphics
+	// card, or (while Castmill isn't reached) a network adapter.
+	if b := c.Baseline; b != nil {
+		now := MeasureBaseline(c.SysRoot)
+		var missing []string
+		if now.Cards < b.Cards {
+			missing = append(missing, fmt.Sprintf("graphics cards %d of %d", now.Cards, b.Cards))
 		}
+		if !reached && now.Wired < b.Wired {
+			missing = append(missing, fmt.Sprintf("wired adapters %d of %d", now.Wired, b.Wired))
+		}
+		if !reached && now.WiFi < b.WiFi {
+			missing = append(missing, fmt.Sprintf("Wi-Fi adapters %d of %d", now.WiFi, b.WiFi))
+		}
+		add("hardware", len(missing) == 0, "missing since the update: %s", orNone(missing))
 	}
 	return out
 }
@@ -271,33 +309,70 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 		return &Outcome{Report: rep}, markErr
 	}
 
-	// Trial boot: wait for all checks to pass.
-	deadline := c.now().Add(c.Cfg.Health.Timeout.Duration)
+	// Trial boot (ADR-0014): commit as soon as every check passes; roll back
+	// when a check that proves a fault keeps failing for the timeout; when
+	// only Castmill or the screens are in doubt, wait until the trial's
+	// length (counted from boot, which a clock change can't move) and
+	// decide then.
+	c.Baseline = upd.Baseline
+	proofFor := c.Cfg.Health.Timeout.Duration
+	trialFor := time.Duration(upd.TrialSeconds) * time.Second
+	if trialFor <= 0 {
+		trialFor = defaultTrialFor // activated by a version without ADR-0014
+	}
 	interval := c.Interval
 	if interval == 0 {
 		interval = 10 * time.Second
 	}
 	c.Log.Info("trial boot: waiting for health checks", "slot", booted.Bootname, "version", booted.BundleVersion,
-		"timeout", c.Cfg.Health.Timeout.Duration)
+		"proof_timeout", proofFor, "trial", trialFor, "baseline", upd.Baseline != nil)
+	failingSince := map[string]time.Time{}
 	for {
 		rep.Checks = c.Check(ctx)
 		rep.Time = c.now().UTC()
+		c.heartbeat()
 		if AllOK(rep.Checks) {
-			if err := c.mark(ctx, "good", "booted"); err != nil {
-				// Retry: committing is essential, the next attempt may work.
-				c.Log.Error("mark-good failed", "err", err)
-			} else {
-				rep.Result, rep.Committed = "pass", true
-				c.resetBootCount() // a new image: earlier boots of this slot don't count
-				c.Log.Info("slot committed", "slot", booted.Bootname)
+			if c.commit(ctx, &rep, booted.Bootname) {
 				return &Outcome{Report: rep}, c.save(rep, false)
+			}
+		}
+		now := c.now()
+		var proven, waiting []string
+		for _, ch := range rep.Checks {
+			if ch.OK {
+				delete(failingSince, ch.Name)
+				continue
+			}
+			if waitChecks[ch.Name] {
+				waiting = append(waiting, ch.Name)
+				continue
+			}
+			if _, ok := failingSince[ch.Name]; !ok {
+				failingSince[ch.Name] = now
+			}
+			if now.Sub(failingSince[ch.Name]) >= proofFor {
+				proven = append(proven, ch.Name)
+			}
+		}
+		if len(proven) > 0 {
+			c.Log.Error("trial failed", "failing for the timeout", proven)
+			break
+		}
+		if c.uptime() >= trialFor {
+			if len(waiting) == 1 && waiting[0] == "outputs" {
+				// Castmill reached and nothing wrong on the device: only the
+				// screens weren't confirmed (off at the wall). Keep it.
+				c.Log.Warn("trial ended with screens not confirmed; keeping the slot", "slot", booted.Bootname)
+				if c.commit(ctx, &rep, booted.Bootname) {
+					return &Outcome{Report: rep}, c.save(rep, false)
+				}
+			} else if len(waiting) > 0 {
+				c.Log.Error("trial ended undecided", "waiting for", waiting)
+				break
 			}
 		}
 		rep.Result = "pending"
 		_ = c.save(rep, false)
-		if !c.now().Before(deadline) {
-			break
-		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
@@ -313,6 +388,32 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 		return &Outcome{Report: rep}, err
 	}
 	return &Outcome{Report: rep, NeedReboot: true}, nil
+}
+
+// defaultTrialFor is the trial length when the activating version recorded
+// none.
+const defaultTrialFor = 24 * time.Hour
+
+// commit marks the booted slot good; false when RAUC refused (retried at
+// the next attempt: committing is essential).
+func (c *Checker) commit(ctx context.Context, rep *api.HealthReport, slot string) bool {
+	if err := c.mark(ctx, "good", "booted"); err != nil {
+		c.Log.Error("mark-good failed", "err", err)
+		return false
+	}
+	rep.Result, rep.Committed = "pass", true
+	c.resetBootCount() // a new image: earlier boots of this slot don't count
+	c.Log.Info("slot committed", "slot", slot)
+	return true
+}
+
+// heartbeat tells castmill-trial-guard that the trial is being decided: the
+// uptime in seconds, which the guard compares with its own.
+func (c *Checker) heartbeat() {
+	if c.HeartbeatPath == "" {
+		return
+	}
+	_ = config.WriteFileAtomic(c.HeartbeatPath, []byte(fmt.Sprintf("%d\n", int64(c.uptime().Seconds()))), 0o644)
 }
 
 // mark bounds RAUC's answer: an unanswered request is an error (during a

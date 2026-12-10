@@ -1,0 +1,47 @@
+#!/bin/sh
+# castmill-trial-guard (ADR-0014): the deadline of a trial boot that doesn't
+# depend on the release under test. During a trial (the update state is
+# "activating", its target is the booted slot and nothing committed it), it
+# marks the booted slot bad and reboots into the previous version when the
+# health check hasn't reported for 5 minutes, hasn't started 20 minutes
+# after boot, or the system has been up for 36 hours. Uptime only: the wall
+# clock can be corrected from Castmill. Run by castmill-trial-guard.timer.
+set -u
+
+# ROOT: an alternative file system root, for scripts/test-trial-guard.sh.
+R=${CASTMILL_TRIAL_GUARD_ROOT:-}
+UPDATE=$R/data/castmill/state/update.json
+HEALTH=$R/data/log/castmill/health.json
+ALIVE=$R/run/castmill-health/alive
+NOTE=$R/data/castmill/state/trial-guard
+
+[ -f "$UPDATE" ] || exit 0
+grep -q '"state": *"activating"' "$UPDATE" || exit 0
+target=$(sed -n 's/.*"target_slot": *"\([A-Za-z0-9]*\)".*/\1/p' "$UPDATE")
+booted=$(sed -n 's/.*rauc\.slot=\([A-Za-z0-9]*\).*/\1/p' "$R/proc/cmdline")
+[ -n "$target" ] && [ "$target" = "$booted" ] || exit 0
+if [ -f "$HEALTH" ] && grep -q '"committed": *true' "$HEALTH" &&
+    grep -q "\"slot\": *\"$booted\"" "$HEALTH"; then
+    exit 0
+fi
+
+up=$(cut -d. -f1 "$R/proc/uptime")
+reason=""
+if [ "$up" -ge 129600 ]; then
+    reason="trial still undecided after 36 hours"
+elif [ -f "$ALIVE" ]; then
+    last=$(cat "$ALIVE" 2>/dev/null)
+    case "$last" in '' | *[!0-9]*) last=0 ;; esac
+    [ $((up - last)) -gt 300 ] && reason="health check silent for 5 minutes"
+elif [ "$up" -ge 1200 ]; then
+    reason="health check not running 20 minutes after boot"
+fi
+[ -n "$reason" ] || exit 0
+
+echo "castmill-trial-guard: $reason; rejecting slot $booted"
+echo "$reason" > "$NOTE"
+sync
+rauc status mark-bad booted
+systemctl reboot
+sleep 120
+reboot -f

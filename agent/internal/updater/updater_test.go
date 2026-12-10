@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -201,32 +202,110 @@ func TestRollbackNotRetried(t *testing.T) {
 	}
 }
 
-// A rolled-back version stays rejected after other versions were installed
-// and the agent restarted.
-func TestRejectedVersionRemembered(t *testing.T) {
-	h := newHarness(t)
-	h.pol.Windows = []api.Window{{Start: "00:00", End: "00:00"}} // always
-	u := h.boot()
-	bad := &api.Desired{Version: "v-from-bad", BundleURL: "bad"}
-	u.SetDesired(bad)
-	step(t, u)
-	step(t, u)
-	h.health("B", false, "fail")
+// failTrial installs and activates the desired version, then makes its
+// trial fail (the health check rejects B, the bootloader boots A).
+func (h *harness) failTrial(u *Updater, d *api.Desired) *Updater {
+	h.t.Helper()
 	h.dev.booted = "A"
-	u = h.boot()
-	// Another version installs (and waits for activation), then the backend
-	// offers the bad one again.
-	u.SetDesired(&api.Desired{Version: "v-from-other", BundleURL: "other"})
-	h.pol.Windows = nil
+	u.SetDesired(d)
+	step(h.t, u)
+	step(h.t, u)
+	if u.Status().State != api.UpdateActivating {
+		h.t.Fatalf("not activated: %+v", u.Status())
+	}
+	h.health("B", false, "fail")
+	return h.boot()
+}
+
+// ADR-0014, rule 5: a failed trial is retried from the next window; the
+// third failure rejects the version, and that is remembered after other
+// versions and restarts.
+func TestFailedTrialRetriedThenRejected(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "02:00", End: "05:00"}}
+	h.now = time.Date(2026, 11, 23, 3, 0, 0, 0, time.UTC)
+	bad := &api.Desired{Version: "v-bad", BundleURL: "bad"}
+	u := h.failTrial(h.boot(), bad)
+	if s := u.Status(); s.State != api.UpdateRolledBack || !strings.Contains(s.LastError, "1 of 3") {
+		t.Fatalf("first failure: %+v", s)
+	}
+	// Not again before the next window, "Update now" included.
+	u.SetDesired(&api.Desired{Version: "v-bad", BundleURL: "bad", ActivatePolicy: api.ActivateNow})
+	step(t, u)
+	if h.dev.installs != 1 {
+		t.Fatalf("retried before the next window: %d installs", h.dev.installs)
+	}
+	for i := 2; i <= 3; i++ {
+		h.now = h.now.Add(24 * time.Hour)
+		u = h.failTrial(u, bad)
+	}
+	if s := u.Status(); s.State != api.UpdateRolledBack || !strings.Contains(s.LastError, "3 of 3") {
+		t.Fatalf("third failure: %+v", s)
+	}
+	// Rejected for good: another version installs, the bad one doesn't.
+	h.now = h.now.Add(24 * time.Hour)
+	u.SetDesired(&api.Desired{Version: "v-other", BundleURL: "other"})
 	step(t, u)
 	if u.Status().State != api.UpdateInstalled {
 		t.Fatalf("other version: %+v", u.Status())
 	}
 	u = h.boot()
+	n := h.dev.installs
 	u.SetDesired(bad)
 	step(t, u)
-	if h.dev.installs != 2 {
-		t.Fatalf("a rejected version was installed again (%d installs)", h.dev.installs)
+	if h.dev.installs != n {
+		t.Fatalf("a rejected version was installed again")
+	}
+}
+
+// ADR-0014, rule 1: no activation while Castmill isn't reached; rule 2 and
+// 4: the activation records the baseline and the trial's length.
+func TestActivationNeedsCastmillAndRecordsTheBaseline(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "02:00", End: "05:00"}}
+	h.now = time.Date(2026, 11, 23, 3, 10, 0, 0, time.UTC)
+	reachable := false
+	u := h.boot()
+	u.Reachable = func() bool { return reachable }
+	u.Baseline = func() state.Baseline { return state.Baseline{Wired: 1, WiredLink: 1, Cards: 1, Connected: 2} }
+	u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u"})
+	step(t, u)
+	step(t, u)
+	if s := u.Status(); s.State != api.UpdateInstalled || h.dev.reboots != 0 {
+		t.Fatalf("activated without Castmill: %+v", s)
+	}
+	reachable = true
+	step(t, u)
+	if h.dev.reboots != 1 {
+		t.Fatalf("not activated once reached")
+	}
+	st := state.LoadUpdate(u.StatePath)
+	if st.Baseline == nil || st.Baseline.Connected != 2 {
+		t.Fatalf("baseline %+v", st.Baseline)
+	}
+	// Activated at 03:10: the trial lasts until 02:00 the night after next
+	// (the first window start at least 12 h later): 22 h 50 min.
+	if got := time.Duration(st.TrialSeconds) * time.Second; got != 22*time.Hour+50*time.Minute {
+		t.Fatalf("trial for %s", got)
+	}
+}
+
+// A rollback by castmill-trial-guard is reported with the guard's reason.
+func TestTrialGuardReason(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "00:00", End: "00:00"}}
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u"})
+	step(t, u)
+	step(t, u)
+	os.WriteFile(filepath.Join(h.dir, "trial-guard"), []byte("health check silent for 5 minutes\n"), 0o644)
+	h.dev.booted = "A"
+	u = h.boot()
+	if s := u.Status(); !strings.Contains(s.LastError, "trial guard: health check silent") {
+		t.Fatalf("%+v", s)
+	}
+	if _, err := os.Stat(filepath.Join(h.dir, "trial-guard")); err == nil {
+		t.Fatal("the guard's note was kept")
 	}
 }
 

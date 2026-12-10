@@ -21,13 +21,14 @@ A/B updates are built for **Intel x86-64** devices, the **virtual machine** and 
 
 1. **Download.** The agent streams a signed RAUC bundle over HTTPS. Bundles signed with other keys are rejected.
 2. **Install.** RAUC writes the new system to the inactive slot while the screens keep playing. A power cut at this point does no harm: the running slot isn't touched and the new one isn't activated yet.
-3. **Activate.** The device reboots into the new slot inside its **maintenance window**: 03:00–05:00 device-local time by default.
+3. **Activate.** The device reboots into the new slot inside its **maintenance window** (03:00–05:00 device-local time by default), and only when Castmill answered in the last 10 minutes. Just before, it records what it has: network adapters, graphics cards, connected screens.
 4. **Trial boot.** GRUB boots the new slot with a counter of three attempts; if it doesn't come up, GRUB goes back to the previous slot. The Raspberry Pi boots the new slot once (the firmware's tryboot): any reset during the trial boots the previous slot again.
-5. **Health check.** Within 10 minutes `castmill-health` must see the system services running, `data` mounted, every connected screen rendering frames and Castmill reachable. Then it commits the new slot. Otherwise it marks the slot bad and the device goes back to the previous version.
+5. **Health check.** `castmill-health` commits the new slot as soon as the system services run, `data` is mounted, every connected screen renders frames, nothing the device had before is missing and Castmill answers ([ADR-0014](../adr/0014-trial-boot-verdicts.md)):
+   - **Rolled back after 10 minutes** of evidence on the device: a system service down, a screen without frames, a graphics card missing, or a network adapter missing while Castmill can't be reached.
+   - **Waiting** when the only problem is that Castmill can't be reached (the internet connection, DNS, a proxy, Castmill itself) or that fewer screens are connected than before (a TV switched off at the wall). The trial commits as soon as that clears. If it never does, it ends at the start of the first maintenance window at least 12 hours after the activation: kept if Castmill was reached and only the screens were in doubt, rolled back otherwise.
+   - `castmill-trial-guard`, outside the new version, rolls the trial back if the health check stops reporting or never starts.
 
-A version that was rolled back isn't installed again on that device, whatever Castmill offers. Only a [factory reset](./factory-reset.md) clears that.
-
-A network outage at the site doesn't cause a rollback when the device has no link or no address from DHCP (cable out, router off). When the link is up but Castmill can't be reached for the whole 10 minutes (the internet connection behind the router, DNS, Castmill itself, a proxy), the health check fails and a good update is rolled back. The same happens when no screen is connected during the trial, unless the [device schedule](./device-schedule.md) put the screens in standby: a TV switched off by its own timer or remote can count as disconnected.
+A version that was rolled back is tried again from the next maintenance window, also under "Update now". After its third failed trial it isn't installed again on that device, whatever Castmill offers; only a [factory reset](./factory-reset.md) clears that.
 
 ## Reboot loops after an update
 
@@ -86,7 +87,7 @@ Install them once from release **v0.5.0 or later**: with the [installer stick](.
 
 - **Not verified on hardware:** an update from the dashboard on an Intel PC, a rollback, a power cut during an update, and anything on a Raspberry Pi. The update path is tested in the virtual machine.
 - **Updates don't go through a proxy.** RAUC downloads the bundle directly, so a device whose only way out is a [proxy](../setup/castmill-conf.md#proxy) can't update.
-- **A rollback bans the version on that device** until a factory reset, also when the cause was an outage of Castmill or of the internet connection during the trial (see above).
+- **A version that fails three trials is banned on that device** until a factory reset, also when the cause each time was outside it.
 - **The maintenance window and the time zone can't be set from Castmill.**
 
 ## Try it

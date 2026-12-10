@@ -2,6 +2,7 @@ package health
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -187,33 +188,166 @@ func TestUnrecordedActivationIsATrial(t *testing.T) {
 	}
 }
 
-func TestTrialBackendFaultRejects(t *testing.T) {
-	e := newEnv(t)
-	e.trial("B")
-	e.runtime(func(r *state.Runtime) { r.BackendOK = time.Time{}; r.BackendError = "tls: bad certificate" })
-	out, _ := e.check.Run(context.Background(), false)
-	if !out.NeedReboot {
-		t.Fatalf("network up but backend unreachable must fail the trial: %+v", out.Report.Checks)
+// trialWith saves an activating update with a baseline and a trial length.
+func (e *env) trialWith(target string, b *state.Baseline, trialFor time.Duration) {
+	if err := state.SaveUpdate(filepath.Join(e.cfg.StateDir(), "update.json"),
+		state.Update{State: api.UpdateActivating, Version: "0.2.0", TargetSlot: target,
+			Baseline: b, TrialSeconds: int64(trialFor / time.Second)}); err != nil {
+		e.t.Fatal(err)
 	}
 }
 
-func TestTrialNetworkOutageDoesNotRollBack(t *testing.T) {
+func (e *env) uptime(d time.Duration) {
+	write(e.t, filepath.Join(e.root, "proc/uptime"), fmt.Sprintf("%.2f 1.00\n", d.Seconds()))
+}
+
+// waits runs a trial that must still be waiting when ctx ends.
+func (e *env) waits(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	out, err := e.check.Run(ctx, false)
+	if err == nil || out != nil || len(e.rauc.marks) != 0 {
+		t.Fatalf("expected the trial to wait: out %+v, err %v, marks %v", out, err, e.rauc.marks)
+	}
+}
+
+// ADR-0014, rule 4: Castmill out of reach while the network is up (TLS, DNS,
+// the internet) makes the trial wait, and fail only at its end.
+func TestTrialBackendUnreachableWaitsThenFails(t *testing.T) {
+	e := newEnv(t)
+	e.trialWith("B", &state.Baseline{Wired: 1, WiredLink: 1, Cards: 1, Connected: 1}, 12*time.Hour)
+	write(t, filepath.Join(e.root, "sys/class/net/eth0/device/uevent"), "")
+	e.runtime(func(r *state.Runtime) { r.BackendOK = time.Time{}; r.BackendError = "tls: bad certificate" })
+	e.uptime(time.Hour)
+	e.waits(t)
+	e.uptime(13 * time.Hour)
+	out, _ := e.check.Run(context.Background(), false)
+	if out == nil || !out.NeedReboot || out.Report.Committed {
+		t.Fatalf("undecided at the end of the trial must roll back: %+v", out)
+	}
+}
+
+// A cable unplugged (no link, no route) is no longer an outage that passes:
+// the trial waits, and commits once Castmill answers.
+func TestTrialNetworkOutageWaitsAndCommitsWhenCastmillAnswers(t *testing.T) {
+	e := newEnv(t)
+	e.trialWith("B", &state.Baseline{Wired: 1, WiredLink: 1, Cards: 1, Connected: 1}, 12*time.Hour)
+	write(t, filepath.Join(e.root, "sys/class/net/eth0/device/uevent"), "")
+	write(t, filepath.Join(e.root, "sys/class/net/eth0/carrier"), "0\n")
+	e.runtime(func(r *state.Runtime) { r.BackendOK = time.Time{} })
+	e.uptime(time.Hour)
+	e.waits(t)
+	// Castmill answers with a server error: it counts as reached.
+	e.runtime(func(r *state.Runtime) { r.BackendOK = time.Time{}; r.BackendSeen = e.now.Add(-time.Minute) })
+	out, err := e.check.Run(context.Background(), false)
+	if err != nil || out.NeedReboot || !out.Report.Committed {
+		t.Fatalf("expected a commit once Castmill answered: %+v %v", out, err)
+	}
+}
+
+// ADR-0014, rule 3: an adapter that the device had before is missing and
+// Castmill isn't reached: the release dropped its driver.
+func TestTrialMissingWiFiAdapterRollsBack(t *testing.T) {
+	e := newEnv(t)
+	e.trialWith("B", &state.Baseline{Wired: 1, WiFi: 1, WiFiLink: 1, Cards: 1, Connected: 1}, 12*time.Hour)
+	write(t, filepath.Join(e.root, "sys/class/net/eth0/device/uevent"), "") // only the wired one is left
+	e.runtime(func(r *state.Runtime) { r.BackendOK = time.Time{} })
+	e.uptime(time.Hour)
+	out, _ := e.check.Run(context.Background(), false)
+	if out == nil || !out.NeedReboot || !failed(out.Report.Checks, "hardware") {
+		t.Fatalf("a missing Wi-Fi adapter must roll back: %+v", out)
+	}
+	// Reached through the remaining adapter: nothing to blame on the release.
+	e = newEnv(t)
+	e.trialWith("B", &state.Baseline{Wired: 1, WiFi: 1, WiFiLink: 1, Cards: 1, Connected: 1}, 12*time.Hour)
+	write(t, filepath.Join(e.root, "sys/class/net/eth0/device/uevent"), "")
+	out, err := e.check.Run(context.Background(), false)
+	if err != nil || out.NeedReboot || !out.Report.Committed {
+		t.Fatalf("online through another adapter: %+v %v", out, err)
+	}
+}
+
+func TestTrialMissingGraphicsCardRollsBack(t *testing.T) {
+	e := newEnv(t)
+	e.trialWith("B", &state.Baseline{Wired: 1, WiredLink: 1, Cards: 2, Connected: 1}, 12*time.Hour)
+	write(t, filepath.Join(e.root, "sys/class/net/eth0/device/uevent"), "")
+	out, _ := e.check.Run(context.Background(), false)
+	if out == nil || !out.NeedReboot || !failed(out.Report.Checks, "hardware") {
+		t.Fatalf("a missing graphics card must roll back: %+v", out)
+	}
+}
+
+// Fewer screens than before (a TV off at the wall) waits; at the end of the
+// trial it's kept when Castmill was reached.
+func TestTrialFewerScreensWaitsThenCommits(t *testing.T) {
+	e := newEnv(t)
+	e.trialWith("B", &state.Baseline{Wired: 1, WiredLink: 1, Cards: 1, Connected: 2}, 12*time.Hour)
+	write(t, filepath.Join(e.root, "sys/class/net/eth0/device/uevent"), "")
+	e.uptime(time.Hour)
+	e.waits(t)
+	e.uptime(13 * time.Hour)
+	out, err := e.check.Run(context.Background(), false)
+	if err != nil || out.NeedReboot || !out.Report.Committed {
+		t.Fatalf("screens in doubt with Castmill reached must be kept: %+v %v", out, err)
+	}
+	// No screen at all before the update: none is required.
+	e = newEnv(t)
+	e.trialWith("B", &state.Baseline{Wired: 1, WiredLink: 1, Cards: 1, Connected: 0}, 12*time.Hour)
+	write(t, filepath.Join(e.root, "sys/class/drm/card0-Virtual-1/status"), "disconnected\n")
+	e.runtime(func(r *state.Runtime) { r.Outputs = nil })
+	out, err = e.check.Run(context.Background(), false)
+	if err != nil || !out.Report.Committed {
+		t.Fatalf("no screen before, none now: %+v %v", out, err)
+	}
+}
+
+// A proof check must fail for the whole timeout in a row; one that recovers
+// in between starts again.
+func TestTrialProofNeedsTheTimeoutInARow(t *testing.T) {
+	e := newEnv(t)
+	e.cfg.Health.Timeout = config.Duration{Duration: 10 * time.Minute}
+	e.trialWith("B", &state.Baseline{Wired: 1, WiredLink: 1, Cards: 1, Connected: 1}, 12*time.Hour)
+	write(t, filepath.Join(e.root, "sys/class/net/eth0/device/uevent"), "")
+	e.sd.states["castmill-session.service"] = "activating"
+	start := e.now
+	ticks := 0
+	e.check.Now = func() time.Time {
+		ticks++
+		// The session is up for one attempt in the middle.
+		if ticks == 40 {
+			e.sd.states["castmill-session.service"] = "active"
+		} else if ticks == 42 {
+			e.sd.states["castmill-session.service"] = "activating"
+		}
+		return start.Add(time.Duration(ticks) * 10 * time.Second)
+	}
+	e.check.Run(context.Background(), false)
+	if len(e.rauc.marks) == 0 || e.rauc.marks[0] != "bad:booted" {
+		t.Fatalf("marks %v", e.rauc.marks)
+	}
+}
+
+func TestTrialWritesAHeartbeat(t *testing.T) {
 	e := newEnv(t)
 	e.trial("B")
-	e.runtime(func(r *state.Runtime) { r.BackendOK = time.Time{} })
-	write(t, filepath.Join(e.root, "sys/class/net/eth0/carrier"), "0\n") // cable unplugged
-	out, _ := e.check.Run(context.Background(), false)
-	if out.NeedReboot || !out.Report.Committed {
-		t.Fatalf("a network outage must not cause a rollback: %+v", out.Report.Checks)
+	e.uptime(90 * time.Second)
+	e.check.HeartbeatPath = filepath.Join(e.root, "run/castmill-health/alive")
+	if _, err := e.check.Run(context.Background(), false); err != nil {
+		t.Fatal(err)
 	}
-	e = newEnv(t)
-	e.trial("B")
-	e.runtime(func(r *state.Runtime) { r.BackendOK = time.Time{} })
-	write(t, filepath.Join(e.root, "proc/net/route"), "Iface\tDestination\tGateway\n") // no DHCP lease
-	out, _ = e.check.Run(context.Background(), false)
-	if out.NeedReboot {
-		t.Fatalf("no default route counts as external outage: %+v", out.Report.Checks)
+	if b, err := os.ReadFile(e.check.HeartbeatPath); err != nil || string(b) != "90\n" {
+		t.Fatalf("heartbeat %q %v", b, err)
 	}
+}
+
+func failed(cs []api.HealthCheck, name string) bool {
+	for _, c := range cs {
+		if c.Name == name {
+			return !c.OK
+		}
+	}
+	return false
 }
 
 func TestCommittedSlotNeverRejected(t *testing.T) {
@@ -280,12 +414,17 @@ func TestTrialWithDisplaysInScheduledStandby(t *testing.T) {
 		t.Fatalf("scheduled standby must not cause a rollback: %+v", out.Report.Checks)
 	}
 
-	// Without the schedule, no output at all still fails.
+	// Without the schedule, no output at all makes the trial wait (ADR-0014,
+	// rule 4); at its end it's kept, since Castmill was reached and only the
+	// screens were in doubt.
 	e = newEnv(t)
 	e.trial("B")
 	write(t, filepath.Join(e.root, "sys/class/drm/card0-Virtual-1/status"), "disconnected\n")
 	e.runtime(func(r *state.Runtime) { r.Outputs = nil })
-	if out, _ := e.check.Run(context.Background(), false); !out.NeedReboot {
-		t.Fatalf("no output and no schedule must fail: %+v", out.Report.Checks)
+	e.uptime(time.Hour)
+	e.waits(t)
+	e.uptime(25 * time.Hour)
+	if out, err := e.check.Run(context.Background(), false); err != nil || !out.Report.Committed {
+		t.Fatalf("screens in doubt at the end of the trial: %+v %v", out, err)
 	}
 }

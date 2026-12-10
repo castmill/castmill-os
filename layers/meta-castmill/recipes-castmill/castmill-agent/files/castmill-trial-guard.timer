@@ -1,0 +1,10 @@
+[Unit]
+Description=Castmill OS: deadline of a trial boot (ADR-0014)
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=2min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

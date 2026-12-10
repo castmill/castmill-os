@@ -25,17 +25,21 @@ Each layer handles what the one above it can't:
 
 Runs after every boot into an uncommitted slot, and periodically afterwards (report-only).
 
-A slot is committed when all of the following pass within **N minutes** (default 10):
+The rules are [ADR-0014](../adr/0014-trial-boot-verdicts.md). An update is activated only when Castmill answered in the last 10 minutes, and the running version first records a baseline: network adapters by kind and with a link, graphics cards with connectors, connected screens.
 
-- [ ] system reached `multi-user.target` with no failed critical units
+A slot is committed as soon as all of these pass:
+
+- [ ] no failed critical units
 - [ ] `data` mounted and writable
-- [ ] the compositor is running and at least one output is enabled
+- [ ] the agent reports
 - [ ] the player reports "frame rendered" on every connected output
-- [ ] the agent reached the Castmill backend **or** the network is confirmed down for reasons outside the device (no link / no DHCP). A network outage must not cause a rollback.
+- [ ] nothing missing since the baseline: graphics cards, and (while Castmill isn't reached) network adapters
+- [ ] as many screens connected as in the baseline (or in scheduled standby)
+- [ ] Castmill answered (any HTTP answer, a server error included)
 
-> **Known gap:** the agent counts the network as down only when no interface has a link or there is no default route. When the link is up but Castmill is out of reach for the whole check (DNS, the internet connection, a proxy, Castmill itself), a good update is rolled back, and that version is not installed again on that device.
+Any of the first five failing for 10 minutes in a row proves the new version at fault: roll back. The last two only make the trial wait: it ends at the start of the first maintenance window at least 12 hours after the activation (24 hours without a window), committed if Castmill was reached and only the screens were in doubt, rolled back otherwise. Times count from boot, not from the wall clock. `castmill-trial-guard` (a timer outside the new version) rolls back a trial whose health check stops reporting for 5 minutes, hasn't started 20 minutes after boot, or runs past 36 hours.
 
-On failure: record the reason in `/data/log`, run `rauc status mark-bad`, reboot. After rollback, the agent reports the reason to the backend. The rollout halt threshold that would count it is *planned* ([03](03-updates.md#rollout-model-planned)).
+On failure: record the reason in `/data/log`, run `rauc status mark-bad`, reboot. The version is tried again from the next maintenance window and rejected on that device at its third failed trial. After rollback, the agent reports the reason to the backend. The rollout halt threshold that would count it is *planned* ([03](03-updates.md#rollout-model-planned)).
 
 **Reboot loops of a committed slot.** The health check also counts each slot's boots that end within 5 minutes. The current boot counts too: after 4 in a row, the health check of the 5th boot rejects the slot the same way (`boot-loop` in the report) and the device boots the other one, if that slot is good and holds a system; that version isn't installed again. The thresholds are strict because power cuts look the same as reboots. Once dm-verity is built, this catches, for example, dm-verity rebooting on a corrupted block in a file read after boot ([ADR-0011](../adr/0011-dm-verity.md), decision 6). On the Raspberry Pi it can't help when the slot fails before the health check runs.
 

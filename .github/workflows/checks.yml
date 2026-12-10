@@ -40,10 +40,13 @@ jobs:
             layers/meta-castmill/recipes-castmill/castmill-session/files/castmill-outputs \
             layers/meta-castmill/recipes-castmill/castmill-player/files/castmill-player \
             layers/meta-castmill/recipes-castmill/castmill-installer/files/castmill-install \
+            layers/meta-castmill/recipes-castmill/castmill-agent/files/castmill-trial-guard \
             layers/meta-castmill/recipes-bsp/castmill-tryboot/files/castmill-tryboot \
             layers/meta-castmill/recipes-bsp/castmill-tryboot/files/castmill-bootfs-install
       - name: Raspberry Pi tryboot backend
         run: sh scripts/test-tryboot.sh
+      - name: Trial guard
+        run: sh scripts/test-trial-guard.sh
       - name: Release manifest
         run: python3 scripts/test-release-manifest.py
       - name: Next release version

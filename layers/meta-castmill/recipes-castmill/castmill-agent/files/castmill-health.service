@@ -13,6 +13,10 @@ StartLimitIntervalSec=0
 # Long-running during a trial boot (up to the health timeout); doesn't block boot.
 Type=simple
 ExecStart=/usr/bin/castmill-agent health
+# The trial's heartbeat for castmill-trial-guard (ADR-0014); kept across
+# restarts of the check.
+RuntimeDirectory=castmill-health
+RuntimeDirectoryPreserve=yes
 Restart=on-failure
 RestartSec=30
 NoNewPrivileges=yes

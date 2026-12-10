@@ -89,3 +89,40 @@ func TestShouldActivate(t *testing.T) {
 		t.Fatal("security release within deadline waits for the window")
 	}
 }
+
+func TestNextStart(t *testing.T) {
+	madrid, err := time.LoadLocation("Europe/Madrid")
+	if err != nil {
+		t.Skip("no tzdata")
+	}
+	at := func(s string) time.Time {
+		v, err := time.ParseInLocation("2006-01-02 15:04", s, madrid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	for _, c := range []struct {
+		ws          []api.Window
+		after, want string
+	}{
+		// Activated at 03:10 in the default window: the first start 12 h later
+		// is the next night's.
+		{nil, "2026-12-10 15:10", "2026-12-11 03:00"},
+		// "Update now" at 23:00: 12 h later is 11:00, so the night after.
+		{nil, "2026-12-11 11:00", "2026-12-12 03:00"},
+		// Exactly at a start.
+		{nil, "2026-12-11 03:00", "2026-12-11 03:00"},
+		// Only on Sundays (2026-12-13 is a Sunday).
+		{[]api.Window{{Days: []string{"sun"}, Start: "02:00", End: "04:00"}}, "2026-12-10 15:00", "2026-12-13 02:00"},
+		// Two windows: the earlier start wins.
+		{[]api.Window{{Start: "22:00", End: "23:00"}, {Start: "03:00", End: "04:00"}}, "2026-12-10 15:00", "2026-12-10 22:00"},
+	} {
+		if got := NextStart(c.ws, madrid, at(c.after)); !got.Equal(at(c.want)) {
+			t.Errorf("NextStart(%v, %s) = %s, want %s", c.ws, c.after, got, c.want)
+		}
+	}
+	if got := NextStart([]api.Window{{Start: "bad", End: "x"}}, madrid, at("2026-12-10 15:00")); !got.IsZero() {
+		t.Errorf("invalid windows: %s", got)
+	}
+}

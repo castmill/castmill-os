@@ -1,0 +1,9 @@
+[Unit]
+Description=Castmill OS: roll back a trial boot that isn't being decided
+Documentation=https://github.com/castmill/castmill-os/blob/main/docs/adr/0014-trial-boot-verdicts.md
+RequiresMountsFor=/data
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/castmill/castmill-trial-guard
+TimeoutStartSec=5min

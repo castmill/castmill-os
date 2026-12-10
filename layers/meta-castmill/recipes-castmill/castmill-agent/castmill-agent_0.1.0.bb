@@ -26,6 +26,9 @@ SRC_URI = " \
     file://castmill-firewall-onlink.service \
     file://castmill-firewall-onlink.timer \
     file://castmill-firewall-dispatcher \
+    file://castmill-trial-guard \
+    file://castmill-trial-guard.service \
+    file://castmill-trial-guard.timer \
     file://60-castmill-display.rules \
     file://castmill-display.conf \
     file://castmill-usb-provision@.service \
@@ -69,7 +72,8 @@ do_install() {
     for u in castmill-agent.service castmill-health.service castmill-health-report.service \
              castmill-health-report.timer castmill-provision.service castmill-usb-provision@.service \
              castmill-firewall-proxy.service castmill-firewall-proxy.path \
-             castmill-firewall-onlink.service castmill-firewall-onlink.timer; do
+             castmill-firewall-onlink.service castmill-firewall-onlink.timer \
+             castmill-trial-guard.service castmill-trial-guard.timer; do
         install -m 0644 ${UNPACKDIR}/$u ${D}${systemd_system_unitdir}/
     done
 
@@ -80,6 +84,7 @@ do_install() {
         ${D}${nonarch_libdir}/modules-load.d/castmill-display.conf
 
     # NetworkManager tells the firewall when the attached networks change.
+    install -D -m 0755 ${UNPACKDIR}/castmill-trial-guard ${D}${libexecdir}/castmill/castmill-trial-guard
     install -D -m 0755 ${UNPACKDIR}/castmill-firewall-dispatcher \
         ${D}${sysconfdir}/NetworkManager/dispatcher.d/50-castmill-firewall
     # pre-up scripts are the ones NetworkManager waits for.
@@ -93,7 +98,8 @@ do_install() {
 do_install[vardeps] += "CASTMILL_BACKEND_URL CASTMILL_BACKEND_CA CASTMILL_DEV_IMAGE CASTMILL_COMPATIBLE"
 
 SYSTEMD_SERVICE:${PN} = "castmill-agent.service castmill-health.service castmill-health-report.timer castmill-provision.service \
-    castmill-firewall-proxy.service castmill-firewall-proxy.path castmill-firewall-onlink.timer"
+    castmill-firewall-proxy.service castmill-firewall-proxy.path castmill-firewall-onlink.timer \
+    castmill-trial-guard.timer"
 # castmill-health-report.service is started by its timer, not enabled itself.
 FILES:${PN} += "${systemd_system_unitdir} ${nonarch_base_libdir}/udev/rules.d ${nonarch_libdir}/modules-load.d \
     ${sysconfdir}/NetworkManager/dispatcher.d"

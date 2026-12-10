@@ -29,6 +29,7 @@ import (
 	"github.com/castmill/castmill-os/agent/internal/api"
 	"github.com/castmill/castmill-os/agent/internal/config"
 	"github.com/castmill/castmill-os/agent/internal/display"
+	"github.com/castmill/castmill-os/agent/internal/health"
 	"github.com/castmill/castmill-os/agent/internal/maintenance"
 	"github.com/castmill/castmill-os/agent/internal/playerlink"
 	"github.com/castmill/castmill-os/agent/internal/rauc"
@@ -162,6 +163,8 @@ func (a *Agent) Run(ctx context.Context) error {
 			StatePath:  filepath.Join(a.Cfg.StateDir(), "update.json"),
 			HealthPath: a.Cfg.HealthReportPath(),
 			Policy:     a.policy,
+			Reachable:  a.reachable,
+			Baseline:   func() state.Baseline { return health.MeasureBaseline(a.SysRoot) },
 			// Held unless the lock is taken and the file isn't there.
 			Hold: func() (bool, func()) {
 				release, err := a.Cfg.LockUpdateHold()
@@ -344,10 +347,16 @@ func (a *Agent) probeLoop(ctx context.Context) {
 		err := a.probe(ctx)
 		a.mu.Lock()
 		was := a.rt.BackendError == "" && !a.rt.BackendOK.IsZero()
+		var answered *backendAnswerError
 		if err == nil {
 			a.rt.BackendOK, a.rt.BackendError = time.Now().UTC(), ""
+			a.rt.BackendSeen = a.rt.BackendOK
 		} else {
 			a.rt.BackendError = err.Error()
+			if errors.As(err, &answered) {
+				// Reached, with an error: the device's path to Castmill works.
+				a.rt.BackendSeen = time.Now().UTC()
+			}
 		}
 		a.mu.Unlock()
 		// The players wait for this to load the device app: tell them now,
@@ -403,9 +412,22 @@ func (a *Agent) probe(ctx context.Context) error {
 		}
 	}
 	if resp.StatusCode >= 500 {
-		return fmt.Errorf("backend answered HTTP %d", resp.StatusCode)
+		return &backendAnswerError{resp.StatusCode}
 	}
 	return nil
+}
+
+// backendAnswerError: the backend answered, with a server error.
+type backendAnswerError struct{ status int }
+
+func (e *backendAnswerError) Error() string { return fmt.Sprintf("backend answered HTTP %d", e.status) }
+
+// reachable reports whether Castmill answered in the last 10 minutes: an
+// update is activated only then (ADR-0014, rule 1).
+func (a *Agent) reachable() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return time.Since(a.rt.BackendSeen) <= 10*time.Minute
 }
 
 // backendTime gets the time from the backend's Date header when the clock

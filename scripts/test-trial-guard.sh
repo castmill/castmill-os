@@ -1,0 +1,50 @@
+#!/bin/sh
+# Tests castmill-trial-guard (ADR-0014) with temporary files in place of
+# /data, /run and /proc, and fake rauc, systemctl, reboot and sleep that
+# record what they were asked to do.
+set -eu
+
+GUARD="$(cd "$(dirname "$0")/.." && pwd)/layers/meta-castmill/recipes-castmill/castmill-agent/files/castmill-trial-guard"
+T="$(mktemp -d)"
+trap 'rm -rf "$T"' EXIT
+export CASTMILL_TRIAL_GUARD_ROOT="$T/root"
+mkdir -p "$T/bin"
+for c in rauc systemctl reboot sleep; do
+    printf '#!/bin/sh\necho "%s $*" >> "%s/calls"\n' "$c" "$T" > "$T/bin/$c"
+    chmod +x "$T/bin/$c"
+done
+PATH="$T/bin:$PATH"
+
+fail() { echo "FAIL: $*"; exit 1; }
+
+# setup STATE TARGET BOOTED UPTIME [HEARTBEAT|-] [COMMITTED_SLOT|-]
+setup() {
+    rm -rf "$CASTMILL_TRIAL_GUARD_ROOT" "$T/calls"
+    R=$CASTMILL_TRIAL_GUARD_ROOT
+    mkdir -p "$R/data/castmill/state" "$R/data/log/castmill" "$R/run/castmill-health" "$R/proc"
+    # As the agent writes it (encoding/json, indented).
+    printf '{\n  "state": "%s",\n  "version": "1.2.3",\n  "target_slot": "%s"\n}\n' "$1" "$2" \
+        > "$R/data/castmill/state/update.json"
+    echo "BOOT_IMAGE=x root=PARTUUID=y ro rauc.slot=$3 quiet" > "$R/proc/cmdline"
+    echo "$4.17 12.00" > "$R/proc/uptime"
+    [ "${5:--}" = - ] || echo "$5" > "$R/run/castmill-health/alive"
+    if [ "${6:--}" != - ]; then
+        printf '{\n  "slot": "%s",\n  "result": "pass",\n  "committed": true\n}\n' "$6" \
+            > "$R/data/log/castmill/health.json"
+    fi
+}
+acted() { [ -f "$T/calls" ] && grep -q "rauc status mark-bad booted" "$T/calls" && grep -q "systemctl reboot" "$T/calls"; }
+quiet() { [ ! -f "$T/calls" ]; }
+
+setup idle B B 5000;                 sh "$GUARD" >/dev/null; quiet || fail "acted without a trial"
+setup activating B A 5000;           sh "$GUARD" >/dev/null; quiet || fail "acted on the previous slot"
+setup activating B B 600;            sh "$GUARD" >/dev/null; quiet || fail "acted 10 minutes after boot"
+setup activating B B 1300;           sh "$GUARD" >/dev/null; acted || fail "no health check 20 minutes after boot"
+grep -q "not running 20 minutes" "$CASTMILL_TRIAL_GUARD_ROOT/data/castmill/state/trial-guard" || fail "no note"
+setup activating B B 5000 4900;      sh "$GUARD" >/dev/null; quiet || fail "acted on a fresh heartbeat"
+setup activating B B 5000 4600;      sh "$GUARD" >/dev/null; acted || fail "a silent health check was kept"
+setup activating B B 5000 garbage;   sh "$GUARD" >/dev/null; acted || fail "a damaged heartbeat was trusted"
+setup activating B B 5000 4600 B;    sh "$GUARD" >/dev/null; quiet || fail "acted on a committed slot"
+setup activating B B 5000 4600 A;    sh "$GUARD" >/dev/null; acted || fail "another slot's commit counted"
+setup activating B B 130000 129990;  sh "$GUARD" >/dev/null; acted || fail "36 hours undecided was kept"
+echo "castmill-trial-guard: all tests passed"

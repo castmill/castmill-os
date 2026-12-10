@@ -15,7 +15,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -48,6 +51,12 @@ type Updater struct {
 	// keeps the health check from deciding until release is called, once
 	// the installation shows in the saved state.
 	Hold func() (held bool, release func())
+	// Reachable reports whether Castmill answered recently: an update is
+	// activated only then (ADR-0014, rule 1). Nil: always.
+	Reachable func() bool
+	// Baseline measures what the device has, recorded just before an
+	// activation for the new version's trial (ADR-0014, rule 2). Nil: none.
+	Baseline func() state.Baseline
 	// OnChange is called after every state change (to report to the backend).
 	OnChange func(api.UpdateStatus)
 	Now      func() time.Time
@@ -127,7 +136,12 @@ func (u *Updater) Resume(ctx context.Context) error {
 			if err := config.ReadJSON(u.HealthPath, &rep); err == nil && rep.Slot == cur.TargetSlot && rep.Result == "fail" {
 				reason = "health check failed: " + summarize(rep.Checks)
 			}
-			u.rollBack(reason)
+			guard := filepath.Join(filepath.Dir(u.StatePath), "trial-guard")
+			if b, err := os.ReadFile(guard); err == nil {
+				reason = "trial guard: " + strings.TrimSpace(string(b))
+				_ = os.Remove(guard)
+			}
+			u.failTrial(reason)
 		}
 	case api.UpdateRunning, api.UpdateIdle:
 		// The update was committed, then its slot was rejected later (the
@@ -145,6 +159,28 @@ func (u *Updater) Resume(ctx context.Context) error {
 	u.resumed = true
 	u.mu.Unlock()
 	return nil
+}
+
+// failTrial records a failed trial (ADR-0014, rule 5): the version is
+// installed again from the next maintenance window on, and rejected at its
+// third failure.
+func (u *Updater) failTrial(reason string) {
+	v := u.get().Version
+	p := maintenance.Policy{}
+	if u.Policy != nil {
+		p = u.Policy()
+	}
+	retry := maintenance.NextStart(p.Windows, p.Location, u.now())
+	if retry.IsZero() {
+		retry = u.now().Add(24 * time.Hour)
+	}
+	var rejected bool
+	u.set(func(s *state.Update) { rejected = s.Fail(reason, retry.UTC()) })
+	if rejected {
+		u.Log.Error("update rolled back for the last time; version rejected", "version", v, "reason", reason)
+	} else {
+		u.Log.Error("update rolled back; trying it again later", "version", v, "reason", reason, "retry_after", retry)
+	}
 }
 
 // rollBack records that the current version rolled back: it's never
@@ -301,6 +337,9 @@ func (u *Updater) Step(ctx context.Context) error {
 	if slices.Contains(cur.Rejected, d.Version) {
 		return nil // rolled back before; the backend must offer a different version
 	}
+	if d.Version == cur.Version && cur.State == api.UpdateRolledBack && u.now().Before(cur.RetryAfter) {
+		return nil // its trial failed: tried again from the next window, "Update now" too
+	}
 	if d.BundleURL == "" {
 		return errors.New("desired version without bundle URL")
 	}
@@ -325,7 +364,7 @@ func (u *Updater) Step(ctx context.Context) error {
 func (u *Updater) install(ctx context.Context, d *api.Desired, from, target string) error {
 	if ok, err := u.begin(state.Update{State: api.UpdateInstalling, Version: d.Version, BundleURL: d.BundleURL,
 		ActivatePolicy: d.ActivatePolicy, Security: d.Security, TargetSlot: target, FromVersion: from,
-		Rejected: u.get().Rejected}); !ok {
+		Rejected: u.get().Rejected, Failures: u.get().Failures}); !ok {
 		return err
 	}
 	u.Log.Info("installing update", "version", d.Version, "url", d.BundleURL, "slot", target)
@@ -369,7 +408,25 @@ func (u *Updater) maybeActivate(ctx context.Context) error {
 	if u.Rebooter == nil {
 		return errors.New("cannot activate: reboot not available")
 	}
-	u.Log.Info("activating update", "version", cur.Version, "reason", dec.Reason)
+	if u.Reachable != nil && !u.Reachable() {
+		// The new version is judged partly by reaching Castmill: start its
+		// trial only when the current one does (ADR-0014, rule 1).
+		u.Log.Info("not activating while Castmill isn't reached", "version", cur.Version)
+		return nil
+	}
+	// What the device has, and how long the trial may wait: the first
+	// window at least 12 hours from now, or 24 hours (ADR-0014, rule 4).
+	trialFor := 24 * time.Hour
+	if next := maintenance.NextStart(p.Windows, p.Location, u.now().Add(12*time.Hour)); !next.IsZero() {
+		trialFor = next.Sub(u.now())
+	}
+	var base *state.Baseline
+	if u.Baseline != nil {
+		b := u.Baseline()
+		base = &b
+	}
+	u.set(func(s *state.Update) { s.Baseline, s.TrialSeconds = base, int64(trialFor/time.Second) })
+	u.Log.Info("activating update", "version", cur.Version, "reason", dec.Reason, "trial", trialFor)
 	// No deadline: if RAUC switched slots but the answer was given up on,
 	// the state would say "installed" with the new slot about to boot.
 	if err := u.RAUC.Mark(ctx, "active", "other"); err != nil {

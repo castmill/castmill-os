@@ -136,3 +136,36 @@ func ShouldActivate(p Policy, now time.Time) Decision {
 	}
 	return Decision{false, "outside maintenance window"}
 }
+
+// NextStart is the start of the first window that begins at or after t,
+// in device-local time (loc), looking 8 days ahead; zero when there is none.
+// A trial that can't decide ends there (ADR-0014, rule 4).
+func NextStart(ws []api.Window, loc *time.Location, t time.Time) time.Time {
+	if len(ws) == 0 {
+		ws = DefaultWindows
+	}
+	if loc == nil {
+		loc = time.UTC
+	}
+	lt := t.In(loc)
+	for day := 0; day <= 8; day++ {
+		var best time.Time
+		for _, w := range ws {
+			s, err := parseClock(w.Start)
+			if err != nil {
+				continue
+			}
+			st := time.Date(lt.Year(), lt.Month(), lt.Day()+day, s/60, s%60, 0, 0, loc)
+			if st.Before(lt) || !dayOK(w, st.Weekday()) {
+				continue
+			}
+			if best.IsZero() || st.Before(best) {
+				best = st
+			}
+		}
+		if !best.IsZero() {
+			return best
+		}
+	}
+	return time.Time{}
+}

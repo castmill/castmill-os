@@ -201,6 +201,11 @@ func runHealth(ctx context.Context, cfg *config.Agent, log *slog.Logger, reportO
 		return err
 	}
 	c := &health.Checker{Cfg: cfg, Systemd: m, Log: log, SysRoot: "/"}
+	if !reportOnly {
+		// RuntimeDirectory of castmill-health.service; read by
+		// castmill-trial-guard (ADR-0014).
+		c.HeartbeatPath = "/run/castmill-health/alive"
+	}
 	if reportOnly {
 		// Before RAUC is asked anything (it may take its 30 s to not
 		// answer): the boot has settled whatever it says.

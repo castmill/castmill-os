@@ -7,6 +7,7 @@
 package state
 
 import (
+	"fmt"
 	"slices"
 	"time"
 
@@ -60,11 +61,15 @@ type DisplayState struct {
 
 // Runtime is published by the running agent.
 type Runtime struct {
-	Updated      time.Time              `json:"updated"`
-	AgentVersion string                 `json:"agent_version"`
-	DeviceName   string                 `json:"device_name"`
-	BackendURL   string                 `json:"backend_url"`
-	BackendOK    time.Time              `json:"backend_ok,omitzero"` // last time the backend answered
+	Updated      time.Time `json:"updated"`
+	AgentVersion string    `json:"agent_version"`
+	DeviceName   string    `json:"device_name"`
+	BackendURL   string    `json:"backend_url"`
+	BackendOK    time.Time `json:"backend_ok,omitzero"` // last time the backend answered
+	// BackendSeen is the last time the backend sent any HTTP answer over a
+	// verified TLS connection, a server error included: the device reached
+	// Castmill, whatever state Castmill was in (ADR-0014).
+	BackendSeen  time.Time              `json:"backend_seen,omitzero"`
 	BackendError string                 `json:"backend_error,omitempty"`
 	TimeTrusted  bool                   `json:"time_trusted"`
 	Outputs      map[string]OutputState `json:"outputs,omitempty"`
@@ -91,6 +96,49 @@ type Update struct {
 	// Rejected lists the versions that rolled back (oldest first), so they
 	// aren't installed again whatever was tried since.
 	Rejected []string `json:"rejected,omitempty"`
+	// Failures counts the failed trials per version; the third rejects it
+	// (ADR-0014, rule 5). RetryAfter: a version that failed is installed
+	// again no earlier than this.
+	Failures   map[string]int `json:"failures,omitempty"`
+	RetryAfter time.Time      `json:"retry_after,omitzero"`
+	// Baseline is what the device had just before the activation, and
+	// TrialSeconds how long its trial may wait for Castmill or the screens,
+	// counted from boot (ADR-0014, rules 2 and 4); both written by the
+	// version that activates.
+	Baseline     *Baseline `json:"baseline,omitempty"`
+	TrialSeconds int64     `json:"trial_seconds,omitempty"`
+}
+
+// Baseline is what the running version had just before it activated an
+// update: the new version is judged against it (ADR-0014).
+type Baseline struct {
+	Wired     int `json:"wired"`      // wired network adapters
+	WiFi      int `json:"wifi"`       // Wi-Fi adapters
+	WiredLink int `json:"wired_link"` // of them, with a link
+	WiFiLink  int `json:"wifi_link"`
+	Cards     int `json:"cards"`     // graphics cards with screen connectors
+	Connected int `json:"connected"` // connected screens
+}
+
+// maxFailures is the number of failed trials that rejects a version.
+const maxFailures = 3
+
+// Fail records a failed trial of the current version (ADR-0014, rule 5): it
+// is retried no earlier than retryAfter, and rejected for good at the third
+// failure. It reports whether the version was rejected.
+func (u *Update) Fail(reason string, retryAfter time.Time) (rejected bool) {
+	if u.Failures == nil {
+		u.Failures = map[string]int{}
+	}
+	u.Failures[u.Version]++
+	if u.Failures[u.Version] >= maxFailures {
+		u.Reject(fmt.Sprintf("%s (failed trial %d of %d)", reason, u.Failures[u.Version], maxFailures))
+		return true
+	}
+	u.State, u.LastError, u.Reported = api.UpdateRolledBack, fmt.Sprintf("%s (failed trial %d of %d; tried again later)",
+		reason, u.Failures[u.Version], maxFailures), false
+	u.RetryAfter = retryAfter
+	return false
 }
 
 // maxRejected bounds the rejected versions kept; the backend offers newer
