@@ -51,9 +51,10 @@ type Agent struct {
 	Systemd system.Manager // nil disables unit control and reboots
 	SysRoot string         // "/" on a device
 	WiFi    wifi.Client    // nil: no on-screen Wi-Fi setup
-	// ProxyEnvPath is RAUC's proxy settings file (provision.RunProxyEnv);
-	// empty: RAUC is never restarted for them.
-	ProxyEnvPath string
+	// ProxyEnvPath is the checked proxy settings file (provision.RunProxyEnv)
+	// and RAUCProxyEnvPath the copy RAUC loaded when it last started
+	// (rauc.service's ExecStartPre); empty: RAUC is never restarted for them.
+	ProxyEnvPath, RAUCProxyEnvPath string
 
 	machineID string
 	prov      *config.Provisioning

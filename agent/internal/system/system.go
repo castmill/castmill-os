@@ -52,8 +52,6 @@ type Manager interface {
 	Reboot(ctx context.Context) error
 	UnitActive(ctx context.Context, unit string) (string, error)
 	InvocationID(ctx context.Context, unit string) (string, error)
-	// ActiveSince is when the unit last became active; zero when it isn't.
-	ActiveSince(ctx context.Context, unit string) (time.Time, error)
 	FailedUnits(ctx context.Context) ([]string, error)
 }
 
@@ -122,28 +120,6 @@ func (m *DBusManager) InvocationID(ctx context.Context, unit string) (string, er
 	}
 	b, _ := v.Value().([]byte)
 	return hex.EncodeToString(b), nil
-}
-
-// ActiveSince reads ActiveEnterTimestamp (wall-clock microseconds) of a unit
-// that is active; zero otherwise.
-func (m *DBusManager) ActiveSince(ctx context.Context, unit string) (time.Time, error) {
-	if st, err := m.UnitActive(ctx, unit); err != nil || st != "active" {
-		return time.Time{}, err
-	}
-	var path dbus.ObjectPath
-	if err := m.systemd().CallWithContext(ctx, "org.freedesktop.systemd1.Manager.LoadUnit", 0, unit).Store(&path); err != nil {
-		return time.Time{}, err
-	}
-	var v dbus.Variant
-	if err := m.conn.Object("org.freedesktop.systemd1", path).CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0,
-		"org.freedesktop.systemd1.Unit", "ActiveEnterTimestamp").Store(&v); err != nil {
-		return time.Time{}, err
-	}
-	us, _ := v.Value().(uint64)
-	if us == 0 {
-		return time.Time{}, nil
-	}
-	return time.UnixMicro(int64(us)), nil
 }
 
 // FailedUnits lists units in the failed state.

@@ -11,6 +11,11 @@ import (
 // (EnvironmentFile=). castmill-agent proxy-env writes it from ProxyEnv.
 const RunProxyEnv = "/run/castmill-proxy.env"
 
+// RAUCProxyEnv is the copy of RunProxyEnv that RAUC loaded when it last
+// started (ExecStartPre of rauc.service). The agent compares the two before
+// an installation instead of comparing times, which a clock change upsets.
+const RAUCProxyEnv = "/run/castmill-rauc-proxy.env"
+
 // SafeProxyEnv returns the proxy settings of a proxy.env file that may be
 // given to a process: only the proxy variables, only with values a proxy
 // address or a no_proxy list can have, and CASTMILL_PROXY_CA only when it

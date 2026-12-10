@@ -169,7 +169,7 @@ func fatal(log *slog.Logger, err error) {
 }
 
 func run(ctx context.Context, cfg *config.Agent, log *slog.Logger) error {
-	a := &agent.Agent{Cfg: cfg, Log: log, ProxyEnvPath: provision.RunProxyEnv}
+	a := &agent.Agent{Cfg: cfg, Log: log, ProxyEnvPath: provision.RunProxyEnv, RAUCProxyEnvPath: provision.RAUCProxyEnv}
 	if r, err := rauc.Connect(); err != nil {
 		log.Warn("RAUC not available; updates disabled", "err", err)
 	} else {
