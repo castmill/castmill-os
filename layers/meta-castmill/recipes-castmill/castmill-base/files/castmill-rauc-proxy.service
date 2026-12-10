@@ -1,0 +1,10 @@
+[Unit]
+Description=Castmill OS updates: give RAUC the proxy of castmill.conf
+Documentation=https://os.castmill.com/operate/network
+# RAUC reads the proxy settings when it starts. They change after boot only
+# when castmill.conf comes from a USB stick, which is applied while the
+# device is offline, so no download is running to be interrupted.
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl try-restart rauc.service

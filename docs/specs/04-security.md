@@ -31,7 +31,7 @@ dm-verity is decided in [ADR-0011](../adr/0011-dm-verity.md): the kernel sets it
 - Outbound only, and only what a player needs: the web (TCP 80 and 443, UDP 443), DNS, NTP and DHCP. Everything else is refused, and so is the local network except DNS, NTP and DHCP. A configured proxy's port is allowed everywhere ([network requirements](../operate/network.md)).
 - The outbound rules are in releases since 0.6.0; earlier releases filter inbound only. They are not verified as a built image on real hardware, and neither are IPv6 or a proxy.
 - Optional allowlist of hosts for locked-down customer networks: not yet. The firewall can't filter by name; the player will, with a list from Castmill.
-- HTTP(S) proxy support, including a custom CA. The proxy from `castmill.conf` is used by the agent and the player. *Not implemented yet:* the proxy's CA certificate is stored but not used, and RAUC doesn't get the proxy settings, so updates don't go through the proxy.
+- HTTP(S) proxy support, including a custom CA. The proxy from `castmill.conf` is used by the agent and the player. RAUC gets the proxy settings too, in releases after 0.6.0. *Not implemented yet:* the proxy's CA certificate is stored but not used.
 
 ## Identity and secrets
 

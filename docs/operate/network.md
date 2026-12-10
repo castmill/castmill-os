@@ -34,7 +34,7 @@ Refused connections fail at once, they don't time out.
 
 Set the proxy in [`castmill.conf`](../setup/castmill-conf.md#proxy) (`[network.proxy]`). The device then also allows connections on the proxy's port, whatever the port and wherever the proxy is: usually on the local network, where nothing else is allowed.
 
-OS updates don't go through the proxy: the device downloads them directly from GitHub, so it needs that way out too (see the table above).
+OS updates go through the proxy too in releases after 0.6.0. With 0.6.0 and earlier the device downloads them directly from GitHub, so it needs that way out as well (see the table above).
 
 ## Content that stops loading
 
