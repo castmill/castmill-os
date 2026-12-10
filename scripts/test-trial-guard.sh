@@ -41,6 +41,7 @@ setup activating B A 5000;           sh "$GUARD" >/dev/null; quiet || fail "acte
 setup activating B B 600;            sh "$GUARD" >/dev/null; quiet || fail "acted 10 minutes after boot"
 setup activating B B 1300;           sh "$GUARD" >/dev/null; acted || fail "no health check 20 minutes after boot"
 grep -q "not running 20 minutes" "$CASTMILL_TRIAL_GUARD_ROOT/data/castmill/state/trial-guard" || fail "no note"
+[ -n "$(find "$CASTMILL_TRIAL_GUARD_ROOT/data/castmill/state/trial-guard" -perm -044)" ] || fail "the agent can't read the note"
 setup activating B B 5000 4900;      sh "$GUARD" >/dev/null; quiet || fail "acted on a fresh heartbeat"
 setup activating B B 5000 4600;      sh "$GUARD" >/dev/null; acted || fail "a silent health check was kept"
 setup activating B B 5000 garbage;   sh "$GUARD" >/dev/null; acted || fail "a damaged heartbeat was trusted"

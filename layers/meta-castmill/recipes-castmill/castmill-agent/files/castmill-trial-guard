@@ -45,7 +45,8 @@ if rauc status mark-bad booted; then
     # write this directory: a new file renamed into place, so a link left
     # at that name isn't followed.
     if tmp=$(mktemp "$NOTE.XXXXXX"); then
-        if echo "$reason" > "$tmp" && mv -f "$tmp" "$NOTE"; then :; else rm -f "$tmp"; fi
+        # Readable by the agent (mktemp makes it 0600).
+        if echo "$reason" > "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$NOTE"; then :; else rm -f "$tmp"; fi
     fi
     sync
 fi
