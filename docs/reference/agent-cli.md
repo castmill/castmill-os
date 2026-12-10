@@ -1,6 +1,6 @@
 # castmill-agent
 
-`castmill-agent` is the Castmill OS device agent: a single Go binary with several roles. Most of them are started by systemd; `status` and `update` are useful by hand on development images.
+`castmill-agent` is the Castmill OS device agent: a single Go binary with several roles. Most of them are started by systemd; `status`, `update` and `display` are useful by hand on development images, which have a root shell over SSH. Release images for Intel PCs and the Raspberry Pi have no shell.
 
 ```text
 castmill-agent <command> [options]
@@ -13,11 +13,15 @@ castmill-agent <command> [options]
 | `run` | `castmill-agent.service` (user `agent`) | The agent daemon: the native side of the `castmillOS` bridge, player supervision, updates |
 | `health` | `castmill-health.service` (root) | Post-boot health check: commits a trial slot or rolls it back |
 | `health --report-only` | `castmill-health-report.timer` | Periodic check that never changes slots or reboots |
-| `provision` | `castmill-provision.service` (root) | Applies [`castmill.conf`](../setup/castmill-conf.md) |
-| `update URL VERSION [--now]` | you | Requests an OS update from a RAUC bundle URL. See [Updates](../operate/updates.md). |
+| `provision` | `castmill-provision.service` (root) | Applies [`castmill.conf`](../setup/castmill-conf.md) from the boot partition |
+| `provision-usb DEVICE` | `castmill-usb-provision@.service`, started by udev for each partition of a USB stick | Applies `castmill.conf` from a USB stick, only while the device is offline ([Wi-Fi on site](../setup/wifi.md)) |
+| `firewall-proxy` | `castmill-firewall-proxy.service` (root) | Opens the [firewall](../operate/network.md) for the proxy of `castmill.conf` |
+| `firewall-onlink` | `castmill-firewall-onlink.service` and its timer (root) | Tells the firewall which networks the device is attached to, so it treats them as the local network |
+| `update [--now] URL VERSION` | you | Requests an OS update from a RAUC bundle URL. See [Updates](../operate/updates.md). |
 | `session-config weston [LAYOUT]\|players` | the display session, `castmill-outputs` | Writes the compositor configuration (and records its layout in the file `LAYOUT`); lists the players to run |
 | `display OUTPUT on\|off` | you (root) | Switches a display over HDMI-CEC or DDC/CI, to check a display model. The [device schedule](../operate/device-schedule.md) does this by itself |
 | `display wall GRID OUTPUT... [--bezel H,V]`, `display wall clear` | you (root) | Combines outputs into a [video wall](../operate/video-walls.md), or removes the walls |
+| `verity open NAME DEVICE ROOT_HASH SALT DATA_BLOCKS`, `verity close NAME` | nothing yet | Opens or closes a dm-verity device. Part of the dm-verity work ([ADR-0011](../adr/0011-dm-verity.md)); the images don't use dm-verity yet |
 | `status` | you | Prints the agent state as JSON |
 | `version` | you | Prints the agent version |
 
@@ -30,24 +34,28 @@ castmill-agent <command> [options]
 | `--now` | `update`: activate as soon as it's installed, ignoring the maintenance window |
 | `--report-only` | `health`: report only, never mark slots or reboot |
 
+Options go right after the command, before its arguments: `castmill-agent update --now URL VERSION`. An option after the arguments is ignored.
+
 ## `status`
 
 ```sh
 castmill-agent status
 ```
 
-Prints the runtime state and the update state. The most useful fields:
+Prints the runtime state (under `agent`, or `not running` when the daemon isn't), the update state (`update`), the video walls (`walls`) and the last health check (`health`). The most useful fields:
 
 | Field | Meaning |
 |---|---|
-| `agent_version`, `device_name` | Version and device name |
-| `backend_url`, `backend_ok`, `backend_error` | The Castmill server, when it last answered, and the last error |
-| `time_trusted` | Whether the clock has been set from NTP or HTTPS |
-| `outputs` | Each output: connected, player attached, time of the last rendered frame, and `gpu`: `rendering` (`hardware` or `software`), the GL `renderer` and `video_decode`, the formats decoded in hardware |
-| `display` | Each scheduled output: `power` (`on`/`off`), when it last changed, the `method` used (`cec`, `ddc` or `none`) and the last `error`. See [Device schedule](../operate/device-schedule.md) |
+| `agent.agent_version`, `agent.device_name` | Version and device name |
+| `agent.backend_url`, `agent.backend_ok`, `agent.backend_error` | The Castmill server, when it last answered, and the last error |
+| `agent.time_trusted` | Whether the clock has been set from NTP or HTTPS |
+| `agent.outputs` | Each output: connected, player attached, time of the last rendered frame, and `gpu`: `rendering` (`hardware` or `software`), the GL `renderer` and `video_decode`, the formats decoded in hardware |
+| `agent.display` | Each scheduled output: `power` (`on`/`off`), when it last changed, the `method` used (`cec`, `ddc` or `none`) and the last `error`. See [Device schedule](../operate/device-schedule.md) |
 | `walls` | The [video walls](../operate/video-walls.md) the display session runs (`in_use`) and the ones it ignored, with the reason (`errors`). Only when walls are set |
 | `update.state` | See [update states](../operate/updates.md#update-states) |
 | `update.version`, `update.from_version`, `update.last_error` | The update and its outcome |
+| `update.rejected` | Versions that were rolled back; they aren't installed again |
+| `health` | The result of the last health check, check by check |
 
 ## Files
 
@@ -57,7 +65,7 @@ Prints the runtime state and the update state. The most useful fields:
 | `/run/castmill-agent/player.sock` | Socket between the kiosk shells and the agent ([protocol](../castmill-integration.md#agent-socket)) |
 | `/run/castmill-agent/state.json` | Runtime state (memory only) |
 | `/run/castmill-session/layout.json` | Layout the display session started with: which player shows which outputs (video walls) |
-| `/data/castmill/state/` | Persistent state: device ID, update state, requested update, device schedule (`display-schedule.json`) |
-| `/data/castmill/config/` | Provisioning results and per-device configuration; `agent/display.json`: output modes and video walls |
+| `/data/castmill/state/` | Persistent state: device ID, update state, requested update, device schedule (`display-schedule.json`), the revision of the layout from Castmill (`display-revisions.json`) and a layout on trial (`display-trial.json`) |
+| `/data/castmill/config/` | Provisioning results and per-device configuration; `agent/display.json`: output modes and video walls, from Castmill or from `display wall` |
 
 The source is in [`agent/`](https://github.com/castmill/castmill-os/tree/main/agent).

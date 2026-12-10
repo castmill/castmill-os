@@ -1,6 +1,6 @@
 # ADR-0012: Video walls: one player across several outputs
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-01
 - Resolves: MED-008 ([spec 01](../specs/01-vision-and-requirements.md))
 

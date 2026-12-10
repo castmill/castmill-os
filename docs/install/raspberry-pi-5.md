@@ -2,6 +2,10 @@
 
 Install Castmill OS on a Raspberry Pi 5 or a Compute Module 5.
 
+::: warning Not verified on a Raspberry Pi yet
+The Raspberry Pi image is built and published with every release, but nothing on this page has been verified on a Raspberry Pi 5 or a CM5: not the boot, the screens, Wi-Fi, updates, rollback or display power. Hardware video decoding isn't set up for the Pi either. For screens in use, take an [Intel mini PC](./intel-x86-64.md). See [Known limitations](#known-limitations).
+:::
+
 ## What you need
 
 | Part | What to use |
@@ -56,10 +60,13 @@ Recent Raspberry Pi bootloaders try the SD card first, then NVMe, then USB. If t
 
 Claim each screen in the Castmill dashboard with its pincode. See [Pair with Castmill](../setup/pairing.md).
 
-## Limitations in v0.3
+## Known limitations
 
-- **A/B updates on the Pi are new and not yet verified on a Pi.** They use the firmware's tryboot ([ADR-0009](../adr/0009-raspberry-pi-tryboot.md)). Pis flashed with v0.1.0 have an older partition layout and can't take updates: flash them once with a newer image (the device then has to be paired again).
+- **Nothing is verified on a Pi yet**, as said at the top of this page.
+- **A/B updates are not verified on a Pi.** They use the firmware's tryboot ([ADR-0009](../adr/0009-raspberry-pi-tryboot.md)), tested with a script only. A version that fails very early in the boot, before the health check runs, isn't left by the firmware: that Pi doesn't recover by itself ([Updates](../operate/updates.md#reboot-loops-after-an-update)).
+- **Images that can't update.** Pis flashed with v0.1.0 have an older partition layout, and the images of v0.3.0-rc.2 to v0.4.0 reject release updates. Flash them once with v0.5.0 or later (the device then has to be paired again). See [Devices that need a reinstall](../operate/updates.md#devices-that-need-a-reinstall).
+- **No hardware video decoding.** The decoding path for the Pi isn't chosen yet, so expect video to be decoded by the CPU.
 - **No boot logo in the bootloader.** The logo shows on the console once Linux starts.
-- **Signed boot** (the Pi's equivalent of Secure Boot) is planned.
+- **Signed boot** (the Pi's equivalent of Secure Boot) and dm-verity are planned. The system partition is read-only, but its contents aren't integrity-checked.
 
-See the [roadmap](../specs/11-roadmap.md) for when these arrive.
+See the [roadmap](../specs/11-roadmap.md) for what is planned before 1.0.

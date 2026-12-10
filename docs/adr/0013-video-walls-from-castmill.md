@@ -1,6 +1,6 @@
 # ADR-0013: Video walls set up from the Castmill dashboard
 
-- Status: Proposed
+- Status: Accepted (stage 1 built; stages 2 and 3 not started)
 - Date: 2026-12-08
 - Follows: [ADR-0012](0012-video-walls.md) (walls on the device), [ADR-0010](0010-os-updates-from-castmill.md) (the same transport)
 

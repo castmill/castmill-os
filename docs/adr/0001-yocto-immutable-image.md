@@ -1,6 +1,6 @@
 # ADR-0001: Yocto-built immutable OS image
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-11-22
 
 ## Context

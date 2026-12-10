@@ -19,6 +19,7 @@ QEMU runs the image with hardware virtualization (Hypervisor.framework on macOS,
 ```sh
 scripts/run-vm.sh fetch            # latest vm-arm64 image built from main
 scripts/run-vm.sh fetch <run-id>   # ...or from a specific GitHub Actions run
+scripts/run-vm.sh fetch v0.5.2     # ...or from a release, with its update bundle
 scripts/run-vm.sh run              # boot it
 scripts/run-vm.sh reset            # delete the VM disk: a fresh, unpaired device
 ```
@@ -26,11 +27,13 @@ scripts/run-vm.sh reset            # delete the VM disk: a fresh, unpaired devic
 `run` also accepts the path of a downloaded image, for example from a release:
 
 ```sh
-gh release download v0.1.0 -R castmill/castmill-os -p '*genericarm64*' -D .vm/download
+gh release download v0.5.2 -R castmill/castmill-os -p '*genericarm64*' -D .vm/download
 scripts/run-vm.sh run .vm/download/castmill-os-image-genericarm64.rootfs.wic.zst
 ```
 
 The VM disk lives in `.vm/` and survives restarts, like a real device.
+
+The image of a build from `main` trusts the development key and installs the bundle of the same build. The image of a release installs only production-signed bundles, which is what Castmill offers to devices.
 
 ### Options
 

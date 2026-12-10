@@ -3,7 +3,7 @@
 Castmill OS updates the whole system at once and can always go back. An update never leaves a device half-updated or unbootable.
 
 ::: info Platforms
-A/B updates work on **Intel x86-64** devices, the **virtual machine** and the **Raspberry Pi 5** (new, not yet verified on a Pi). Pis flashed with v0.1.0 need to be flashed once with a newer image first.
+A/B updates are built for **Intel x86-64** devices, the **virtual machine** and the **Raspberry Pi 5**. They are tested in the virtual machine. An update from the Castmill dashboard and a rollback are not verified on an Intel PC yet, and nothing is verified on a Raspberry Pi. See [Known limitations](#known-limitations).
 :::
 
 ## How an update works
@@ -25,7 +25,9 @@ A/B updates work on **Intel x86-64** devices, the **virtual machine** and the **
 4. **Trial boot.** GRUB boots the new slot with a counter of three attempts; if it doesn't come up, GRUB goes back to the previous slot. The Raspberry Pi boots the new slot once (the firmware's tryboot): any reset during the trial boots the previous slot again.
 5. **Health check.** Within 10 minutes `castmill-health` must see the system services running, `data` mounted, every connected screen rendering frames and Castmill reachable. Then it commits the new slot. Otherwise it marks the slot bad and the device goes back to the previous version.
 
-A version that was rolled back isn't installed again. A network outage during the trial boot never causes a rollback, so a broken network at the site can't undo a good update.
+A version that was rolled back isn't installed again on that device, whatever Castmill offers. Only a [factory reset](./factory-reset.md) clears that.
+
+A network outage at the site doesn't cause a rollback when the device has no link or no address from DHCP (cable out, router off). When the link is up but Castmill can't be reached for the whole 10 minutes (the internet connection behind the router, DNS, Castmill itself, a proxy), the health check fails and a good update is rolled back. The same happens when no screen is connected during the trial, unless the [device schedule](./device-schedule.md) put the screens in standby: a TV switched off by its own timer or remote can count as disconnected.
 
 ## Reboot loops after an update
 
@@ -37,7 +39,7 @@ The count only advances when `castmill-health` runs. A committed version that fa
 
 ## Who starts an update
 
-**From Castmill.** Castmill imports the Castmill OS releases and decides which version each device runs. In the device's OS update panel you set the policy of the organization:
+**From Castmill.** Castmill imports the Castmill OS releases and decides which version each device runs. The device's page in the dashboard shows the running Castmill OS version and the update. There you set the policy of the organization:
 
 | Policy | What devices do |
 |---|---|
@@ -45,17 +47,17 @@ The count only advances when `castmill-health` runs. A committed version that fa
 | Latest | Update to each new release; pre-releases only if you allow them |
 | Fixed version | Stay on the version you pick |
 
-A device can override the policy, including "update now", and its page shows the update status. Channels and staged rollouts come later. See [Castmill integration](../castmill-integration.md#os-updates).
+A device can override the policy, including "update now". Its page shows the state of the update and, while it downloads and installs, its progress in percent. Without "update now" the device installs at once and restarts in its maintenance window, 03:00–05:00 in its time zone, which is UTC unless [`castmill.conf`](../setup/castmill-conf.md#time) sets one. The window can't be changed from Castmill. Release channels and staged rollouts are not available ([roadmap](../specs/11-roadmap.md)). See [Castmill integration](../castmill-integration.md#os-updates).
 
-**On the device.** On development images, or with support access, an update can be requested locally:
+**On the device.** On development images, which have a root shell over SSH, an update can be requested locally:
 
 ```sh
-castmill-agent update https://example.com/castmill-os-bundle-genericx86-64.raucb 0.2.0
-castmill-agent update https://example.com/castmill-os-bundle-genericx86-64.raucb 0.2.0 --now
+castmill-agent update https://example.com/castmill-os-bundle-genericx86-64.raucb 0.5.2
+castmill-agent update --now https://example.com/castmill-os-bundle-genericx86-64.raucb 0.5.2
 castmill-agent status
 ```
 
-Without `--now`, the update is installed right away and activated in the next maintenance window. With `--now`, the device reboots into it as soon as it's installed.
+Without `--now`, the update is installed right away and activated in the next maintenance window. With `--now`, the device reboots into it as soon as it's installed. Put `--now` before the URL: after the version it is ignored.
 
 ## Update states
 
@@ -64,12 +66,28 @@ Without `--now`, the update is installed right away and activated in the next ma
 | State | Meaning |
 |---|---|
 | `idle` | No update in progress |
-| `installing` | Downloading and writing the inactive slot |
+| `installing` | Downloading and writing the inactive slot, with the progress in percent |
 | `installed` | Written; waiting for the maintenance window |
 | `activating` | Rebooting into the new slot, on trial |
 | `running` | The new version passed its health check and is committed |
 | `rolled_back` | The new version failed; the device went back. The reason is in `last_error`. |
 | `failed` | The download or the installation failed; the running system is unchanged |
+
+## Devices that need a reinstall
+
+These devices trust the development key, so they reject every update Castmill offers (the update ends as `failed` with a signature error):
+
+- devices installed from the release images of **v0.3.0-rc.2 to v0.4.0**, which carry the development keyring by mistake;
+- devices installed from older releases or from images of on-demand builds (*Run workflow* on `build.yml`, development images included).
+
+Install them once from release **v0.5.0 or later**: with the [installer stick](../install/intel-x86-64.md) on an Intel PC, by flashing the SD card or SSD on a Pi. That erases the device, so pair its screens again. See [Release signing](../release-signing.md).
+
+## Known limitations
+
+- **Not verified on hardware:** an update from the dashboard on an Intel PC, a rollback, a power cut during an update, and anything on a Raspberry Pi. The update path is tested in the virtual machine.
+- **Updates don't go through a proxy.** RAUC downloads the bundle directly, so a device whose only way out is a [proxy](../setup/castmill-conf.md#proxy) can't update.
+- **A rollback bans the version on that device** until a factory reset, also when the cause was an outage of Castmill or of the internet connection during the trial (see above).
+- **The maintenance window and the time zone can't be set from Castmill.**
 
 ## Try it
 

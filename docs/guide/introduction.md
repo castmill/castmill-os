@@ -19,11 +19,11 @@ Castmill OS fixes these by design. It is one signed image, built for a single jo
 
 | Principle | What it means on the device |
 |---|---|
-| **Immutable and atomic** | The root filesystem is read-only. Updates replace the whole system in an inactive A/B slot and switch to it atomically. |
+| **Immutable and atomic** | The root filesystem is read-only. Updates replace the whole system in an inactive A/B slot and switch to it atomically. The system isn't integrity-checked yet (dm-verity is planned). |
 | **Never needs a human on site** | Health-checked boots, automatic rollback, watchdogs at every layer, and storage that survives power loss. |
-| **Secure by default** | Signed updates, no inbound ports, sandboxed services. Verified boot and disk encryption are on the roadmap. |
+| **Secure by default** | Signed updates, no inbound ports, sandboxed agent and players. Verified boot and disk encryption are on the [roadmap](../specs/11-roadmap.md). |
 | **Fast media** | Hardware-accelerated graphics and video decoding, 4K content, several outputs. |
-| **Installs at scale** | Flash in minutes, configure Wi-Fi and proxies with one file, pair with a pincode. |
+| **Installs at scale** | Install from a USB stick or flash in minutes, configure Wi-Fi and proxies with one file, pair with a pincode. |
 | **Small** | Only what a signage player needs: no desktop, no package manager on the device. |
 
 ## What's in the box
@@ -31,24 +31,38 @@ Castmill OS fixes these by design. It is one signed image, built for a single jo
 - **Castmill's own device app** on every screen, loaded from your Castmill server. It pairs, plays content and reports to the dashboard exactly like the other Castmill players.
 - **A kiosk shell** (Electron), one process per screen, that gives the device app native OS access through the `castmillOS` bridge.
 - **`castmill-agent`**, a small Go service for the OS side: device identity, telemetry, A/B updates, health checks and provisioning.
+- **OS updates from the Castmill dashboard**: Castmill chooses the version each device runs and shows the progress of an update.
+- **Video walls**: several outputs of one PC show one picture with one player. They are set up in the Screens tab of the Castmill dashboard, which lists the PC's outputs, or on the device. A PC belongs to one organization. See [Video walls](../operate/video-walls.md).
+- **Wi-Fi setup on site**: on the screen (the status page, or the device app's menu on a paired device), or with a `castmill.conf` on a USB stick, while the device is offline. See [Wi-Fi on site](../setup/wifi.md).
+- **A USB installer** for Intel PCs.
 - **Weston** (Wayland) as the display server, **RAUC** for updates, **systemd**, **NetworkManager** and **nftables**, built with the **Yocto Project** (6.0 "Wrynose" LTS).
 
 Read [How it works](./how-it-works.md) for the details.
 
 ## Supported hardware
 
-| Tier | Hardware | Status in v0.3 |
+| Tier | Hardware | Status |
 |---|---|---|
-| 1 | Intel N100/N150-class mini PCs (x86-64, UEFI) | Image builds; A/B updates |
-| 1 | Raspberry Pi 5 / Compute Module 5 | Image builds; A/B updates with the firmware's tryboot (to verify on a Pi) |
-| dev | arm64 virtual machine (QEMU on Apple Silicon Macs, arm64 Linux) | Development image |
+| 1 | Intel N100/N150-class mini PCs (x86-64, UEFI) | Verified on one PC (Core i3-1315U, four HDMI outputs): USB installer, boot from the internal disk, Wi-Fi setup, pairing, playback, one player per output, video walls from the dashboard (first use). Not verified on hardware: OS updates and rollback, VA-API video decoding, display power over HDMI-CEC and DDC/CI |
+| 1 | Raspberry Pi 5 / Compute Module 5 | Image builds; A/B updates with the firmware's tryboot. Nothing is verified on a Pi |
+| dev | arm64 virtual machine (QEMU on Apple Silicon Macs, arm64 Linux) | Development image: boots, pairs, plays content, updates and rolls back |
 | 2 | Raspberry Pi 4, AMD mini PCs, Rockchip RK3588 | Later |
 
 See [Hardware support](../specs/09-hardware-support.md) for requirements and the qualification checklist.
 
 ## Project status
 
-Castmill OS is at **v0.3**, an early test release. The core works in the virtual machine (image, A/B updates with rollback, Castmill pairing, the native bridge, OS updates chosen in Castmill), and releases are signed with the production key. Real hardware is still to be verified, and several security features are still to come. [Implementation status](../implementation-status.md) lists every requirement and how far it's verified, and the [roadmap](../specs/11-roadmap.md) shows what comes next.
+The latest release is **0.5.2**, a pre-release for testing. Releases are made automatically from the changes merged to `main` and are signed with the production key.
+
+- **Works in the virtual machine:** the image, A/B updates with rollback, Castmill pairing, the native bridge, OS updates chosen in Castmill.
+- **Verified on one Intel mini PC** (Core i3-1315U, four HDMI outputs): the USB installer and boot from the internal disk, Wi-Fi from the status page and from `castmill.conf` on a USB stick, pairing and playing content, each output as its own player, and creating a video wall from the dashboard's Screens tab (first use, without a detailed pass).
+- **Not verified on real hardware:** an OS update from the dashboard end to end, rollback after a bad update, the egress firewall as a built image, Intel VA-API decoding and the GPU report, display power over HDMI-CEC and DDC/CI, IPv6, an HTTP proxy, and anything on a Raspberry Pi 5.
+- **Not built:** integrity checking of the system partition (dm-verity), Secure Boot and encryption of `data`. The system is a read-only ext4 today.
+- **On `main`, not in a release yet:** the firewall for outgoing connections. See [Network requirements](../operate/network.md).
+
+A device installed from a release image of v0.3.0-rc.2 to v0.4.0 can't receive updates: those images trust the development keyring and reject every release bundle. Reinstall it once from 0.5.0 or later.
+
+[Implementation status](../implementation-status.md) lists every requirement and how far it's verified, and the [roadmap](../specs/11-roadmap.md) shows what is planned before 1.0.
 
 ## Next steps
 

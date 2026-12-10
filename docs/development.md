@@ -6,11 +6,11 @@ How to build Castmill OS and test it on your own machine before anything ships.
 
 | What | Where |
 |---|---|
-| Builds | GitHub Actions on larger runners (all targets): for every release, and on demand ("Run workflow" on `build.yml`) |
+| Builds | GitHub Actions (all targets), on GitHub-hosted runners by default: for every release, and on demand ("Run workflow" on `build.yml`) |
 | Functional testing | **Development VM on your Mac** (`vm-arm64` target), or an arm64/x86-64 Linux machine |
-| Media/performance testing | Real hardware: a Raspberry Pi 5 and an Intel mini PC on your desk, plus the hardware lab |
+| Media/performance testing | Real hardware: a Raspberry Pi 5 and an Intel mini PC on your desk (a hardware lab with self-hosted runners is planned after 1.0, see the [roadmap](specs/11-roadmap.md)) |
 
-Yocto doesn't build natively on macOS, so the normal flow is: **push a branch → GitHub builds it → download the image → run it locally.**
+Yocto doesn't build natively on macOS, so the normal flow is: **push a branch → start a build of it (*Actions > build > Run workflow*) → download the image → run it locally.** Pull requests and pushes to `main` run the fast checks (`checks.yml`), which build no images; a push to `main` builds images only when it makes a release ([Release signing](release-signing.md)).
 
 ## Requirements (macOS, Apple Silicon)
 
@@ -33,8 +33,9 @@ scripts/run-vm.sh fetch
 # ...or of a specific build run
 scripts/run-vm.sh fetch 1234567890
 
-# ...or of a release (it installs only production-signed updates)
-scripts/run-vm.sh fetch v0.3.0
+# ...or of a release, 0.5.0 or later (it installs only production-signed
+# updates: the bundles of releases)
+scripts/run-vm.sh fetch v0.5.2
 
 # Boot it
 scripts/run-vm.sh run
@@ -84,14 +85,18 @@ systemctl restart castmill-provision castmill-agent castmill-session
 
 ### Test an update and a rollback
 
-Until the Castmill backend manages OS versions, updates are requested on the device:
+Castmill manages the OS version of paired devices from the dashboard ([OS updates](castmill-integration.md#os-updates)). For development, request an update on the device:
 
-1. Download a newer `vm-arm64` release and serve its `castmill-os-bundle-genericarm64.raucb` from your Mac, for example with `python3 -m http.server 8000` in the download directory.
-2. On the device: `castmill-agent update http://10.0.2.2:8000/castmill-os-bundle-genericarm64.raucb <version> --now`.
+1. Download a newer `vm-arm64` build or release and serve its `castmill-os-bundle-genericarm64.raucb` from your Mac, for example with `python3 -m http.server 8000` in the download directory. This needs a development image, like the VM: the firewall of a production image refuses the local network ([network requirements](operate/network.md)).
+2. On the device: `castmill-agent update --now http://10.0.2.2:8000/castmill-os-bundle-genericarm64.raucb <version>` (`--now` goes before the URL; without it the device waits for the maintenance window).
 3. Watch the serial console: install, reboot into slot B, then `castmill-health` commits it. `castmill-agent status` shows the result.
 4. Rollback: install a bundle whose player can't start, or stop `castmill-session.service` on the device during the trial boot. After the health timeout (10 minutes) the device marks the slot bad, reboots into slot A, and `castmill-agent status` shows `rolled_back` with the reason.
 
-A device only accepts bundles signed by the keyring it was built with. Use images and bundles from CI, which shares one development key set across builds.
+A device only accepts bundles signed for the keyring it was built with, so the image and the bundle have to match:
+
+- An image from an on-demand build (`scripts/run-vm.sh fetch`) installs bundles from on-demand builds. They share one development key set.
+- An image from a release, 0.5.0 or later, installs the bundles of releases, which are signed with the production key ([Release signing](release-signing.md)). The `vm-arm64` image of a release is a development image with the production keyring.
+- The release images of v0.3.0-rc.2 to v0.4.0 carry the development keyring: they reject every release bundle.
 
 ## Test on real hardware
 
@@ -103,11 +108,11 @@ gh run download <run-id> --name image-rpi5 --dir out/
 sudo bmaptool copy out/castmill-os-image-raspberrypi5.rootfs.wic.zst /dev/diskN
 ```
 
-For the Intel mini PC, use the `image-x86-64` artifact on a USB stick (the dedicated installer comes later, see spec 08).
+For the Intel mini PC, the `image-x86-64` artifact has the USB installer, `castmill-os-installer-genericx86-64.img.xz`: write it to a USB stick and boot the PC from it ([install guide](install/intel-x86-64.md)). The artifact also has the disk image itself, which runs from a USB stick without touching the internal disk ([Testing a release](testing.md#hardware-x86-64-mini-pc-raspberry-pi-5)).
 
 ## Build locally (optional)
 
-Usually unnecessary: CI builds every branch. If you need a local build:
+Usually unnecessary: CI builds any branch on demand. If you need a local build:
 
 - Create development signing keys once: `scripts/gen-dev-keys.sh` (writes
   `build/castmill-dev-keys/`, git-ignored). Builds fail without them.

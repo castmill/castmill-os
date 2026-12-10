@@ -1,8 +1,8 @@
 # 11 — Roadmap
 
-Status: v0.3 released · Updated 2026-12-06 · No dates: each release ships when its items are done.
+Status: v0.5.2 released · Updated 2026-12-09 · No dates: each stage is done when its items are done.
 
-Castmill OS moves to 1.0 in releases. Each one is a GitHub pre-release that can be installed and tested; what's missing on real hardware is tracked in the [implementation status](../implementation-status.md).
+Castmill OS moves to 1.0 in stages. Releases are numbered automatically from the commits on `main`, so a stage is not a version number: it is a list of work, and the release that completes it gets whatever number comes next. Each release is a GitHub pre-release that can be installed and tested. What exists today, requirement by requirement, is in the [implementation status](../implementation-status.md).
 
 ## Done
 
@@ -36,42 +36,83 @@ Castmill OS moves to 1.0 in releases. Each one is a GitHub pre-release that can 
 - [x] Boot-loop guard: a committed slot that keeps rebooting is rejected ([spec 05](05-reliability.md)); `castmill-agent verity` for the update handlers, the first part of dm-verity ([ADR-0011](../adr/0011-dm-verity.md))
 - [x] Releases made automatically from the commits on `main`; release candidates `v0.3.0-rc.2` (first production-signed release) to `rc.5`. Devices flashed with an earlier or a development image trust the development key and can't update to v0.3: flash them once with a release ([Release signing](../release-signing.md))
 
-## v0.4: tamper-evident system
+**v0.4 and v0.5 (video walls from Castmill, first devices in use)**
 
-- [ ] dm-verity on the system partitions ([ADR-0011](../adr/0011-dm-verity.md)): verity images and boot setup on UEFI, then the Raspberry Pi; erofs
-- [ ] Fixes from the hardware tests on an Intel mini PC and a Raspberry Pi 5: installer, GPU and video, Pi A/B updates, display power, Wi-Fi on site, OS updates from Castmill
-- [ ] RAM, image size and boot time measured against the targets in [spec 01](01-vision-and-requirements.md)
-- [ ] Video benchmark on both platforms ([spec 06](06-display-and-media.md))
+- [x] Video walls set up from the Castmill dashboard ([ADR-0013](../adr/0013-video-walls-from-castmill.md)): the agent reports a PC's outputs, a layout runs on trial and reverts by itself unless the player comes back on it; the Screens tab in the dashboard (Castmill #679); one organization per PC
+- [x] Device details say which PC an output is on and how many outputs the PC has
+- [x] Update progress on the device page (Castmill #681)
+- [x] Release images trust the production keyring (v0.5.0). The images of v0.3.0-rc.2 to v0.4.0 carried the development keyring by mistake: a device installed from one of them can't verify release bundles and has to be installed again from v0.5.0 or later
+- [x] Status page stays on screen while Castmill can't be reached; the player starts within seconds of the network coming up; Wi-Fi from `castmill.conf` with special characters
+- [x] On an Intel mini PC with four HDMI outputs: installer, boot from the internal disk, Wi-Fi on site, pairing, playback, several players on one PC, walls from the dashboard
 
-## Feature complete (FC)
+**On `main`, in the next release**
 
-The last pre-1.0 release with new features. To be confirmed:
+- [x] Outbound firewall: only what a player needs gets out, and nothing to the local network ([Network](../operate/network.md))
 
-- [ ] UEFI Secure Boot with signed kernel images (x86-64); disk key in the TPM, encrypted `data`
-- [ ] Pi 5 / CM5 signed boot: documentation and tooling (optional per customer)
-- [ ] Multi-output: rotation and modes set from Castmill
-- [ ] Video walls configured from Castmill ([ADR-0013](../adr/0013-video-walls-from-castmill.md); on site since v0.3)
-- [ ] Screenshots and log upload as Castmill features
-- [ ] Raspberry Pi Imager entry; bulk provisioning
-- [ ] Staged rollouts and channels in Castmill, automatic halt on rollbacks
-- [ ] `SECURITY.md`, advisory process, license compliance artifacts in releases (GPL/LGPL sources), trademark policy for the Castmill™ name and logo
+## To 1.0
 
-## v1.0
+Five stages, in this order. The first two come first because they decide what is written to a device at install time: on x86-64 an update replaces the system slot only, so GRUB, `grub.cfg` and the partition layout stay as installed for the life of the device.
 
-Only quality gates after FC, no new features:
+### 1. Updates that can be trusted
 
-- [ ] Automated QEMU tests in CI (`qemu-test.yml`): boot, health check, update, rollback; required for every release. Added after FC, as the last step before 1.0.
-- [ ] Provenance attestations for release files
+Fixes to the update path, then the first update on real hardware.
+
+- [ ] RAUC downloads bundles through the configured proxy (today only the agent and the player use it)
+- [ ] The trial boot tells a bad release from a bad night: Castmill unreachable, or a screen that is off, no longer rolls back a good release and bans its version
+- [ ] A release that breaks the network adapter is rolled back, not committed
+- [ ] The trial boot has a deadline that doesn't depend on the release under test
+- [ ] No downgrade below a floor; the agent checks the size and SHA-256 Castmill sends with a target
+- [ ] GRUB: the initial `grubenv` is on the boot partition and a missing or damaged one is repaired; a slot whose kernel can't be loaded falls back to the other slot; early power cuts don't use up the boot counter for good
+- [ ] On the Intel mini PC: an update from the dashboard end to end, a deliberately broken release (rollback), a power cut during installation, the firewall as a built image (also behind a proxy and on IPv6), a full pass on video walls
+
+### 2. The final boot layout
+
+- [ ] dm-verity on the system slots ([ADR-0011](../adr/0011-dm-verity.md)): verity images, boot setup on UEFI, the system mounted through it. The agent's part is done. Devices installed before this need one reinstall.
+- [ ] **To decide:** UEFI Secure Boot with signed kernels, the disk key in the TPM and an encrypted `data` partition. All three need the boot and disk layout, so they are either done here or moved after 1.0 with the consequence written down (secrets on `data` are plain text until then).
+- [ ] **To decide:** Raspberry Pi 5 in 1.0, or x86-64 only. Nothing has run on a Pi yet: boot, playback, tryboot updates and rollback, and hardware video decoding all need a test, and dm-verity needs its Pi boot setup.
+
+### 3. Manageable in the field
+
+What an operator needs when the device is on a wall somewhere else.
+
+- [ ] Time zone and maintenance window set from Castmill (today: time zone only in `castmill.conf`, window fixed at 03:00–05:00 UTC)
+- [ ] Logs and a screenshot from a release device, on request from Castmill
+- [ ] Factory reset from Castmill, and a way for an owner to take back a device paired to another account (needs an ADR; no reset that anyone with a USB stick can do on an online device)
+- [ ] The device menu on a paired device can be locked
+- [ ] Staged rollouts and channels in Castmill, automatic halt when devices roll back
+- [ ] Allowed domains per organization, enforced in the player, with blocked requests reported to Castmill (needs an ADR; the second layer above the firewall)
+- [ ] Rotation and mode per output from Castmill; the proxy's CA certificate given to the player
+- [ ] A message on screen when `castmill.conf` has an error, and when the player can't start
+
+### 4. Ready to be distributed
+
+- [ ] License compliance in every release: license texts and manifest, corresponding source for GPL/LGPL packages; GPLv3 kept out of the image by configuration; REUSE lint in CI
+- [ ] `SECURITY.md` and an advisory process; Electron/Chromium in the CVE report and a way to hear of its security releases; who triages the CVE report and how fast a fix ships
+- [ ] Release numbering for 1.0 and after: release candidates that are not published as final, and how a fix for 1.0 ships without everything else on `main`
+- [ ] Signing: the certificate's expiry is watched; what happens to devices if the key leaks is tested once
+- [ ] RAM, image size, boot time and the video benchmark measured against the targets in [spec 01](01-vision-and-requirements.md) and [spec 06](06-display-and-media.md); Intel VA-API and display power over HDMI-CEC / DDC/CI checked on real screens
+- [ ] **To decide:** each MUST in [spec 01](01-vision-and-requirements.md) that 1.0 will not have is either built or given a lower level, so that 1.0 can be declared against the spec
+- [ ] **To decide:** release images work with castmill.net only (the server is built in, and the firewall refuses a server on the local network). Self-hosted Castmill: in 1.0 or after
+
+**Feature complete (FC)** is the release that finishes stages 1 to 4.
+
+### 5. Quality gates
+
+After FC, no new features:
+
+- [ ] Automated QEMU tests in CI (`qemu-test.yml`): boot, health check, update, rollback, a failed slot; required before a release is signed. Added after FC, as the last step before 1.0.
+- [ ] Provenance attestations and signatures for all release files, not only the bundles
 - [ ] Pilot on real screens and a 30-day soak without incidents
 - [ ] **v1.0 release**
 
 ## After 1.0
 
 - [ ] Native video path (`castmill-videod`) if measurements show it's needed
-- [ ] Video walls built from several devices, kept in sync (walls on one device: FC)
-- [ ] Tier 2 hardware: Pi 4, AMD, RK3588
+- [ ] Video walls built from several devices, kept in sync
+- [ ] Tier 2 hardware: Pi 4, AMD, RK3588; Pi 5 / CM5 signed boot; Raspberry Pi Imager entry; bulk provisioning
 - [ ] Network-boot installation; LTE modems
 - [ ] GPS/GNSS location for moving screens ([Castmill integration](../castmill-integration.md#location))
 - [ ] Remote shell with auditing; live remote view (WebRTC)
-- [ ] Hardware lab with self-hosted runners; power-cut and network chaos tests
+- [ ] Audio output choice; Wi-Fi beyond WPA-PSK with DHCP (enterprise, static addresses); trademark policy for the Castmill™ name and logo
+- [ ] Hardware lab driven from CI ([spec 10](10-build-release-testing.md)); power-cut and network chaos tests
 - [ ] Production signing key in a cloud KMS/HSM
