@@ -77,7 +77,8 @@ if wait "$pid"; then
     # left at either name isn't followed.
     if tmp=$(mktemp "$R/data/.castmill-trial-guard.XXXXXX"); then
         # Readable by the agent (mktemp makes it 0600).
-        if echo "$reason" > "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$NOTE"; then :; else rm -f "$tmp"; fi
+        # mv -T: a link to a directory at the note's name isn't entered.
+        if echo "$reason" > "$tmp" && chmod 644 "$tmp" && mv -T -f "$tmp" "$NOTE"; then :; else rm -f "$tmp"; fi
     fi
     sync
 fi

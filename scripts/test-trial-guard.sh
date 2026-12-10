@@ -21,6 +21,17 @@ REAL_SLEEP=$(PATH="/bin:/usr/bin" command -v sleep)
 printf '#!/bin/sh\necho "sleep $*" >> "%s/calls"\nexec %s 0.05\n' "$T" "$REAL_SLEEP" > "$T/bin/sleep"
 # castmill-data-setup.service has finished (is-active fails).
 printf '#!/bin/sh\necho "systemctl $*" >> "%s/calls"\n[ "$2" = is-active ] && exit 3\nexit 0\n' "$T" > "$T/bin/systemctl"
+# mv -T (no target directory) as in BusyBox and GNU; macOS's mv lacks it.
+if mv -T /dev/null /dev/null 2>&1 | grep -q "illegal option\|invalid option"; then
+    cat > "$T/bin/mv" <<'SHIM'
+#!/bin/sh
+[ "$1" = -T ] && shift
+[ "$1" = -f ] && shift
+[ -d "$2" ] && { echo "mv: '$2' is a directory" >&2; exit 1; }
+exec /bin/mv -f "$1" "$2"
+SHIM
+    chmod +x "$T/bin/mv"
+fi
 PATH="$T/bin:$PATH"
 
 fail() { echo "FAIL: $*"; [ -f "$T/calls" ] && cat "$T/calls"; exit 1; }
