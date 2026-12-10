@@ -11,6 +11,8 @@ SRC_URI = " \
     file://castmill-session.service \
     file://castmill-player@.service \
     file://castmill-session-restart.service \
+    file://castmill-session-failed \
+    file://castmill-session-failed.service \
     file://castmill-outputs.service \
     file://99-castmill-drm.rules \
     file://castmill-session.pam \
@@ -24,8 +26,10 @@ SYSTEMD_SERVICE:${PN} = "castmill-session.service"
 do_install() {
     install -D -m 0755 ${S}/castmill-session ${D}${libexecdir}/castmill/castmill-session
     install -D -m 0755 ${S}/castmill-outputs ${D}${libexecdir}/castmill/castmill-outputs
+    install -D -m 0755 ${S}/castmill-session-failed ${D}${libexecdir}/castmill/castmill-session-failed
     install -d ${D}${systemd_system_unitdir}
-    for u in castmill-session.service castmill-player@.service castmill-session-restart.service castmill-outputs.service; do
+    for u in castmill-session.service castmill-player@.service castmill-session-restart.service castmill-outputs.service \
+             castmill-session-failed.service; do
         install -m 0644 ${S}/$u ${D}${systemd_system_unitdir}/
     done
     install -D -m 0644 ${S}/99-castmill-drm.rules ${D}${nonarch_base_libdir}/udev/rules.d/99-castmill-drm.rules

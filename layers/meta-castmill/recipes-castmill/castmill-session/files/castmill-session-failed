@@ -1,0 +1,41 @@
+#!/bin/sh
+# castmill-session-failed: the display session failed (castmill-session.service
+# hit its start limit, spec 05 recovery layer 3). A reboot recovers a hung
+# GPU, so reboot, but not forever: after 3 such reboots in a row soon after
+# boot on the same slot the session can't start on this hardware at all (no
+# GPU driver for it, for example). Then stop rebooting, say so on the
+# console, and leave the agent running so Castmill sees the failed session.
+set -u
+
+# ROOT: an alternative file system root, for scripts/test-session-failed.sh.
+R=${CASTMILL_SESSION_FAILED_ROOT:-}
+STATE=$R/data/castmill/state/session-reboots
+CONSOLE=${CASTMILL_SESSION_FAILED_CONSOLE:-/dev/tty1}
+MAX=3
+# A failure this long after boot comes after a session that ran: start over.
+SETTLED=1800
+
+up=$(cut -d. -f1 "$R/proc/uptime")
+slot=$(sed -n 's/.*rauc\.slot=\([A-Za-z0-9]*\).*/\1/p' "$R/proc/cmdline")
+count=0
+if [ -f "$STATE" ] && [ ! -L "$STATE" ] && [ "$up" -lt "$SETTLED" ]; then
+    read -r last n < "$STATE" || true
+    case "${n:-}" in '' | *[!0-9]*) n=0 ;; esac
+    [ "${last:-}" = "$slot" ] && count=$n
+fi
+count=$((count + 1))
+
+# The agent can write this directory: a new file renamed into place.
+if tmp=$(mktemp "$STATE.XXXXXX"); then
+    if echo "$slot $count" > "$tmp" && mv -f "$tmp" "$STATE"; then :; else rm -f "$tmp"; fi
+    sync
+fi
+
+if [ "$count" -le "$MAX" ]; then
+    echo "castmill-session-failed: display session failed; rebooting ($count of $MAX)"
+    systemctl reboot
+    exit 0
+fi
+msg="Castmill OS: the display can't start on this device (it failed after $MAX reboots). Its status is reported to Castmill."
+echo "castmill-session-failed: $msg Not rebooting again."
+printf '\n%s\n' "$msg" > "$CONSOLE" 2>/dev/null || true

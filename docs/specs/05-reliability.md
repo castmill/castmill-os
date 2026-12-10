@@ -12,7 +12,7 @@ Each layer handles what the one above it can't:
 |---|---|---|---|
 | 1 | Player shows a blank or frozen screen, or content fails | Player heartbeat + "frame rendered" signal to the agent | Reload the window → restart the player |
 | 2 | Player or compositor process crashes | systemd | `Restart=always` with back-off |
-| 3 | Repeated crash loop | systemd `StartLimit*` | Restart the whole graphics session → reboot |
+| 3 | Repeated crash loop | systemd `StartLimit*`, `castmill-session-failed` | Restart the whole graphics session → reboot; after 3 such reboots in a row soon after boot on the same slot, stop rebooting and say so on the console (a session that can't start on this hardware at all) |
 | 4 | Kernel or system hang | Hardware watchdog (`RuntimeWatchdogSec`) | Hard reset |
 | 5 | New OS version doesn't boot | Bootloader boot counter | Fall back to the previous slot |
 | 6 | New OS version boots but is broken | `castmill-health` fails | `mark-bad` → reboot into the previous slot |

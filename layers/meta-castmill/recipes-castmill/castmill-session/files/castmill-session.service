@@ -6,10 +6,12 @@ After=systemd-user-sessions.service castmill-agent.service getty@tty7.service
 Wants=castmill-agent.service castmill-outputs.service
 Conflicts=getty@tty7.service
 RequiresMountsFor=/data
-# Spec 05, recovery layer 3: a crash loop of the whole session reboots.
+# Spec 05, recovery layer 3: a crash loop of the whole session reboots,
+# 3 times in a row at most (castmill-session-failed): a session that can't
+# start on this hardware at all must not keep the device rebooting.
 StartLimitIntervalSec=10min
 StartLimitBurst=5
-StartLimitAction=reboot
+OnFailure=castmill-session-failed.service
 
 [Service]
 Type=notify
