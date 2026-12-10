@@ -37,7 +37,7 @@ A slot is committed as soon as all of these pass:
 - [ ] as many screens connected as in the baseline (or in scheduled standby)
 - [ ] Castmill answered (any HTTP answer, a server error included)
 
-Any of the first five failing for 10 minutes in a row proves the new version at fault: roll back. The last two only make the trial wait: it ends at the start of the first maintenance window at least 12 hours after the activation (24 hours without a window), committed if Castmill was reached and only the screens were in doubt, rolled back otherwise. Times count from boot, not from the wall clock. `castmill-trial-guard` (a timer outside the new version) rolls back a trial whose health check stops reporting for 5 minutes, hasn't started 20 minutes after boot, or runs past 36 hours.
+Any of the first five failing for 10 minutes in a row proves the new version at fault: roll back. The last two only make the trial wait: it ends at the start of the first maintenance window at least 12 hours after the activation (24 hours without a window, 30 hours at most), committed if Castmill was reached and only the screens were in doubt, rolled back otherwise. Times count from boot, not from the wall clock. `castmill-trial-guard` (a timer outside the new version) rolls back a trial whose health check stops reporting for 5 minutes, hasn't started 20 minutes after boot, or runs past 36 hours.
 
 On failure: record the reason in `/data/log`, run `rauc status mark-bad`, reboot. The version is tried again from the next maintenance window and rejected on that device at its third failed trial. After rollback, the agent reports the reason to the backend. The rollout halt threshold that would count it is *planned* ([03](03-updates.md#rollout-model-planned)).
 

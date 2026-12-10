@@ -47,4 +47,20 @@ setup activating B B 5000 garbage;   sh "$GUARD" >/dev/null; acted || fail "a da
 setup activating B B 5000 4600 B;    sh "$GUARD" >/dev/null; quiet || fail "acted on a committed slot"
 setup activating B B 5000 4600 A;    sh "$GUARD" >/dev/null; acted || fail "another slot's commit counted"
 setup activating B B 130000 129990;  sh "$GUARD" >/dev/null; acted || fail "36 hours undecided was kept"
+# Activated, but power was cut before "activating" was saved.
+setup installed B B 1300;            sh "$GUARD" >/dev/null; acted || fail "an installed update on its trial was ignored"
+setup installed B A 1300;            sh "$GUARD" >/dev/null; quiet || fail "acted on an update not activated yet"
+# A link at the note's name isn't followed.
+setup activating B B 1300
+echo keep > "$T/target"
+ln -s "$T/target" "$CASTMILL_TRIAL_GUARD_ROOT/data/castmill/state/trial-guard"
+sh "$GUARD" >/dev/null; acted || fail "no rollback with a link at the note"
+[ "$(cat "$T/target")" = keep ] || fail "the guard wrote through a link"
+[ ! -L "$CASTMILL_TRIAL_GUARD_ROOT/data/castmill/state/trial-guard" ] || fail "the link is still there"
+# No note when marking the slot bad fails.
+setup activating B B 1300
+printf '#!/bin/sh\necho "rauc $*" >> "%s/calls"\nexit 1\n' "$T" > "$T/bin/rauc"
+sh "$GUARD" >/dev/null
+[ ! -e "$CASTMILL_TRIAL_GUARD_ROOT/data/castmill/state/trial-guard" ] || fail "a note without a rollback"
+grep -q "systemctl reboot" "$T/calls" || fail "no reboot after a failed mark-bad"
 echo "castmill-trial-guard: all tests passed"

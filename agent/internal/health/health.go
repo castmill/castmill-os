@@ -57,6 +57,10 @@ type Checker struct {
 	// HeartbeatPath gets the uptime at every attempt of a trial, for
 	// castmill-trial-guard; empty: none.
 	HeartbeatPath string
+	// FailingPath keeps, per check, the uptime at which it started failing
+	// in this boot, so a restart of the health check doesn't reset the 10
+	// minutes of ADR-0014, rule 3 (it lives in /run); empty: in memory.
+	FailingPath string
 }
 
 // Checks that prove the new version is at fault when they keep failing,
@@ -129,7 +133,7 @@ func (c *Checker) Check(ctx context.Context) []api.HealthCheck {
 	}
 	sort.Strings(standby)
 	haveOutput := len(connected) > 0 || len(standby) > 0
-	if b := c.Baseline; b != nil {
+	if b := c.Baseline; b != nil && c.Cfg.Health.RequireOutput {
 		// As many screens as before the update (a TV switched off at the
 		// wall since then makes the trial wait, not fail).
 		add("outputs", len(connected)+len(standby) >= b.Connected, "connected: %s; in scheduled standby: %s; before the update: %d",
@@ -326,7 +330,11 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 	}
 	c.Log.Info("trial boot: waiting for health checks", "slot", booted.Bootname, "version", booted.BundleVersion,
 		"proof_timeout", proofFor, "trial", trialFor, "baseline", upd.Baseline != nil)
-	failingSince := map[string]time.Time{}
+	// Uptime (seconds) at which each check started failing in this boot.
+	failingSince := map[string]float64{}
+	if c.FailingPath != "" {
+		_ = config.ReadJSON(c.FailingPath, &failingSince)
+	}
 	for {
 		rep.Checks = c.Check(ctx)
 		rep.Time = c.now().UTC()
@@ -336,37 +344,46 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 				return &Outcome{Report: rep}, c.save(rep, false)
 			}
 		}
-		now := c.now()
-		var proven, waiting []string
+		up := c.uptime().Seconds()
+		var proven, waiting, failing []string
+		changed := false
 		for _, ch := range rep.Checks {
 			if ch.OK {
-				delete(failingSince, ch.Name)
+				if _, ok := failingSince[ch.Name]; ok {
+					delete(failingSince, ch.Name)
+					changed = true
+				}
 				continue
 			}
+			failing = append(failing, ch.Name)
 			if waitChecks[ch.Name] {
 				waiting = append(waiting, ch.Name)
 				continue
 			}
 			if _, ok := failingSince[ch.Name]; !ok {
-				failingSince[ch.Name] = now
+				failingSince[ch.Name] = up
+				changed = true
 			}
-			if now.Sub(failingSince[ch.Name]) >= proofFor {
+			if time.Duration((up-failingSince[ch.Name])*float64(time.Second)) >= proofFor {
 				proven = append(proven, ch.Name)
 			}
+		}
+		if changed && c.FailingPath != "" {
+			_ = config.WriteJSONAtomic(c.FailingPath, failingSince, 0o644)
 		}
 		if len(proven) > 0 {
 			c.Log.Error("trial failed", "failing for the timeout", proven)
 			break
 		}
 		if c.uptime() >= trialFor {
-			if len(waiting) == 1 && waiting[0] == "outputs" {
+			if len(failing) == 1 && failing[0] == "outputs" {
 				// Castmill reached and nothing wrong on the device: only the
 				// screens weren't confirmed (off at the wall). Keep it.
 				c.Log.Warn("trial ended with screens not confirmed; keeping the slot", "slot", booted.Bootname)
 				if c.commit(ctx, &rep, booted.Bootname) {
 					return &Outcome{Report: rep}, c.save(rep, false)
 				}
-			} else if len(waiting) > 0 {
+			} else if len(failing) == len(waiting) && len(waiting) > 0 {
 				c.Log.Error("trial ended undecided", "waiting for", waiting)
 				break
 			}

@@ -65,7 +65,7 @@ Weather and other location widgets show **London, United Kingdom** until you pic
 
 ### An update was rolled back
 
-`castmill-agent status` shows `rolled_back` with the reason in `last_error` (for example `failed trial 1 of 3`), and the device keeps running the previous version. It tries that version again from the next maintenance window, and after the third failed trial not at all. A trial that only waited for Castmill or the screens ends at the first maintenance window at least 12 hours after the activation. See [Updates and rollback](./updates.md).
+`castmill-agent status` shows `rolled_back` with the reason in `last_error` (for example `failed trial 1 of 3`), and the device keeps running the previous version. It tries that version again from the next maintenance window, and after the third failed trial not at all. A trial that only waited for Castmill or the screens ends at the first maintenance window at least 12 hours after the activation (30 hours at most). See [Updates and rollback](./updates.md).
 
 ### An update fails with a signature error
 

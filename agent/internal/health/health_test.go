@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -302,29 +303,70 @@ func TestTrialFewerScreensWaitsThenCommits(t *testing.T) {
 	}
 }
 
-// A proof check must fail for the whole timeout in a row; one that recovers
-// in between starts again.
-func TestTrialProofNeedsTheTimeoutInARow(t *testing.T) {
+// A proof check must fail for the whole timeout, counted in uptime from its
+// first failure in this boot; a restart of the health check doesn't start
+// the 10 minutes again (ADR-0014, rule 3).
+func TestTrialProofSurvivesARestartOfTheCheck(t *testing.T) {
 	e := newEnv(t)
 	e.cfg.Health.Timeout = config.Duration{Duration: 10 * time.Minute}
+	e.check.FailingPath = filepath.Join(e.root, "run/castmill-health/failing.json")
 	e.trialWith("B", &state.Baseline{Wired: 1, WiredLink: 1, Cards: 1, Connected: 1}, 12*time.Hour)
 	write(t, filepath.Join(e.root, "sys/class/net/eth0/device/uevent"), "")
 	e.sd.states["castmill-session.service"] = "activating"
-	start := e.now
-	ticks := 0
+	var mu sync.Mutex
+	up := 100 * time.Second
 	e.check.Now = func() time.Time {
-		ticks++
-		// The session is up for one attempt in the middle.
-		if ticks == 40 {
-			e.sd.states["castmill-session.service"] = "active"
-		} else if ticks == 42 {
-			e.sd.states["castmill-session.service"] = "activating"
+		mu.Lock()
+		defer mu.Unlock()
+		up += time.Second
+		e.uptime(up)
+		return e.now
+	}
+	uptime := func() time.Duration { mu.Lock(); defer mu.Unlock(); return up }
+	// The first run stops (a restart) 5 minutes in.
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		for uptime() < 400*time.Second {
+			time.Sleep(time.Millisecond)
 		}
-		return start.Add(time.Duration(ticks) * 10 * time.Second)
+		cancel()
+	}()
+	e.check.Run(ctx, false)
+	if len(e.rauc.marks) != 0 {
+		t.Fatalf("rolled back before 10 minutes: %v", e.rauc.marks)
 	}
 	e.check.Run(context.Background(), false)
 	if len(e.rauc.marks) == 0 || e.rauc.marks[0] != "bad:booted" {
 		t.Fatalf("marks %v", e.rauc.marks)
+	}
+	// First failure at about 101 s: rolled back at about 701 s, not 10
+	// minutes after the restart (about 1000 s).
+	if got := uptime(); got < 700*time.Second || got > 760*time.Second {
+		t.Fatalf("rolled back at %s of uptime", got)
+	}
+}
+
+// At the end of the trial a release is kept only when the screens are the
+// only thing failing, not while a proof check fails.
+func TestTrialEndKeepsOnlyWhenScreensAloneAreInDoubt(t *testing.T) {
+	e := newEnv(t)
+	e.cfg.Health.Timeout = config.Duration{Duration: 10 * time.Minute}
+	e.trialWith("B", &state.Baseline{Wired: 1, WiredLink: 1, Cards: 1, Connected: 2}, 12*time.Hour)
+	write(t, filepath.Join(e.root, "sys/class/net/eth0/device/uevent"), "")
+	e.uptime(13 * time.Hour)
+	e.sd.states["castmill-session.service"] = "activating" // failing, not for 10 minutes yet
+	e.waits(t)
+}
+
+// require_output = false: no screen check, with a baseline too.
+func TestTrialWithoutRequiredOutputs(t *testing.T) {
+	e := newEnv(t)
+	e.cfg.Health.RequireOutput = false
+	e.trialWith("B", &state.Baseline{Wired: 1, WiredLink: 1, Cards: 1, Connected: 2}, 12*time.Hour)
+	write(t, filepath.Join(e.root, "sys/class/net/eth0/device/uevent"), "")
+	out, err := e.check.Run(context.Background(), false)
+	if err != nil || !out.Report.Committed {
+		t.Fatalf("%+v %v", out, err)
 	}
 }
 

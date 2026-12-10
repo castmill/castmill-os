@@ -1,7 +1,8 @@
 #!/bin/sh
 # castmill-trial-guard (ADR-0014): the deadline of a trial boot that doesn't
-# depend on the release under test. During a trial (the update state is
-# "activating", its target is the booted slot and nothing committed it), it
+# depend on the agent. During a trial (the update state is "activating", or
+# "installed" when power was cut between the activation and saving it; its
+# target is the booted slot; nothing committed it), it
 # marks the booted slot bad and reboots into the previous version when the
 # health check hasn't reported for 5 minutes, hasn't started 20 minutes
 # after boot, or the system has been up for 36 hours. Uptime only: the wall
@@ -16,7 +17,7 @@ ALIVE=$R/run/castmill-health/alive
 NOTE=$R/data/castmill/state/trial-guard
 
 [ -f "$UPDATE" ] || exit 0
-grep -q '"state": *"activating"' "$UPDATE" || exit 0
+grep -Eq '"state": *"(activating|installed)"' "$UPDATE" || exit 0
 target=$(sed -n 's/.*"target_slot": *"\([A-Za-z0-9]*\)".*/\1/p' "$UPDATE")
 booted=$(sed -n 's/.*rauc\.slot=\([A-Za-z0-9]*\).*/\1/p' "$R/proc/cmdline")
 [ -n "$target" ] && [ "$target" = "$booted" ] || exit 0
@@ -39,9 +40,15 @@ fi
 [ -n "$reason" ] || exit 0
 
 echo "castmill-trial-guard: $reason; rejecting slot $booted"
-echo "$reason" > "$NOTE"
-sync
-rauc status mark-bad booted
+if rauc status mark-bad booted; then
+    # The reason, for the agent to report after the reboot. The agent can
+    # write this directory: a new file renamed into place, so a link left
+    # at that name isn't followed.
+    if tmp=$(mktemp "$NOTE.XXXXXX"); then
+        if echo "$reason" > "$tmp" && mv -f "$tmp" "$NOTE"; then :; else rm -f "$tmp"; fi
+    fi
+    sync
+fi
 systemctl reboot
 sleep 120
 reboot -f

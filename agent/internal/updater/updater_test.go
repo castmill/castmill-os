@@ -560,3 +560,86 @@ func TestInstallingIsSavedUnderTheHoldLock(t *testing.T) {
 		t.Fatalf("at release: state %q, installs %d; installs after %d", saved, installs, h.dev.installs)
 	}
 }
+
+// A failed trial waiting for its retry is not turned into a rejection when
+// the agent restarts (the migration of old states must leave it alone).
+func TestFailedTrialSurvivesAgentRestart(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "02:00", End: "05:00"}}
+	h.now = time.Date(2026, 11, 23, 3, 0, 0, 0, time.UTC)
+	bad := &api.Desired{Version: "v-bad", BundleURL: "bad"}
+	u := h.failTrial(h.boot(), bad)
+	u = h.boot() // the agent restarts before the retry
+	h.now = h.now.Add(24 * time.Hour)
+	u.SetDesired(bad)
+	step(t, u)
+	if h.dev.installs != 2 {
+		t.Fatalf("not retried after an agent restart: %+v, installs %d", u.Status(), h.dev.installs)
+	}
+}
+
+// The trial never outlasts castmill-trial-guard's 36 hours: 30 hours at most.
+func TestTrialLengthIsCapped(t *testing.T) {
+	h := newHarness(t)
+	// Only on Sundays (2026-11-22 is one): the next start is a week away.
+	h.pol.Windows = []api.Window{{Days: []string{"sun"}, Start: "02:00", End: "05:00"}}
+	h.now = time.Date(2026, 11, 22, 3, 0, 0, 0, time.UTC)
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u"})
+	step(t, u)
+	step(t, u)
+	if st := state.LoadUpdate(u.StatePath); time.Duration(st.TrialSeconds)*time.Second != 30*time.Hour {
+		t.Fatalf("trial for %ds", st.TrialSeconds)
+	}
+}
+
+// A retry waits for a trusted clock, and a retry time far ahead (a wrong
+// clock when it was computed) doesn't block the version for good.
+func TestRetryNeedsATrustedClock(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "02:00", End: "05:00"}}
+	h.now = time.Date(2026, 11, 23, 3, 0, 0, 0, time.UTC)
+	bad := &api.Desired{Version: "v-bad", BundleURL: "bad"}
+	u := h.failTrial(h.boot(), bad)
+	h.now = h.now.Add(24 * time.Hour)
+	h.pol.TimeTrusted = false
+	u.SetDesired(bad)
+	step(t, u)
+	if h.dev.installs != 1 {
+		t.Fatal("retried on an untrusted clock")
+	}
+	// A retry time a year ahead: ignored once the clock is trusted.
+	h.pol.TimeTrusted = true
+	u.set(func(s *state.Update) { s.RetryAfter = h.now.Add(365 * 24 * time.Hour) })
+	step(t, u)
+	if h.dev.installs != 2 {
+		t.Fatal("a retry time from a wrong clock blocked the version")
+	}
+}
+
+// A commit while the agent keeps running is picked up, and clears the
+// version's failed trials.
+func TestCommitPickedUpWhileRunning(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "02:00", End: "05:00"}}
+	h.now = time.Date(2026, 11, 23, 3, 0, 0, 0, time.UTC)
+	d := &api.Desired{Version: "v1", BundleURL: "u"}
+	u := h.failTrial(h.boot(), d) // one failure
+	h.now = h.now.Add(24 * time.Hour)
+	u.SetDesired(d)
+	step(t, u)
+	step(t, u)
+	if u.Status().State != api.UpdateActivating {
+		t.Fatalf("%+v", u.Status())
+	}
+	h.dev.booted = "B" // the reboot into the new slot; the agent restarts
+	u = h.boot()
+	h.health("B", true, "pass") // castmill-health commits after the agent started
+	step(t, u)
+	if s := u.Status(); s.State != api.UpdateRunning {
+		t.Fatalf("commit not picked up: %+v", s)
+	}
+	if st := state.LoadUpdate(u.StatePath); st.Failures["v1"] != 0 || !st.RetryAfter.IsZero() {
+		t.Fatalf("failures not cleared: %+v", st)
+	}
+}

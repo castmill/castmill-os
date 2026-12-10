@@ -92,8 +92,11 @@ func (u *Updater) Resume(ctx context.Context) error {
 	if !u.loaded {
 		u.loaded = true
 		u.st = state.LoadUpdate(u.StatePath)
-		if u.st.State == api.UpdateRolledBack && !slices.Contains(u.st.Rejected, u.st.Version) {
-			u.st.Rejected = append(u.st.Rejected, u.st.Version) // state saved before the list existed
+		// State saved before the list existed. A failed trial waiting for
+		// its retry (ADR-0014, rule 5) has a retry time instead.
+		if u.st.State == api.UpdateRolledBack && !slices.Contains(u.st.Rejected, u.st.Version) &&
+			u.st.RetryAfter.IsZero() && u.st.Failures[u.st.Version] == 0 {
+			u.st.Rejected = append(u.st.Rejected, u.st.Version)
 		}
 	}
 	u.mu.Unlock()
@@ -127,7 +130,7 @@ func (u *Updater) Resume(ctx context.Context) error {
 		if booted.Bootname == cur.TargetSlot {
 			var rep api.HealthReport
 			if err := config.ReadJSON(u.HealthPath, &rep); err == nil && rep.Committed && rep.Slot == booted.Bootname {
-				u.set(func(s *state.Update) { s.State, s.LastError, s.Reported = api.UpdateRunning, "", false })
+				u.set(committed)
 			}
 			// Otherwise the health check is still running; WaitCommit picks it up.
 		} else {
@@ -136,11 +139,14 @@ func (u *Updater) Resume(ctx context.Context) error {
 			if err := config.ReadJSON(u.HealthPath, &rep); err == nil && rep.Slot == cur.TargetSlot && rep.Result == "fail" {
 				reason = "health check failed: " + summarize(rep.Checks)
 			}
+			// castmill-trial-guard's note, if it is about this trial.
 			guard := filepath.Join(filepath.Dir(u.StatePath), "trial-guard")
-			if b, err := os.ReadFile(guard); err == nil {
-				reason = "trial guard: " + strings.TrimSpace(string(b))
-				_ = os.Remove(guard)
+			if fi, err := os.Lstat(guard); err == nil && fi.Mode().IsRegular() && !fi.ModTime().Before(cur.ActivatedAt) {
+				if b, err := os.ReadFile(guard); err == nil {
+					reason = "trial guard: " + strings.TrimSpace(string(b))
+				}
 			}
+			_ = os.Remove(guard)
 			u.failTrial(reason)
 		}
 	case api.UpdateRunning, api.UpdateIdle:
@@ -160,6 +166,9 @@ func (u *Updater) Resume(ctx context.Context) error {
 	u.mu.Unlock()
 	return nil
 }
+
+// maxTrial bounds a trial's length, below castmill-trial-guard's 36 hours.
+const maxTrial = 30 * time.Hour
 
 // failTrial records a failed trial (ADR-0014, rule 5): the version is
 // installed again from the next maintenance window on, and rejected at its
@@ -200,8 +209,16 @@ func (u *Updater) RefreshCommit(bootedSlot string) {
 	}
 	var rep api.HealthReport
 	if err := config.ReadJSON(u.HealthPath, &rep); err == nil && rep.Committed && rep.Slot == bootedSlot {
-		u.set(func(s *state.Update) { s.State, s.LastError, s.Reported = api.UpdateRunning, "", false })
+		u.set(committed)
 	}
+}
+
+// committed records a committed trial; its version's failed trials no
+// longer count (ADR-0014, rule 5).
+func committed(s *state.Update) {
+	s.State, s.LastError, s.Reported = api.UpdateRunning, "", false
+	delete(s.Failures, s.Version)
+	s.RetryAfter = time.Time{}
 }
 
 // SetDesired records the backend's desired version.
@@ -300,8 +317,20 @@ func (u *Updater) Step(ctx context.Context) error {
 	cur := u.get()
 
 	switch cur.State {
-	case api.UpdateActivating, api.UpdateRunning:
+	case api.UpdateActivating:
+		// The health check of this boot may have committed the trial since
+		// Resume (it starts after the agent).
+		sctx, cancel := context.WithTimeout(ctx, raucTimeout)
+		st, err := u.RAUC.Status(sctx)
+		cancel()
+		if err == nil {
+			if b := st.Booted(); b != nil {
+				u.RefreshCommit(b.Bootname)
+			}
+		}
 		return nil // waiting for the reboot / health check / report
+	case api.UpdateRunning:
+		return nil
 	case api.UpdateInstalled:
 		if d == nil || d.Version == "" || d.Version == cur.Version {
 			return u.maybeActivate(ctx)
@@ -337,8 +366,19 @@ func (u *Updater) Step(ctx context.Context) error {
 	if slices.Contains(cur.Rejected, d.Version) {
 		return nil // rolled back before; the backend must offer a different version
 	}
-	if d.Version == cur.Version && cur.State == api.UpdateRolledBack && u.now().Before(cur.RetryAfter) {
-		return nil // its trial failed: tried again from the next window, "Update now" too
+	if d.Version == cur.Version && cur.State == api.UpdateRolledBack && !cur.RetryAfter.IsZero() {
+		// Its trial failed: tried again from the next window, "Update now"
+		// too, and only on a trusted clock (the retry time was computed at
+		// start-up, maybe before the clock was set). A retry time more than
+		// 8 days ahead came from a wrong clock.
+		p := maintenance.Policy{}
+		if u.Policy != nil {
+			p = u.Policy()
+		}
+		now := u.now()
+		if !p.TimeTrusted || (now.Before(cur.RetryAfter) && cur.RetryAfter.Sub(now) <= 8*24*time.Hour) {
+			return nil
+		}
 	}
 	if d.BundleURL == "" {
 		return errors.New("desired version without bundle URL")
@@ -416,9 +456,11 @@ func (u *Updater) maybeActivate(ctx context.Context) error {
 	}
 	// What the device has, and how long the trial may wait: the first
 	// window at least 12 hours from now, or 24 hours (ADR-0014, rule 4).
+	// At most 30 hours: castmill-trial-guard ends any trial at 36 hours of
+	// uptime, and the health check must decide before it does.
 	trialFor := 24 * time.Hour
 	if next := maintenance.NextStart(p.Windows, p.Location, u.now().Add(12*time.Hour)); !next.IsZero() {
-		trialFor = next.Sub(u.now())
+		trialFor = min(next.Sub(u.now()), maxTrial)
 	}
 	var base *state.Baseline
 	if u.Baseline != nil {

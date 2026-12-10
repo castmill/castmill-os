@@ -83,8 +83,9 @@ do_install() {
     install -D -m 0644 ${UNPACKDIR}/castmill-display.conf \
         ${D}${nonarch_libdir}/modules-load.d/castmill-display.conf
 
-    # NetworkManager tells the firewall when the attached networks change.
+    # Deadline of a trial boot (ADR-0014).
     install -D -m 0755 ${UNPACKDIR}/castmill-trial-guard ${D}${libexecdir}/castmill/castmill-trial-guard
+    # NetworkManager tells the firewall when the attached networks change.
     install -D -m 0755 ${UNPACKDIR}/castmill-firewall-dispatcher \
         ${D}${sysconfdir}/NetworkManager/dispatcher.d/50-castmill-firewall
     # pre-up scripts are the ones NetworkManager waits for.
