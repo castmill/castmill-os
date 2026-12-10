@@ -18,6 +18,11 @@ IMAGE_ROOTFS_ALIGNMENT = "4"
 # A/B disk layout and bootloader for UEFI targets (x86-64, vm-arm64).
 WKS_FILE:genericx86-64 = "castmill-efi-ab.wks.in"
 WKS_FILE:genericarm64 = "castmill-efi-ab.wks.in"
+# The initial A/B state (castmill-bootconf) on the ESP, where GRUB and RAUC
+# read it. Without it GRUB can't save its boot counter until RAUC first
+# writes the file.
+IMAGE_EFI_BOOT_FILES:append:genericx86-64 = " castmill-grubenv;EFI/BOOT/grubenv"
+IMAGE_EFI_BOOT_FILES:append:genericarm64 = " castmill-grubenv;EFI/BOOT/grubenv"
 # Raspberry Pi 5: one boot partition per slot, firmware tryboot (ADR-0009).
 WKS_FILE:raspberrypi5 = "castmill-rpi.wks.in"
 
