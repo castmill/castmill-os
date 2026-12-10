@@ -335,7 +335,11 @@ func (u *Updater) install(ctx context.Context, d *api.Desired, from, target stri
 	u.Log.Info("installing update", "version", d.Version, "url", d.BundleURL, "slot", target)
 	if u.BeforeInstall != nil {
 		if err := u.BeforeInstall(ctx); err != nil {
-			u.set(func(s *state.Update) { s.State, s.LastError = api.UpdateIdle, "before installing: "+err.Error() })
+			// "failed", not "idle": the target slot may still hold an
+			// update that was installed and not tried yet, and must stay
+			// protected (the boot-loop guard never falls back to it). Step
+			// retries a failed installation after the back-off.
+			u.set(func(s *state.Update) { s.State, s.LastError = api.UpdateFailed, "before installing: "+err.Error() })
 			return err
 		}
 	}
