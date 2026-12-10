@@ -69,6 +69,9 @@ func (f *fakeSystemd) UnitActive(_ context.Context, u string) (string, error) {
 	return "active", nil
 }
 func (f *fakeSystemd) FailedUnits(context.Context) ([]string, error) { return nil, nil }
+func (f *fakeSystemd) ActiveSince(context.Context, string) (time.Time, error) {
+	return time.Time{}, nil
+}
 
 type env struct {
 	t     *testing.T

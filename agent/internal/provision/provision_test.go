@@ -298,3 +298,44 @@ func TestProxyFirewallRules(t *testing.T) {
 		t.Fatalf("bad ports: %q", got)
 	}
 }
+
+func TestSafeProxyEnv(t *testing.T) {
+	ca := "/data/castmill/config/proxy-ca.pem"
+	in := "http_proxy=http://proxy.lan:3128\n" +
+		"HTTP_PROXY=http://proxy.lan:3128\n" +
+		"https_proxy=http://user:p%40ss@10.0.0.5:8080\n" +
+		"no_proxy=localhost,.example.com,10.0.0.0/8,*\n" +
+		"LD_PRELOAD=/data/castmill/config/proxy-ca.pem\n" +
+		"https_proxy=http://evil $(reboot)\n" +
+		"HTTPS_PROXY=http://a\"b\n" +
+		"CASTMILL_PROXY_CA=/etc/shadow\n" +
+		"CASTMILL_PROXY_CA=" + ca + "\n" +
+		"junk line\n"
+	want := "http_proxy=http://proxy.lan:3128\n" +
+		"HTTP_PROXY=http://proxy.lan:3128\n" +
+		"https_proxy=http://user:p%40ss@10.0.0.5:8080\n" +
+		"no_proxy=localhost,.example.com,10.0.0.0/8,*\n" +
+		"CASTMILL_PROXY_CA=" + ca + "\n"
+	if got := SafeProxyEnv(in, ca); got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+	if got := SafeProxyEnv("", ca); got != "" {
+		t.Fatalf("empty input: %q", got)
+	}
+}
+
+func TestProxyValuesAreChecked(t *testing.T) {
+	for _, bad := range []string{
+		"[network.proxy]\nhttps = \"http://proxy:3128\\nLD_PRELOAD=/x\"\n",
+		"[network.proxy]\nhttp = \"http://proxy 3128\"\n",
+		"[network.proxy]\nhttps = \"http://proxy:3128\"\nno_proxy = \"a;b\"\n",
+	} {
+		p, _ := setup(t, bad)
+		if _, err := Apply(p, false, quiet); err == nil {
+			t.Fatalf("accepted:\n%s", bad)
+		}
+		if _, err := os.Stat(p.ProxyEnv); err == nil {
+			t.Fatalf("wrote proxy.env for:\n%s", bad)
+		}
+	}
+}

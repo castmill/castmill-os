@@ -51,6 +51,9 @@ type Agent struct {
 	Systemd system.Manager // nil disables unit control and reboots
 	SysRoot string         // "/" on a device
 	WiFi    wifi.Client    // nil: no on-screen Wi-Fi setup
+	// ProxyEnvPath is RAUC's proxy settings file (provision.RunProxyEnv);
+	// empty: RAUC is never restarted for them.
+	ProxyEnvPath string
 
 	machineID string
 	prov      *config.Provisioning
@@ -162,6 +165,11 @@ func (a *Agent) Run(ctx context.Context) error {
 			StatePath:  filepath.Join(a.Cfg.StateDir(), "update.json"),
 			HealthPath: a.Cfg.HealthReportPath(),
 			Policy:     a.policy,
+			BeforeInstall: func(ctx context.Context) error {
+				ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				defer cancel()
+				return a.raucProxy(ctx)
+			},
 			// Held unless the lock is taken and the file isn't there.
 			Hold: func() (bool, func()) {
 				release, err := a.Cfg.LockUpdateHold()

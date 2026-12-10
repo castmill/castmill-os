@@ -1,5 +1,5 @@
 [Unit]
-Description=Castmill OS updates: watch the proxy settings
+Description=Castmill OS: watch the proxy settings
 
 [Path]
 PathChanged=/data/castmill/config/proxy.env

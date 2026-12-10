@@ -52,7 +52,8 @@ Devices use Castmill's own device identity ([ADR-0008](../adr/0008-reuse-castmil
 ## Least privilege
 
 - `player` user: owns the compositor session and Electron; no capabilities; can only write to the player cache.
-- `agent` user: talks to RAUC and logind over D-Bus via polkit rules; may trigger reboots; no general root shell.
+- `agent` user: talks to RAUC and logind over D-Bus via polkit rules; may trigger reboots and restart the display session, the players and RAUC (not stop them); no general root shell.
+- Proxy settings from `castmill.conf` reach services, root ones included, only as a checked copy: the proxy variables alone, each value made of the characters a proxy address or a `no_proxy` list can contain. `castmill.conf` with anything else in a proxy value is rejected.
 - systemd hardening on all services: `ProtectSystem=strict`, `ProtectHome`, `NoNewPrivileges`, `PrivateTmp`, `RestrictAddressFamilies`, `SystemCallFilter`, `CapabilityBoundingSet`. *Today* only the agent has the full set; the players and the health check have a partial set (no system call filter), and the display session and the root helpers (provisioning, firewall, outputs, `data` setup) have none.
 - Electron: `contextIsolation: true`, `sandbox: true`, no Node.js in content renderers, a strict IPC surface in a preload script, and navigation limited to Castmill origins plus allowed content origins. The kiosk shell reads a list of allowed origins from its configuration, but nothing sets it yet.
 - An AppArmor or SELinux profile for the player MAY follow after v1.

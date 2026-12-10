@@ -1,6 +1,7 @@
 // Castmill OS polkit rules (spec 04 "Least privilege").
 // The agent may reboot the device, restart the graphical session and the
-// player instances, and set up Wi-Fi (scan, add and activate a connection)
+// player instances, restart RAUC (to load changed proxy settings before an
+// installation it starts), and set up Wi-Fi (scan, add and activate a connection)
 // for the on-screen setup, which it only allows while the device is offline.
 polkit.addRule(function (action, subject) {
     if (subject.user !== "agent") {
@@ -21,6 +22,9 @@ polkit.addRule(function (action, subject) {
         var verb = action.lookup("verb") || "";
         if (/^castmill-(session|player@[A-Za-z0-9_.-]+)\.service$/.test(unit) &&
             (verb === "start" || verb === "stop" || verb === "restart" || verb === "reset-failed")) {
+            return polkit.Result.YES;
+        }
+        if (unit === "rauc.service" && verb === "restart") {
             return polkit.Result.YES;
         }
     }

@@ -43,6 +43,10 @@ type Updater struct {
 	// trust); ActivatePolicy/InstalledAt are filled in by the updater.
 	Policy      func() maintenance.Policy
 	InstallOpts func() rauc.InstallOptions
+	// BeforeInstall runs before each installation starts (the agent makes
+	// RAUC pick up changed proxy settings there). An error postpones the
+	// installation to the next step.
+	BeforeInstall func(context.Context) error
 	// Hold reports whether installations must wait (the health check is
 	// rejecting the booted slot and needs the other one untouched). It also
 	// keeps the health check from deciding until release is called, once
@@ -329,6 +333,12 @@ func (u *Updater) install(ctx context.Context, d *api.Desired, from, target stri
 		return err
 	}
 	u.Log.Info("installing update", "version", d.Version, "url", d.BundleURL, "slot", target)
+	if u.BeforeInstall != nil {
+		if err := u.BeforeInstall(ctx); err != nil {
+			u.set(func(s *state.Update) { s.State, s.LastError = api.UpdateIdle, "before installing: "+err.Error() })
+			return err
+		}
+	}
 	var opts rauc.InstallOptions
 	if u.InstallOpts != nil {
 		opts = u.InstallOpts()

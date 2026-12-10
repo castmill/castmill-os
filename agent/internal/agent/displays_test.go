@@ -60,6 +60,9 @@ func (f *fakeSystemd) UnitActive(context.Context, string) (string, error) {
 	return f.state, nil
 }
 func (f *fakeSystemd) FailedUnits(context.Context) ([]string, error) { return nil, nil }
+func (f *fakeSystemd) ActiveSince(context.Context, string) (time.Time, error) {
+	return time.Time{}, nil
+}
 func (f *fakeSystemd) count() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -70,6 +70,8 @@ Section `[network.proxy]`.
 | `no_proxy` | string | Comma-separated hosts and domains that bypass the proxy |
 | `ca_cert_file` | path | PEM certificate of a TLS-inspecting proxy, relative to `castmill.conf`. Accepted and stored, but nothing uses it yet. |
 
+Proxy addresses may contain letters, digits and `. _ ~ : / @ % + [ ] -`; `no_proxy` also `, *`. A value with anything else (spaces, quotes, line breaks) makes the whole file invalid, so a typo can't leave the device without its proxy unnoticed in the log.
+
 The agent, the players and, in releases after 0.6.0, OS updates use the proxy. The [firewall](../operate/network.md#proxies) lets the proxy's port through.
 
 ::: warning Known limitations
@@ -118,7 +120,7 @@ Section `[enrollment]`.
 | `/data/castmill/config/castmill.conf.applied` | Copy of the last applied file (readable by root only) |
 | `/data/castmill/config/network/` | The Wi-Fi connection |
 | `/data/castmill/config/provisioning.json` | What the agent keeps: time zone, Wi-Fi country, the enrollment keys |
-| `/data/castmill/config/proxy.env` | Proxy settings for the agent and the players |
+| `/data/castmill/config/proxy.env` | Proxy settings. The agent, the players and OS updates load a checked copy of them (`/run/castmill-proxy.env`) |
 | `/data/castmill/config/proxy-ca.pem` | The proxy's certificate (not used yet) |
 | `/data/castmill/config/timesyncd.conf` | NTP servers |
 

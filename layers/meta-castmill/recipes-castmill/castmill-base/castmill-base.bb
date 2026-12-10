@@ -19,8 +19,6 @@ SRC_URI = " \
     file://journald.conf \
     file://journal-flush.conf \
     file://rauc.conf \
-    file://castmill-rauc-proxy.path \
-    file://castmill-rauc-proxy.service \
     file://castmill-zram \
     file://castmill-zram.service \
     file://castmill.nft \
@@ -50,7 +48,6 @@ SYSTEMD_SERVICE:${PN} = " \
     castmill-data-setup.service castmill-data-layout.service \
     data.mount boot.mount var-lib-systemd.mount var-lib-NetworkManager.mount var-volatile-log-journal.mount \
     castmill-zram.service castmill-firewall.service castmill-banner.service \
-    castmill-rauc-proxy.path \
 "
 SYSTEMD_AUTO_ENABLE = "enable"
 
@@ -62,8 +59,7 @@ do_install() {
     done
     for u in castmill-data-setup.service castmill-data-layout.service data.mount boot.mount \
              var-lib-systemd.mount var-lib-NetworkManager.mount var-volatile-log-journal.mount \
-             castmill-zram.service castmill-firewall.service castmill-banner.service \
-             castmill-rauc-proxy.path castmill-rauc-proxy.service; do
+             castmill-zram.service castmill-firewall.service castmill-banner.service; do
         sed -e 's|@UUID_DATA@|${CASTMILL_UUID_DATA}|' -e 's|@UUID_BOOT@|${CASTMILL_UUID_BOOT}|' \
             ${S}/$u > ${D}${systemd_system_unitdir}/$u
         chmod 0644 ${D}${systemd_system_unitdir}/$u
