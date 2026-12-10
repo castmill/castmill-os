@@ -6,9 +6,9 @@ Castmill OS ships as a ready-to-flash disk image for each kind of hardware. You 
 
 <div class="install-cards">
 
-[**Raspberry Pi 5** <br> SD card, NVMe or USB. Two 4K screens.](./raspberry-pi-5.md)
+[**Raspberry Pi 5** <br> SD card, NVMe or USB. Two 4K screens. Not verified on a Pi yet.](./raspberry-pi-5.md)
 
-[**Intel mini PC** <br> N100/N150-class x86-64 with UEFI. Two or three screens.](./intel-x86-64.md)
+[**Intel mini PC** <br> N100/N150-class x86-64 with UEFI. Up to four screens.](./intel-x86-64.md)
 
 [**Virtual machine** <br> Apple Silicon Mac or arm64 Linux. For trying and development.](./virtual-machine.md)
 
@@ -27,18 +27,25 @@ Every version is published on the [GitHub releases page](https://github.com/cast
 | `*.wic.bmap` | Block map, so `bmaptool` writes only the used blocks |
 | `castmill-os-bundle-<machine>.raucb` | Signed update bundle for devices already running Castmill OS |
 | `*.spdx.json` | Software bill of materials |
+| `*.cve.txt`, `*.cve.json` | CVE report of each image, from the release day |
 | `SHA256SUMS` | Checksums of every file |
 
-The latest development build of `main` is also available as GitHub Actions artifacts (`image-rpi5`, `image-x86-64`, `image-vm-arm64`); the x86-64 artifact includes the installer.
+Images are also built on demand (*Run workflow* on `build.yml`) and kept as GitHub Actions artifacts (`image-rpi5`, `image-x86-64`, `image-vm-arm64`); the x86-64 artifact includes the installer. These images trust the development key, so they don't accept release updates.
 
-::: warning Test releases
-Releases are currently signed with **development keys** and are meant for testing. Don't install them on screens in production yet.
+::: warning Pre-releases
+Every release so far is a **pre-release** (0.x), meant for testing. Update bundles are signed with the Castmill OS production key, and release images accept only those bundles ([Release signing](../release-signing.md)).
+
+- **Verified on one Intel mini PC** (Core i3-1315U, four HDMI outputs): the USB installer, boot from the internal disk, Wi-Fi on site, pairing, playback, one player per output, and video walls set up from the Castmill dashboard.
+- **Not verified on hardware:** an OS update from the dashboard, a rollback, hardware video decoding, display power (HDMI-CEC, DDC/CI), and everything on a Raspberry Pi 5.
+- **Use v0.5.0 or later.** The images of v0.3.0-rc.2 to v0.4.0 can't install updates: a device installed from one of them has to be installed again ([Updates](../operate/updates.md#devices-that-need-a-reinstall)).
+
+See the [implementation status](../implementation-status.md) and the [roadmap](../specs/11-roadmap.md).
 :::
 
 ### Check the download
 
 ```sh
-gh release download v0.1.0 -R castmill/castmill-os -p '*raspberrypi5*' -p SHA256SUMS
+gh release download v0.5.2 -R castmill/castmill-os -p '*genericx86-64*' -p SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS      # macOS: shasum -a 256 --ignore-missing -c SHA256SUMS
 ```
 
@@ -72,7 +79,7 @@ Raspberry Pi Imager → Choose OS → Use custom → pick the image
 
 ## After flashing
 
-1. **Wi-Fi or a proxy?** Copy a [`castmill.conf`](../setup/castmill-conf.md) to the `boot` partition. Ethernet with DHCP needs no configuration.
+1. **Wi-Fi, a proxy or a time zone?** Copy a [`castmill.conf`](../setup/castmill-conf.md) to the `boot` partition. Ethernet with DHCP needs no configuration, but set the [time zone](../setup/castmill-conf.md#time): without it the device runs on UTC.
 2. **Boot the device.** The first boot grows the `data` partition to fill the disk.
 3. **Pair it.** Each screen shows a pincode; claim it in the Castmill dashboard. See [Pair with Castmill](../setup/pairing.md).
 

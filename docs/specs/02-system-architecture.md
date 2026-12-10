@@ -1,6 +1,6 @@
 # 02 — System architecture
 
-Status: v0.3 · Describes what is built; items marked *planned* are not implemented yet ([implementation status](../implementation-status.md)).
+Status: describes what is built on `main`; items marked *planned* are not implemented yet ([implementation status](../implementation-status.md)).
 
 ## Overview
 
@@ -52,9 +52,9 @@ Castmill OS is built with the Yocto Project as a set of complete, signed system 
 |---|---|---|---|---|
 | `boot` / ESP | 256 MB (UEFI), 64 MB (Pi) | vfat | `/boot` | GRUB and its A/B state (UEFI); `autoboot.txt` (Pi); `castmill.conf`, `factory-reset` |
 | `boot_a`, `boot_b` | 128 MB each | vfat | – | Pi only: kernel, device trees, `config.txt` per slot ([ADR-0009](../adr/0009-raspberry-pi-tryboot.md)) |
-| `rootfs_a` | 1.5 GB | ext4, read-only (*planned:* erofs + dm-verity) | `/` | System, slot A |
-| `rootfs_b` | 1.5 GB | ext4, read-only (*planned:* erofs + dm-verity) | `/` | System, slot B |
-| `data` | rest | ext4 (*planned:* LUKS2 with the key in the TPM) | `/data` | Player profiles and cache, agent state, configuration, logs; grown on first boot |
+| `rootfs_a` | 1.5 GB | ext4, read-only, not integrity-checked (*planned:* dm-verity, [ADR-0011](../adr/0011-dm-verity.md)) | `/` | System, slot A |
+| `rootfs_b` | 1.5 GB | ext4, read-only, not integrity-checked (*planned:* dm-verity, [ADR-0011](../adr/0011-dm-verity.md)) | `/` | System, slot B |
+| `data` | rest | ext4, not encrypted (LUKS2 with the key in the TPM is not decided, see the [roadmap](11-roadmap.md)) | `/data` | Player profiles and cache, agent state, configuration, logs; grown on first boot |
 
 Slot size leaves room for the image to grow. A slot is overwritten as a whole on update.
 
@@ -66,14 +66,14 @@ Everything writable lives under `/data`. Bind mounts and `systemd-tmpfiles` map 
 - `/data/castmill/identity`, `/data/castmill/state`: the device ID, update state, device schedule
 - `/data/castmill/config`: provisioning results, NetworkManager connections, per-device configuration
 - `/data/log`: small persistent log ring buffer
-- `/etc` is read-only, except for a minimal overlay limited to specific files (for example NetworkManager connections stored under `/data`).
+- `/etc` is read-only. The few settings that change (for example NetworkManager connections, time servers and the time zone) are kept under `/data` and linked or bind-mounted into place.
 
 **Factory reset** reformats `data`. On the next boot the device is a fresh, unpaired player with a new device ID.
 
 ## Boot flow
 
 1. Firmware → bootloader with A/B slot selection and boot counting (GRUB boot counting on x86-64, the firmware's `tryboot` on Pi, [ADR-0009](../adr/0009-raspberry-pi-tryboot.md)).
-2. Kernel, straight from the slot (no initramfs yet; *planned:* initramfs or UKI with dm-verity and the TPM unlock of `data`).
+2. Kernel, straight from the slot, with no initramfs. The root filesystem is mounted as plain read-only ext4. *Planned:* the kernel sets up dm-verity itself, still without an initramfs ([ADR-0011](../adr/0011-dm-verity.md)). Secure Boot and a TPM unlock of `data` are not decided ([roadmap](11-roadmap.md)).
 3. systemd → network, time sync, compositor, player, agent.
 4. **Health check** (`castmill-health.service`, see [05](05-reliability.md)) → `rauc status mark-good` → boot counter reset.
 
@@ -83,12 +83,12 @@ Everything writable lives under `/data`. Bind mounts and `systemd-tmpfiles` map 
 |---|---|---|
 | Weston kiosk-shell (`castmill-session`) | Wayland compositor; each kiosk shell's window fullscreen on its output; no shortcuts or launcher | `player` |
 | Kiosk shell (`castmill-player@<output>`) | Electron, one process per output; loads Castmill's device app and offers it the `castmillOS` bridge; local status page | `player` |
-| `castmill-agent` | Native side of the bridge, OS updates (RAUC D-Bus, maintenance windows, targets from Castmill), health, telemetry, provisioning, display power (CEC/DDC), on-site Wi-Fi | `agent` (limited capabilities) |
+| `castmill-agent` | Native side of the bridge, OS updates (RAUC D-Bus, maintenance windows, targets from Castmill), health, telemetry, provisioning, display layout and video walls, display power (CEC/DDC), on-site Wi-Fi | `agent` (limited capabilities) |
 | `castmill-health` | Post-boot and periodic health checks; commits or rejects slots | `root` (oneshot) |
 | `rauc` | Installs and verifies bundles; manages slots | `root` |
 | NetworkManager | Ethernet, Wi-Fi, (later) LTE; profiles from `/data` | `root` |
 
-The player and the agent are deliberately separate, so device management keeps working if the player hangs or crashes (MGT-003).
+The player and the agent are deliberately separate, so the agent can detect a hung or crashed player and restart it (REL-004). Every command from Castmill goes through the device app inside the player, so while the player is down there is no remote access; MGT-003 is not met yet ([implementation status](../implementation-status.md)).
 
 ## Player delivery
 
@@ -98,7 +98,7 @@ Trade-off: a player hotfix needs an OS release. Adaptive/streamed RAUC updates k
 
 ## Interfaces
 
-- **Device ↔ Castmill:** Castmill's device app over its device channel (pairing, content, commands, telemetry, OS update targets and status); the agent only probes reachability and downloads bundles over HTTPS. See [Castmill integration](../castmill-integration.md).
+- **Device ↔ Castmill:** Castmill's device app over its device channel (pairing, content, commands, telemetry, OS update targets and status); the agent only probes reachability, and RAUC streams update bundles over HTTPS. See [Castmill integration](../castmill-integration.md).
 - **Kiosk shell ↔ agent:** local Unix socket (`/run/castmill-agent/player.sock`: state, bridge calls, frame heartbeat, GPU report).
 - **Agent ↔ system:** D-Bus to RAUC, systemd/logind and NetworkManager.
-- **Session:** the agent writes the Weston configuration (outputs, rotation) and restarts the session; screenshots are *planned*.
+- **Session:** the agent writes the Weston configuration (outputs, video walls) and restarts the session; screenshots are *planned*.

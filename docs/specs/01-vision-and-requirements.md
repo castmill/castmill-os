@@ -1,6 +1,6 @@
 # 01 — Vision, scope and requirements
 
-Status: Draft v0.1 · Owner: TBD
+Status: the requirements for 1.0. Not all of them are met: the [implementation status](../implementation-status.md) says what is built and verified for each ID, and the [roadmap](11-roadmap.md) what is left.
 
 ## Vision
 
@@ -43,6 +43,8 @@ IDs are stable and referenced from the other specs and tests.
 | SEC-008 | Security updates are downloaded and staged automatically without operator action. | MUST |
 | SEC-009 | Each release ships an SBOM (SPDX) and a CVE report. | MUST |
 | SEC-010 | The player and agent run as unprivileged users with systemd sandboxing. | MUST |
+
+SEC-005 is revised by [ADR-0008](../adr/0008-reuse-castmill-device-stack.md): a device's identity is Castmill's device token from pincode pairing. There are no per-device certificates and no mutual TLS.
 
 ### Reliability (see [05](05-reliability.md))
 
@@ -119,7 +121,7 @@ IDs are stable and referenced from the other specs and tests.
 
 ## Non-functional targets
 
-These are initial targets. The prototype phase will validate them.
+These are initial targets. No release is checked against them yet.
 
 | ID | Target |
 |---|---|
@@ -135,5 +137,5 @@ These are initial targets. The prototype phase will validate them.
 1. ~~**License**~~ Decided: permissive licenses, GPLv3-free production images ([ADR-0007](../adr/0007-licensing.md)).
 2. **Standalone use:** will Castmill OS be usable without the Castmill backend, for example with other CMSs or by OEMs? This affects the update server choice ([ADR-0005](../adr/0005-update-rollout-in-castmill-backend.md)).
 3. **Pi encryption:** is at-rest encryption on Raspberry Pi (no TPM) required, or is CM5 with eMMC the recommended secure Pi option?
-4. **Player delivery:** does the player ship only inside the OS image, or can its web assets update independently? (Current proposal: inside the image. See [02](02-system-architecture.md).)
+4. ~~**Player delivery**~~ Decided: the Electron runtime and the kiosk shell ship inside the OS image; Castmill's device app is loaded from the Castmill server ([ADR-0008](../adr/0008-reuse-castmill-device-stack.md), [02](02-system-architecture.md#player-delivery)).
 5. **Branding and naming** of images and channels, and whether OEM/white-label builds are needed (own logo, backend URL and name). For now the boot logo, backend URL and player URL are build-time variables in `meta-castmill`, so a white-label build would be a configuration change, not a fork.

@@ -1,6 +1,6 @@
 # 08 — Installation and provisioning
 
-Status: v0.3 · Related: PRV-*
+Status: the design for 1.0; describes what is built on `main` where it says so ([implementation status](../implementation-status.md)) · Related: PRV-*
 
 ## Goals
 
@@ -16,6 +16,8 @@ Status: v0.3 · Related: PRV-*
 | x86-64 (bulk) | Network-boot installer (UEFI HTTP boot / PXE) | Customer or partner infrastructure |
 | x86-64 (factory) | Raw disk image + bmap | Pre-imaging by resellers |
 
+**Published today:** the x86-64 installer stick (`castmill-os-installer-genericx86-64.img.xz` + `.img.bmap`), and for each target the disk image (`castmill-os-image-<machine>.rootfs.wic.zst` + `.wic.bmap`), which is the Raspberry Pi 5 image and the x86-64 raw disk image. *Not implemented yet:* a Raspberry Pi Imager entry, CM5 eMMC flashing instructions and the network-boot installer (PRV-004, MAY).
+
 ## x86-64 USB installer
 
 1. Boot from USB (UEFI).
@@ -28,15 +30,17 @@ The stick has three partitions: an ESP with GRUB and the kernel, a read-only ins
 
 Target: under 3 minutes on NVMe or eMMC (PRV-001).
 
+Verified on an Intel mini PC (Core i3-1315U): installation from the stick and boot from the internal disk. Secure Boot must be off to install.
+
 ## First boot and enrollment
 
 > **Revised by [ADR-0008](../adr/0008-reuse-castmill-device-stack.md):** pairing uses Castmill's pincode and QR code, shown by Castmill's device app; each screen is its own Castmill device. Zero-touch bulk enrollment with an organization token (`[enrollment]` in `castmill.conf`) needs Castmill support and is not available yet.
 
 1. The device boots and expands or creates `data`.
 2. Network: Ethernet with DHCP works with no setup. For Wi-Fi, see the configuration options below.
-3. The agent generates the device identity and contacts Castmill.
-4. The screen shows a **pairing code and QR code**. The operator enters or scans it in Castmill and assigns the device to an organization and group.
-5. The device receives its certificate and configuration, and content starts.
+3. The agent generates the device ID. Castmill's device app starts on each output.
+4. Each screen shows a **pairing code and QR code**. The operator enters or scans it in Castmill and assigns the screen to an organization.
+5. The screen receives its device token, and content starts.
 
 ### Zero-touch bulk enrollment
 
@@ -61,7 +65,7 @@ ntp = ["ntp.example.com"]
 timezone = "Europe/Madrid"
 ```
 
-The file is used once, moved into encrypted `data`, and deleted from the boot partition.
+The file is used once, moved into `data`, and deleted from the boot partition. `data` is not encrypted yet ([04](04-security.md#data-at-rest)). The `[enrollment]` keys are accepted and nothing uses them yet; the network, proxy and time settings are applied.
 
 ### Configuration on site
 
@@ -69,8 +73,11 @@ Both only while the device is offline, so a working screen can't be reconfigured
 
 - **On-screen Wi-Fi setup:** the status page lists the networks in range; pick one and type the password with a USB keyboard and mouse or a touchscreen.
 - **USB stick with `castmill.conf`:** applied when plugged in, and kept on the stick for the next device.
+- Both are verified on an Intel mini PC (Core i3-1315U).
 - *Not planned for now:* a temporary setup access point with a captive page, and TV-remote (HDMI-CEC) control of the status page with an on-screen keyboard.
 
 ## Re-provisioning
 
 - Factory reset from Castmill, or locally with a documented hardware sequence (for example holding a key at boot on x86, or a `factory-reset` file on the Pi boot partition).
+
+> **Not implemented yet:** factory reset from Castmill and a key held at boot. Today a `factory-reset` file on the boot partition (on every target) recreates `data` at the next boot, and the installer stick reinstalls an Intel PC ([Factory reset](../operate/factory-reset.md)).

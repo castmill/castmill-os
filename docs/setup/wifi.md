@@ -9,6 +9,8 @@ Often the Wi-Fi password is only known once you're at the venue, or a venue chan
 
 Both only work **while the device is offline**. A screen that is connected can't have its network changed by someone who plugs in a keyboard, touches it or plugs in a USB stick. To change the network of a working device, use [`castmill.conf`](./castmill-conf.md) on its boot partition.
 
+Both work with open networks and networks with a password (WPA/WPA2-Personal). WPA-Enterprise (802.1X), WPA3-only networks and fixed IP addresses can't be set up.
+
 ## On the screen
 
 Where you pick the network depends on whether the device has played Castmill content before.
@@ -46,7 +48,7 @@ Keep the stick safe afterwards: the Wi-Fi password is in plain text on it.
 
 ## Doesn't work?
 
-- **No networks listed, or no Wi-Fi in the menu:** the device has no Wi-Fi adapter, or the adapter needs firmware that isn't in the image ([hardware support](../specs/09-hardware-support.md)). Use Ethernet.
+- **No networks listed, or no Wi-Fi in the menu:** the device has no Wi-Fi adapter, or the adapter has no driver or firmware in the image ([supported cards on Intel PCs](../install/intel-x86-64.md#what-you-need)). Use Ethernet.
 - **A network you expect is missing:** set the device's Wi-Fi country ([`wifi_country`](./castmill-conf.md#wi-fi-country), or its time zone): without one, some channels are only scanned passively.
 - **The menu says the device is online:** it is, so the Wi-Fi can't be changed on site.
 - **The stick is ignored:** the device is online, the file isn't called exactly `castmill.conf`, it isn't in the root of the stick, or it has an error (see [castmill.conf](./castmill-conf.md#how-its-applied)).

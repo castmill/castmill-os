@@ -1,6 +1,6 @@
 # 09 — Hardware support
 
-Status: Draft v0.1
+Status: the hardware plan for 1.0. What is verified so far is listed under each platform; the [implementation status](../implementation-status.md) has the details.
 
 ## Support tiers
 
@@ -10,6 +10,8 @@ Status: Draft v0.1
 | **Tier 2** | Built for every version, tested before releases, some MUST requirements may be waived (documented). |
 | **Community** | Builds provided, no testing guarantee. |
 
+No platform meets the Tier 1 definition yet: there is no hardware-in-the-loop testing in CI, and Secure Boot, the TPM and dm-verity are not built. The tiers below are the plan for 1.0 ([roadmap](11-roadmap.md)).
+
 ## Tier 1 (v1.0)
 
 ### Intel x86-64 mini PCs
@@ -18,6 +20,7 @@ Status: Draft v0.1
 - **Requirements:** UEFI firmware, Secure Boot capable, TPM 2.0 (firmware TPM is fine), 4 GB RAM (8 GB recommended for 3 outputs), 32 GB+ eMMC/NVMe/SSD.
 - **Graphics/video:** Mesa `iris`, VA-API `iHD`; HDMI 2.0 / DisplayPort, 2–3 outputs.
 - **Reference devices:** to be chosen (2–3 models from different vendors), with a published hardware compatibility list.
+- **Verified so far,** by hand on one mini PC with an Intel Core i3-1315U and four HDMI outputs: the USB installer and boot from the internal disk; Wi-Fi from the on-screen status page and from `castmill.conf` on a USB stick; pairing with Castmill and playing content; several outputs as separate players; video walls created from the Screens tab of the Castmill dashboard. **Not verified on hardware:** an OS update and a rollback, the firewall as a built image, hardware video decoding (VA-API) and the GPU report, HDMI-CEC and DDC/CI, IPv6, a proxy.
 
 ### Raspberry Pi 5 / Compute Module 5
 
@@ -25,6 +28,7 @@ Status: Draft v0.1
 - **Graphics/video:** Mesa `v3d`; HEVC hardware decoding; 2× micro-HDMI / HDMI, 4K60.
 - **Kernel:** Raspberry Pi kernel fork (via `meta-raspberrypi`) until the upstream drivers we need are mainline.
 - **Notes:** no TPM; signed boot optional (OTP, irreversible); the official power supply is required (undervoltage is a top field-failure cause, so it's reported in telemetry).
+- **Not verified:** the `rpi5` image is built and released, but nothing has run on a Raspberry Pi 5 yet: boot, tryboot updates, hardware video decoding and display power are untested. Undervoltage and throttling are not collected in telemetry yet.
 
 ## Development target (not for deployment)
 

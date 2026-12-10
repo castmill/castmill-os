@@ -10,10 +10,15 @@ Install Castmill OS on an Intel or other x86-64 mini PC with UEFI firmware.
 | **Firmware** | UEFI. Legacy BIOS boot isn't supported. |
 | **RAM** | 4 GB; 8 GB recommended for three screens |
 | **Storage** | 32 GB or more: eMMC, NVMe or SSD. Barebone kits (many Intel NUCs) come without a disk or RAM: add an NVMe SSD. |
-| **Screens** | HDMI and DisplayPort, two or three outputs depending on the model |
+| **Screens** | HDMI and DisplayPort, up to four outputs depending on the model |
+| **Wi-Fi** (optional) | Intel cards (AX200, AX201, AX210, AX211, BE200 and older) and Realtek PCIe cards (RTL8821CE, RTL8822BE/CE, RTL8851BE, RTL8852AE/BE/CE). Other cards, MediaTek and USB adapters included, have no driver in the image: use Ethernet. |
 | **USB stick** | 2 GB or more, for the installer. It's only needed during installation and can install any number of PCs. |
 
 Other x86-64 machines with Intel or AMD graphics usually work too, but only the reference hardware is tested. See [Hardware support](../specs/09-hardware-support.md).
+
+::: info What has been verified on a PC
+On one mini PC with a Core i3-1315U and four HDMI outputs: the installer stick, boot from the internal disk, Wi-Fi set up on the screen and from a USB stick, pairing, playback, one player per output, and video walls set up from the Castmill dashboard. Updates, rollback, hardware video decoding and display power are not verified on a PC yet: see [Known limitations](#known-limitations).
+:::
 
 ## 1. Prepare the firmware
 
@@ -52,7 +57,7 @@ After writing, your computer shows a drive called **CASTMILL**. Need Wi-Fi, a pr
    - To use another disk, or to cancel, press any key during the countdown. A menu lists the disks.
    - With a single disk there's nothing to do: no keyboard is needed.
 3. It writes Castmill OS (a progress percentage shows) and copies `castmill.conf`. That takes one to three minutes.
-4. The PC powers off. **Remove the stick.**
+4. The PC powers off. **Remove the stick.** If it stays in and the firmware boots from USB first, the next power-on installs again and erases the device, its pairing included.
 
 The same stick installs any number of PCs.
 
@@ -74,9 +79,15 @@ Claim each screen in the Castmill dashboard. See [Pair with Castmill](../setup/p
 
 ## Updates
 
-Intel devices have full A/B updates: a new version is installed in the background into the inactive slot and activated in the maintenance window, with automatic rollback if it doesn't come up healthy. See [Updates and rollback](../operate/updates.md).
+Intel devices have A/B updates: a new version is installed in the background into the inactive slot and activated in the maintenance window, with automatic rollback if it doesn't come up healthy. You start them from the Castmill dashboard. They are tested in the virtual machine; an update and a rollback on an Intel PC are not verified yet. See [Updates and rollback](../operate/updates.md).
 
-## Limitations in v0.3
+A PC installed from v0.4.0 or an earlier release, or from a development image, can't install release updates: install it again with the stick of v0.5.0 or later ([Devices that need a reinstall](../operate/updates.md#devices-that-need-a-reinstall)).
 
-- Secure Boot, TPM-based disk encryption and dm-verity are planned, not available yet.
+## Known limitations
+
+- **Updates and rollback are not verified on an Intel PC yet**, and neither are HDMI-CEC and DDC/CI [display power](../operate/device-schedule.md).
+- **Secure Boot, TPM-based disk encryption and dm-verity are planned**, not available. The system partition is read-only, but its contents aren't integrity-checked: a change made to the disk from outside the running system isn't detected. dm-verity ([ADR-0011](../adr/0011-dm-verity.md)) changes what the installer writes, so devices installed before it need one reinstall to get it.
+- **The installer doesn't check what is on the disk** and doesn't set the firmware's boot order. It erases the disk it picks after the countdown, also when that disk already runs Castmill OS.
 - **GPU acceleration is not yet verified on Intel hardware.** The image has Intel's GPU driver (Mesa `iris`) for rendering and CSS effects, and the Intel media driver for hardware video decoding (H.264, HEVC, VP9, AV1, depending on the GPU). On a development image, `castmill-agent status` shows per screen whether it renders on the GPU and which formats it decodes in hardware.
+
+See the [roadmap](../specs/11-roadmap.md) for what is planned before 1.0.

@@ -31,17 +31,17 @@ features:
     linkText: How it heals
   - icon: 🔒
     title: Secure by default
-    details: Signed updates, no inbound ports, sandboxed services and a locked-down kiosk shell. No shell, package manager or desktop on production devices.
+    details: Signed updates, no inbound ports, a sandboxed agent and players, and a locked-down kiosk shell. No shell, package manager or desktop on production devices.
     link: /specs/04-security
     linkText: Security design
   - icon: 🖥️
     title: One player per screen
-    details: Every output runs its own Castmill player with independent content. Displays are detected and started on hotplug.
+    details: Every output runs its own Castmill player with independent content, or several outputs of one PC form a video wall. Displays are detected and started on hotplug.
     link: /guide/how-it-works
     linkText: Architecture
   - icon: 🔗
     title: Castmill native
-    details: Pair with a pincode or QR code like any Castmill player. The dashboard gets OS info, telemetry, restart and reboot through a native bridge.
+    details: Pair with a pincode or QR code like any Castmill player. The dashboard gets OS info, telemetry, restart, reboot, OS updates and video walls through a native bridge.
     link: /setup/pairing
     linkText: Pair a device
   - icon: 🪶
@@ -53,8 +53,8 @@ features:
 
 <div class="home-status">
 
-::: warning Early days: v0.3
-Castmill OS is in early test releases. They aren't ready for screens in production yet: nothing is verified on real hardware. See the [implementation status](./implementation-status.md) and the [roadmap](./specs/11-roadmap.md).
+::: warning Early days: 0.5.2 is a pre-release
+Castmill OS is in early test releases. They aren't ready for screens in production yet. On one Intel mini PC the installer, Wi-Fi setup, pairing, playback on several outputs and video walls from the Castmill dashboard are verified. OS updates and rollback on real hardware, hardware video decoding, display power control and the Raspberry Pi 5 are not. See the [implementation status](./implementation-status.md) and the [roadmap](./specs/11-roadmap.md).
 :::
 
 </div>

@@ -2,6 +2,10 @@
 
 A Castmill OS device only makes outgoing connections, and only the ones a signage player needs. Its firewall refuses everything else, in both directions. This page lists what the device connects to, for venues that restrict their network.
 
+::: info Releases
+These outgoing rules are on `main` and come with the next release. Releases up to v0.5.2 refuse every incoming connection but allow every outgoing one. The new rules are not verified on hardware yet, and neither are IPv6 and a proxy.
+:::
+
 ## What the device connects to
 
 | What | Destination | Protocol and port |
@@ -17,7 +21,7 @@ If NTP is blocked, the device takes the time from the Castmill server's answers.
 
 ## What the firewall refuses
 
-**Incoming:** everything. There is no SSH or any other service on a release image.
+**Incoming:** everything. There is no SSH or any other service on a release image for an Intel PC or a Raspberry Pi. The `vm-arm64` image is a development image in every build and accepts SSH.
 
 **Outgoing:**
 
@@ -28,7 +32,9 @@ Refused connections fail at once, they don't time out.
 
 ## Proxies
 
-Set the proxy in [`castmill.conf`](../setup/castmill-conf.md) (`[network.proxy]`). The device then also allows connections on the proxy's port, whatever the port and wherever the proxy is: usually on the local network, where nothing else is allowed.
+Set the proxy in [`castmill.conf`](../setup/castmill-conf.md#proxy) (`[network.proxy]`). The device then also allows connections on the proxy's port, whatever the port and wherever the proxy is: usually on the local network, where nothing else is allowed.
+
+OS updates don't go through the proxy: the device downloads them directly from GitHub, so it needs that way out too (see the table above).
 
 ## Content that stops loading
 

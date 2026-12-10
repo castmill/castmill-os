@@ -11,7 +11,7 @@
 
 **An open source, immutable Linux operating system built for digital signage and the [Castmill](https://castmill.io) player.**
 
-> Status: **early test releases (v0.3)**. Nothing here is production-ready yet. The specifications in [`docs/specs`](docs/specs) describe what we intend to build and are open for discussion; [implementation status](docs/implementation-status.md) tracks what exists today.
+> Status: **early test releases; the latest is 0.5.2, a pre-release**. Nothing here is production-ready yet. The specifications in [`docs/specs`](docs/specs) describe what we intend to build and are open for discussion; [implementation status](docs/implementation-status.md) tracks what exists today, and the [roadmap](docs/specs/11-roadmap.md) what is planned before 1.0.
 
 ## Why
 
@@ -35,16 +35,27 @@ Castmill OS is an **appliance OS**: one signed image, built for a single job, wh
 5. **Installs at scale.** Flash or install in minutes, then zero-touch enrollment into Castmill.
 6. **Small.** Only what a signage player needs. No desktop, no package manager on the device.
 
+These are the goals, and not all of them are built. Today the system partition is a read-only ext4 without integrity checking: dm-verity, Secure Boot and encryption of `data` are planned ([roadmap](docs/specs/11-roadmap.md)). Devices identify themselves to Castmill with the device token from pairing.
+
 ## Supported hardware (initial targets)
 
 | Tier | Hardware | Notes |
 |---|---|---|
-| 1 | Intel N100/N150-class mini PCs (x86-64, UEFI) | VA-API video, 2–3 outputs, TPM 2.0 |
+| 1 | Intel N100/N150-class mini PCs (x86-64, UEFI) | VA-API video, several outputs, TPM 2.0 |
 | 1 | Raspberry Pi 5 / Compute Module 5 | 2× 4K outputs, HEVC hardware decoding |
 | 2 | Raspberry Pi 4, AMD mini PCs, Rockchip RK3588 | Later |
 | dev | arm64 virtual machine (QEMU/UTM on Apple Silicon Macs) | Functional testing during development |
 
 See [Hardware support](docs/specs/09-hardware-support.md).
+
+What is verified on real hardware, on one Intel mini PC (Core i3-1315U, four HDMI outputs):
+
+- the USB installer and booting from the internal disk
+- Wi-Fi from the on-screen status page and from `castmill.conf` on a USB stick
+- pairing with Castmill and playing content, with each output registered as its own player
+- the Screens tab of the Castmill dashboard showing the PC's outputs, and creating a video wall from it (first use only)
+
+Not verified on real hardware: an OS update from the dashboard end to end, rollback after a bad update, the egress firewall as a built image, Intel VA-API video decoding and the GPU report, display power over HDMI-CEC and DDC/CI, IPv6, an HTTP proxy, and everything on a Raspberry Pi 5. These work in the development VM or in automated tests only as far as the [implementation status](docs/implementation-status.md) says.
 
 ## Architecture at a glance
 
@@ -69,21 +80,22 @@ See [Hardware support](docs/specs/09-hardware-support.md).
 ```
 
 - **Build system:** Yocto Project 6.0 "Wrynose" LTS, configured with kas; layer [`meta-castmill`](layers/meta-castmill). Dependencies are kept to the minimum the player needs (no X server, Vulkan, LLVM on the device, Rust, initramfs or package manager).
-- **Updates:** signed RAUC bundles streamed over HTTPS with adaptive downloads, installed into the inactive slot in the background. The agent activates them only inside the device's maintenance window; `castmill-health` commits the new slot or the bootloader rolls back.
+- **Updates:** signed RAUC bundles streamed over HTTPS with adaptive downloads, installed into the inactive slot in the background. The agent activates them only inside the device's maintenance window; `castmill-health` commits the new slot or the bootloader rolls back. The version a device runs is chosen in the Castmill dashboard, which shows the progress ([ADR-0010](docs/adr/0010-os-updates-from-castmill.md)). A device installed from a release image of v0.3.0-rc.2 to v0.4.0 trusts the development keyring and rejects every release bundle: reinstall it once from 0.5.0 or later.
 - **Castmill integration:** each screen runs Castmill's own device app from the backend (`https://castmill.net`), which pairs with a pincode and QR code and handles content, commands and telemetry like on every other Castmill platform. The kiosk shell gives it native OS access (device ID, device info, telemetry, reboot) through the `castmillOS` bridge, served by [`castmill-agent`](agent) (Go, single binary). See [Castmill integration](docs/castmill-integration.md) and [ADR-0008](docs/adr/0008-reuse-castmill-device-stack.md).
-- **Display:** Weston kiosk-shell; one Electron process per output, pinned to it by Wayland app ID. Hotplug, per-output mode and rotation from Castmill.
-- **Provisioning:** `castmill.conf` on the boot partition for Wi-Fi, proxy, NTP and time zone.
+- **Display:** Weston kiosk-shell; one Electron process per output, pinned to it by Wayland app ID, started on hotplug. Several outputs of one PC can form a video wall with one player, set up in the Screens tab of the Castmill dashboard or on the device ([Video walls](docs/operate/video-walls.md)). Castmill rotates content in the device app; an output's mode and rotation are set on the device (from Castmill: planned).
+- **Provisioning:** a USB installer for x86-64 PCs; `castmill.conf` on the boot partition or a USB stick for Wi-Fi, proxy, NTP and time zone; Wi-Fi setup on the screen while the device is offline (the status page, or the device app's menu on a paired device).
+- **Network:** no inbound ports. On `main`, and not in a release yet, the firewall also limits outgoing connections to the web, DNS, NTP and DHCP, and refuses everything else to the local network except a configured proxy ([Network requirements](docs/operate/network.md)).
 - **Versions:** [SemVer](https://semver.org/) (`vX.Y.Z` tags); commits follow [Conventional Commits](https://www.conventionalcommits.org/) ([CONTRIBUTING](CONTRIBUTING.md#commit-messages)).
-- **CI/CD:** GitHub Actions: fast checks on every pull request and push (lint, agent and player tests, configuration), image builds for releases and on demand, and a pre-release for every version tag, whose bundles are re-signed with the production key after a maintainer approves. Standard GitHub-hosted runners for now; larger runners, QEMU and hardware-lab tests and production signing come later ([spec 10](docs/specs/10-build-release-testing.md)).
+- **CI/CD:** GitHub Actions: fast checks on every pull request and every push to `main` (lint, agent and player tests, configuration), and image builds for releases and on demand. A merge to `main` with commits that change the images (`feat`, `fix`, `perf`, `build`, `revert`) is released automatically as a pre-release; a protected job re-signs its bundles with the production key after a maintainer approves ([Release signing](docs/release-signing.md)). Standard GitHub-hosted runners for now; larger runners and QEMU and hardware-lab tests are planned ([spec 10](docs/specs/10-build-release-testing.md)).
 
 ## Quick start (development)
 
-Images are built by GitHub Actions for every version tag, which publishes them as a [GitHub pre-release](https://github.com/castmill/castmill-os/releases), and on demand. To try the latest development VM image on an Apple Silicon Mac:
+GitHub Actions builds the images for every release, published as a [GitHub pre-release](https://github.com/castmill/castmill-os/releases), and on demand. To try the development VM image on an Apple Silicon Mac:
 
 ```sh
 brew install qemu zstd gh
-scripts/run-vm.sh fetch   # download the vm-arm64 dev image of the newest build (or: fetch vX.Y.Z)
-scripts/run-vm.sh run     # boot it in QEMU with hardware virtualization
+scripts/run-vm.sh fetch v0.5.2   # download the vm-arm64 image of a release (without a version: the newest on-demand build)
+scripts/run-vm.sh run            # boot it in QEMU with hardware virtualization
 ```
 
 Building locally (Linux):
@@ -103,11 +115,11 @@ cd ../player && npm run check                # kiosk shell and castmillOS bridge
 
 See the [development guide](docs/development.md) for pairing with a local Castmill, update and rollback tests, real hardware, local builds and limitations.
 
-Cutting a test release:
+Releases are automatic: `release.yml` runs on every push to `main`, and the commit types since the last release decide the next version ([CONTRIBUTING](CONTRIBUTING.md#versioning)). The tag is created when the release is published.
 
 ```sh
-scripts/version.sh                           # version of the current commit, e.g. 0.1.1-dev.3.g1a2b3c4
-git tag -s v0.1.0 -m "Castmill OS 0.1.0" && git push origin v0.1.0   # release.yml builds and publishes
+scripts/version.sh                           # version of the current commit, e.g. 0.5.3-dev.3.g1a2b3c4
+scripts/next-version.sh                      # version the next release gets, or nothing if no release is due
 ```
 
 ## Documentation
@@ -141,31 +153,39 @@ castmill-os/
 ├── CONTRIBUTING.md     # commit conventions, DCO, licensing of contributions
 ├── LICENSE, LICENSES/, REUSE.toml
 ├── .github/
-│   ├── workflows/      # checks.yml, build.yml, release.yml (later: qemu-test, nightly, cve-watch)
+│   ├── workflows/      # checks.yml, build.yml, release.yml, docs.yml (planned: qemu-test, nightly, cve-watch)
 │   ├── CODEOWNERS
 │   └── dependabot.yml
 ├── docs/               # documentation site (VitePress): guides, reference, specs, ADRs
+│   ├── guide/, install/, setup/, operate/, reference/  # user documentation
 │   ├── specs/          # specifications
 │   ├── adr/            # architecture decision records
 │   ├── castmill-integration.md # device app, castmillOS bridge, agent socket
 │   ├── testing.md      # trying a test release
 │   ├── implementation-status.md
+│   ├── release-signing.md # production signing keys and the release job
 │   └── development.md  # development guide
-├── kas/                # build configurations: x86-64, rpi5, vm-arm64, dev overlay
+├── kas/                # build configurations: x86-64, rpi5, vm-arm64, dev overlay, layer locks
 ├── layers/
-│   └── meta-castmill/  # distro, image, RAUC bundle, A/B boot, system integration, recipes,
-│                       # boot logo (files/branding)
+│   └── meta-castmill/  # distro, image, USB installer (x86-64), RAUC bundle, A/B boot,
+│                       # firewall, system integration, recipes, boot logo (files/branding)
 ├── agent/              # castmill-agent (Go): bridge native side, updates, health, provisioning
 ├── player/             # Electron kiosk shell running Castmill's device app
 ├── scripts/
 │   ├── run-vm.sh       # run the development VM on a Mac
 │   ├── gen-dev-keys.sh # development signing keys
+│   ├── gen-prod-keys.sh # production signing keys (offline root CA)
 │   ├── version.sh      # SemVer version of the current commit
+│   ├── next-version.sh # version of the next release, from the commits (release.yml)
+│   ├── release-manifest.py # release manifest for Castmill's OS updates
+│   ├── cve-report.sh   # CVE report from an image's SBOM
+│   ├── lock-layers.py  # pin the layer versions (kas/*.lock.yml)
+│   ├── test-tryboot.sh, test-verity.sh # tests of the Pi tryboot and verity helpers
 │   ├── check-commits.sh # Conventional Commits + DCO check (CI)
 │   └── check-go-mods.sh # Go module pins of the Yocto recipe
-├── installer/          # (planned) USB / network installer
-└── tests/              # (planned) QEMU and hardware-lab tests
 ```
+
+The USB installer for x86-64 PCs is part of `meta-castmill` (`recipes-castmill/castmill-installer`, `recipes-core/images/castmill-os-installer.bb`). QEMU and hardware-lab tests are planned; there is no `tests/` directory yet.
 
 ## Contributing
 
@@ -181,6 +201,6 @@ Castmill OS uses permissive licenses so integrators and OEMs can adopt it easily
 - Castmill software running on the device (`agent/`, `player/`): [Apache-2.0](LICENSES/Apache-2.0.txt)
 - documentation and specifications: [CC BY 4.0](LICENSES/CC-BY-4.0.txt)
 
-Per-file licensing is declared in [`REUSE.toml`](REUSE.toml). Images also contain third-party packages under their own licenses; every release publishes the license manifest, SBOM and corresponding source. "Castmill™" and the Castmill logo are trademarks and aren't covered by these licenses.
+Per-file licensing is declared in [`REUSE.toml`](REUSE.toml). Images also contain third-party packages under their own licenses. Every release publishes an SBOM (SPDX) and a CVE report for each image. The license manifest and the corresponding source of the copyleft packages are not published yet; both are planned before 1.0 ([roadmap](docs/specs/11-roadmap.md)). "Castmill™" and the Castmill logo are trademarks and aren't covered by these licenses.
 
 Contributions are welcome under the [DCO](CONTRIBUTING.md#developer-certificate-of-origin-dco); see [CONTRIBUTING.md](CONTRIBUTING.md).

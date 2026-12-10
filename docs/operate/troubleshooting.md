@@ -32,8 +32,8 @@ journalctl -b -u 'castmill-player@*'        # the kiosk shells, one per output
 
 - **Ethernet:** check the cable and that the network gives out addresses with DHCP.
 - **Wi-Fi:** set it up on the status page with a USB keyboard, or with a USB stick ([Wi-Fi on site](../setup/wifi.md)). With `castmill.conf` on the boot partition, check its `ssid` and `psk`: a file with an error stays on the boot partition and isn't applied.
-- **Firewalls and proxies:** the device needs outgoing HTTPS (port 443) to the Castmill server; [Network requirements](network.md) has the full list. Behind a proxy, set [`[network.proxy]`](../setup/castmill-conf.md#proxy); behind a TLS-inspecting proxy, add its CA certificate.
-- The device retries every 30 seconds, so it recovers by itself once the network is fixed.
+- **Firewalls and proxies:** the device needs outgoing HTTPS (port 443) to the Castmill server; [Network requirements](network.md) has the full list. Behind a proxy, set [`[network.proxy]`](../setup/castmill-conf.md#proxy). A proxy that inspects TLS doesn't work: the device doesn't use its CA certificate yet.
+- The device checks every few seconds while Castmill can't be reached and loads it as soon as it answers, so it recovers by itself once the network is fixed.
 
 ### `castmill.conf` wasn't applied
 
@@ -42,7 +42,7 @@ journalctl -b -u 'castmill-player@*'        # the kiosk shells, one per output
 
 ### The time is wrong
 
-The device needs the right time for HTTPS and schedules. It uses NTP and, when NTP is blocked, the time from Castmill's HTTPS responses. Set custom NTP servers and the time zone in [`[time]`](../setup/castmill-conf.md#time).
+The device needs the right time for HTTPS and schedules. It uses NTP and, when NTP is blocked, the time from Castmill's HTTPS responses. Set custom NTP servers and the time zone in [`[time]`](../setup/castmill-conf.md#time). Without a time zone the device runs on UTC: the clock is right, but schedules and the maintenance window follow UTC hours.
 
 ### The screen doesn't turn off on schedule
 
@@ -50,7 +50,7 @@ The screen goes black at the off time, but the display stays on: the display doe
 
 ### Animations stutter or video plays badly
 
-Check whether the player renders on the GPU. On a development image, `castmill-agent status` shows it for each screen under `outputs.<name>.gpu`, and the agent logs a warning when a player falls back to software rendering:
+Check whether the player renders on the GPU. On a development image, `castmill-agent status` shows it for each screen under `agent.outputs.<name>.gpu`, and the agent logs a warning when a player falls back to software rendering:
 
 ```json
 "gpu": { "rendering": "hardware", "renderer": "Mesa Intel(R) Graphics (ADL-N)", "video_decode": ["H.264", "HEVC", "VP9", "AV1"] }
@@ -61,11 +61,15 @@ Check whether the player renders on the GPU. On a development image, `castmill-a
 
 ### A widget shows the wrong city
 
-Weather and other location widgets show **London, United Kingdom** until you pick a location in the widget's settings in the Castmill dashboard. The device doesn't report where it is; see [Location](../castmill-integration.md#location).
+Weather and other location widgets show **London, United Kingdom** until you pick a location in the widget's settings in the Castmill dashboard. The device doesn't report where it is, and the widgets don't use the location set on the device's page yet; see [Location](../castmill-integration.md#location).
 
 ### An update was rolled back
 
-`castmill-agent status` shows `rolled_back` with the reason in `last_error`, and the device keeps running the previous version. See [Updates and rollback](./updates.md).
+`castmill-agent status` shows `rolled_back` with the reason in `last_error`, and the device keeps running the previous version. That version isn't installed again on that device. A good update is also rolled back when Castmill can't be reached or no screen is connected during the 10 minutes of the trial boot. See [Updates and rollback](./updates.md).
+
+### An update fails with a signature error
+
+The device trusts the development key: it was installed from a release between v0.3.0-rc.2 and v0.4.0, or from an older or development image. Install it once from v0.5.0 or later. See [Devices that need a reinstall](./updates.md#devices-that-need-a-reinstall).
 
 ### Start over
 

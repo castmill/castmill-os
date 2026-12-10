@@ -9,6 +9,8 @@ Everything on `data`:
 - the Castmill pairing of every screen (credentials and settings)
 - the device ID: the device comes back as a new device
 - applied `castmill.conf` settings: Wi-Fi, proxy, NTP, time zone
+- the video walls and output settings
+- the versions marked bad by a rollback, so Castmill can offer them again
 - the content cache and the persistent logs
 
 The installed Castmill OS version stays the same.

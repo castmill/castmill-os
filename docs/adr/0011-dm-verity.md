@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-29
-- Resolves: SEC-001 ("integrity-verified (dm-verity) at runtime", [spec 01](../specs/01-vision-and-requirements.md)); roadmap v0.4
+- Resolves: SEC-001 ("integrity-verified (dm-verity) at runtime", [spec 01](../specs/01-vision-and-requirements.md)); [roadmap](../specs/11-roadmap.md), stage 2
 
 ## Context
 
