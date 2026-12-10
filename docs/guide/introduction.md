@@ -28,7 +28,7 @@ Castmill OS fixes these by design. It is one signed image, built for a single jo
 
 ## What's in the box
 
-- **Castmill's own device app** on every screen, loaded from castmill.net (release images connect only to castmill.net). It pairs, plays content and reports to the dashboard exactly like the other Castmill players.
+- **Castmill's own device app** on every screen, loaded from castmill.net. On the production images for PCs and the Raspberry Pi that server is built in; the development VM image accepts another one in `castmill.conf`. It pairs, plays content and reports to the dashboard exactly like the other Castmill players.
 - **A kiosk shell** (Electron), one process per screen, that gives the device app native OS access through the `castmillOS` bridge.
 - **`castmill-agent`**, a small Go service for the OS side: device identity, telemetry, A/B updates, health checks and provisioning.
 - **OS updates from the Castmill dashboard**: Castmill chooses the version each device runs and shows the progress of an update.
