@@ -45,7 +45,7 @@ See the [implementation status](../implementation-status.md) and the [roadmap](.
 ### Check the download
 
 ```sh
-gh release download v0.5.2 -R castmill/castmill-os -p '*genericx86-64*' -p SHA256SUMS
+gh release download v0.6.0 -R castmill/castmill-os -p '*genericx86-64*' -p SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS      # macOS: shasum -a 256 --ignore-missing -c SHA256SUMS
 ```
 

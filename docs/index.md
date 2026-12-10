@@ -53,7 +53,7 @@ features:
 
 <div class="home-status">
 
-::: warning Early days: 0.5.2 is a pre-release
+::: warning Pre-release: not 1.0 yet
 Castmill OS is in early test releases. They aren't ready for screens in production yet. On one Intel mini PC the installer, Wi-Fi setup, pairing, playback on several outputs and video walls from the Castmill dashboard are verified. OS updates and rollback on real hardware, hardware video decoding, display power control and the Raspberry Pi 5 are not. See the [implementation status](./implementation-status.md) and the [roadmap](./specs/11-roadmap.md).
 :::
 
