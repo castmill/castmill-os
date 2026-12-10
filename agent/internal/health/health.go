@@ -136,8 +136,9 @@ func (c *Checker) Check(ctx context.Context) []api.HealthCheck {
 	if b := c.Baseline; b != nil && c.Cfg.Health.RequireOutput {
 		// As many screens as before the update (a TV switched off at the
 		// wall since then makes the trial wait, not fail).
-		add("outputs", len(connected)+len(standby) >= b.Connected, "connected: %s; in scheduled standby: %s; before the update: %d",
-			orNone(connected), orNone(standby), b.Connected)
+		n := connectedScreens(c.SysRoot) + len(standby)
+		add("outputs", n >= b.Connected, "connected: %s; in scheduled standby: %s; %d of %d before the update",
+			orNone(connected), orNone(standby), n, b.Connected)
 	} else if c.Cfg.Health.RequireOutput {
 		add("outputs", haveOutput, "connected: %s; in scheduled standby: %s", orNone(connected), orNone(standby))
 	}

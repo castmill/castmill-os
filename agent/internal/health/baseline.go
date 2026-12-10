@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/castmill/castmill-os/agent/internal/state"
-	"github.com/castmill/castmill-os/agent/internal/telemetry"
 )
 
 // MeasureBaseline counts what the device has (ADR-0014, rule 2): physical
@@ -49,10 +48,23 @@ func MeasureBaseline(root string) state.Baseline {
 		cards[base[:strings.Index(base, "-")]] = true
 	}
 	b.Cards = len(cards)
-	for _, connected := range telemetry.ConnectedOutputs(root) {
-		if connected {
-			b.Connected++
+	b.Connected = connectedScreens(root)
+	return b
+}
+
+// connectedScreens counts connected connectors by their path, so two cards
+// that both have an HDMI-A-1 count twice (telemetry.ConnectedOutputs, keyed
+// by name, can't tell them apart).
+func connectedScreens(root string) int {
+	n := 0
+	conns, _ := filepath.Glob(filepath.Join(root, "sys/class/drm/card*-*"))
+	for _, c := range conns {
+		if strings.Contains(filepath.Base(c), "-Writeback-") {
+			continue
+		}
+		if s, err := os.ReadFile(filepath.Join(c, "status")); err == nil && strings.TrimSpace(string(s)) == "connected" {
+			n++
 		}
 	}
-	return b
+	return n
 }

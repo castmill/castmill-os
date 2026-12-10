@@ -80,4 +80,15 @@ setup idle B B 1300;       : > "$CASTMILL_TRIAL_GUARD_ROOT/proc/mounts"
 printf '#!/bin/sh\necho "systemctl $*" >> "%s/calls"\n[ "$2" = is-active ] && exit 0\nexit 0\n' "$T" > "$T/bin/systemctl"
 sh "$GUARD" >/dev/null; grep -q "systemctl reboot" "$T/calls" && fail "rebooted during the check of /data"
 printf '#!/bin/sh\necho "systemctl $*" >> "%s/calls"\n[ "$2" = is-active ] && exit 3\nexit 0\n' "$T" > "$T/bin/systemctl"
+# A RAUC that never answers doesn't hold up the reboot.
+setup activating B B 1300
+# The guard's own sleep returns at once; RAUC's is real.
+printf '#!/bin/sh\n:\n' > "$T/bin/sleep"
+REAL_SLEEP=$(PATH="/bin:/usr/bin" command -v sleep)
+printf '#!/bin/sh\necho "rauc $*" >> "%s/calls"\nexec %s 30\n' "$T" "$REAL_SLEEP" > "$T/bin/rauc"
+start=$(date +%s)
+sh "$GUARD" >/dev/null
+[ $(( $(date +%s) - start )) -lt 20 ] || fail "waited for a RAUC that doesn't answer"
+grep -q "systemctl reboot" "$T/calls" || fail "no reboot after RAUC hung"
+[ ! -e "$CASTMILL_TRIAL_GUARD_ROOT/data/castmill/state/trial-guard" ] || fail "a note without a rollback"
 echo "castmill-trial-guard: all tests passed"

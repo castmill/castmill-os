@@ -57,11 +57,21 @@ fi
 [ -n "$reason" ] || exit 0
 
 echo "castmill-trial-guard: $reason; rejecting slot $booted"
-if rauc status mark-bad booted; then
-    # The reason, for the agent to report after the reboot. The agent can
-    # write this directory: a new file renamed into place, so a link left
-    # at that name isn't followed.
-    if tmp=$(mktemp "$NOTE.XXXXXX"); then
+# At most a minute for RAUC, so the reboot below always comes well inside
+# the service's timeout.
+rauc status mark-bad booted &
+pid=$!
+n=0
+while kill -0 "$pid" 2>/dev/null && [ "$n" -lt 60 ]; do
+    sleep 1
+    n=$((n + 1))
+done
+kill "$pid" 2>/dev/null
+if wait "$pid"; then
+    # The reason, for the agent to report after the reboot. Written in /data
+    # (root's), then renamed into the agent's directory: a link the agent
+    # left at either name isn't followed.
+    if tmp=$(mktemp "$R/data/.castmill-trial-guard.XXXXXX"); then
         # Readable by the agent (mktemp makes it 0600).
         if echo "$reason" > "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$NOTE"; then :; else rm -f "$tmp"; fi
     fi

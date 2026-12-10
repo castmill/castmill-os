@@ -610,10 +610,13 @@ func TestRetryNeedsATrustedClock(t *testing.T) {
 	}
 	// A retry time a year ahead: ignored once the clock is trusted.
 	h.pol.TimeTrusted = true
-	u.set(func(s *state.Update) { s.RetryAfter = h.now.Add(365 * 24 * time.Hour) })
+	u.set(func(s *state.Update) { s.Retry["v-bad"] = h.now.Add(365 * 24 * time.Hour) })
 	step(t, u)
-	if h.dev.installs != 2 {
-		t.Fatal("a retry time from a wrong clock blocked the version")
+	if h.dev.installs != 1 {
+		t.Fatal("a retry time from a wrong clock let the version through at once")
+	}
+	if st := state.LoadUpdate(u.StatePath); st.Retry["v-bad"].Sub(h.now) > 24*time.Hour {
+		t.Fatalf("retry time not recomputed: %s", st.Retry["v-bad"])
 	}
 }
 
@@ -639,7 +642,90 @@ func TestCommitPickedUpWhileRunning(t *testing.T) {
 	if s := u.Status(); s.State != api.UpdateRunning {
 		t.Fatalf("commit not picked up: %+v", s)
 	}
-	if st := state.LoadUpdate(u.StatePath); st.Failures["v1"] != 0 || !st.RetryAfter.IsZero() {
+	if st := state.LoadUpdate(u.StatePath); st.Failures["v1"] != 0 || len(st.Retry) != 0 {
 		t.Fatalf("failures not cleared: %+v", st)
+	}
+}
+
+// After a committed update the next version is installed, without anything
+// acknowledging the first one (nothing calls MarkReported on a device).
+func TestNextVersionAfterACommittedOne(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "00:00", End: "00:00"}}
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u1"})
+	step(t, u)
+	step(t, u)
+	h.dev.booted, h.dev.versions["B"] = "B", "v1"
+	h.health("B", true, "pass")
+	u = h.boot()
+	if s := u.Status(); s.State != api.UpdateRunning {
+		t.Fatalf("%+v", s)
+	}
+	u.SetDesired(&api.Desired{Version: "v2", BundleURL: "u2"})
+	step(t, u)
+	if h.dev.installs != 2 || u.Status().State != api.UpdateInstalled {
+		t.Fatalf("second version not installed: %+v, installs %d", u.Status(), h.dev.installs)
+	}
+}
+
+// A trial recorded as "installed" (power cut right after the activation)
+// that castmill-trial-guard rolled back counts as a failed trial.
+func TestGuardRollbackOfAnInstalledTrial(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "02:00", End: "05:00"}}
+	h.now = time.Date(2026, 11, 23, 3, 0, 0, 0, time.UTC)
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u"})
+	step(t, u) // installed; the activation isn't recorded
+	os.WriteFile(filepath.Join(h.dir, "trial-guard"), []byte("health check silent for 5 minutes\n"), 0o644)
+	u = h.boot() // booted A again after the guard's rollback
+	if s := u.Status(); s.State != api.UpdateRolledBack || !strings.Contains(s.LastError, "trial guard") {
+		t.Fatalf("%+v", s)
+	}
+	step(t, u)
+	if h.dev.reboots != 0 {
+		t.Fatal("activated again at once")
+	}
+}
+
+// A trial that fails on an untrusted clock gets its retry time once the
+// clock is trusted; another version installed in between doesn't erase it.
+func TestRetryTimeSurvivesClockAndOtherVersions(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "02:00", End: "05:00"}}
+	h.now = time.Date(2026, 11, 23, 3, 0, 0, 0, time.UTC)
+	bad := &api.Desired{Version: "v-bad", BundleURL: "bad"}
+	u := h.boot()
+	u.SetDesired(bad)
+	step(t, u)
+	step(t, u)
+	h.pol.TimeTrusted = false
+	h.health("B", false, "fail")
+	u = h.boot()
+	if st := state.LoadUpdate(u.StatePath); !st.Retry["v-bad"].IsZero() {
+		t.Fatalf("retry time from an untrusted clock: %s", st.Retry["v-bad"])
+	}
+	h.pol.TimeTrusted = true
+	u.SetDesired(&api.Desired{Version: "v-bad", BundleURL: "bad", ActivatePolicy: api.ActivateNow})
+	step(t, u)
+	if h.dev.installs != 1 {
+		t.Fatal("retried in the same window")
+	}
+	// Another version starts installing (and fails), then v-bad is offered again.
+	h.dev.installErr = errors.New("download failed")
+	u.SetDesired(&api.Desired{Version: "v-other", BundleURL: "other"})
+	_ = u.Step(context.Background())
+	h.dev.installErr = nil
+	u.SetDesired(&api.Desired{Version: "v-bad", BundleURL: "bad", ActivatePolicy: api.ActivateNow})
+	h.now = h.now.Add(10 * time.Minute)
+	step(t, u)
+	if h.dev.installs != 2 { // v-other's attempt only
+		t.Fatalf("v-bad retried before its window: installs %d", h.dev.installs)
+	}
+	h.now = h.now.Add(24 * time.Hour)
+	step(t, u)
+	if h.dev.installs != 3 {
+		t.Fatalf("v-bad not retried in the next window: installs %d", h.dev.installs)
 	}
 }

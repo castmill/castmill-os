@@ -95,7 +95,7 @@ func (u *Updater) Resume(ctx context.Context) error {
 		// State saved before the list existed. A failed trial waiting for
 		// its retry (ADR-0014, rule 5) has a retry time instead.
 		if u.st.State == api.UpdateRolledBack && !slices.Contains(u.st.Rejected, u.st.Version) &&
-			u.st.RetryAfter.IsZero() && u.st.Failures[u.st.Version] == 0 {
+			u.st.Failures[u.st.Version] == 0 {
 			u.st.Rejected = append(u.st.Rejected, u.st.Version)
 		}
 	}
@@ -122,6 +122,10 @@ func (u *Updater) Resume(ctx context.Context) error {
 			// then): it's on trial, the health check treats it the same.
 			u.set(func(s *state.Update) { s.State, s.ActivatedAt = api.UpdateActivating, u.now().UTC() })
 			u.RefreshCommit(booted.Bootname)
+		} else if reason, failed := u.trialFailure(u.get().TargetSlot, u.get().InstalledAt); failed {
+			// Activated without it being recorded, and its trial failed (the
+			// health check or castmill-trial-guard rejected it).
+			u.failTrial(reason)
 		} else if o := st.Other(); o == nil || o.BundleVersion != u.get().Version {
 			u.set(func(s *state.Update) { s.State = api.UpdateIdle })
 		}
@@ -134,19 +138,10 @@ func (u *Updater) Resume(ctx context.Context) error {
 			}
 			// Otherwise the health check is still running; WaitCommit picks it up.
 		} else {
-			reason := "new version failed to boot (bootloader fallback)"
-			var rep api.HealthReport
-			if err := config.ReadJSON(u.HealthPath, &rep); err == nil && rep.Slot == cur.TargetSlot && rep.Result == "fail" {
-				reason = "health check failed: " + summarize(rep.Checks)
+			reason, failed := u.trialFailure(cur.TargetSlot, cur.ActivatedAt)
+			if !failed {
+				reason = "new version failed to boot (bootloader fallback)"
 			}
-			// castmill-trial-guard's note, if it is about this trial.
-			guard := filepath.Join(filepath.Dir(u.StatePath), "trial-guard")
-			if fi, err := os.Lstat(guard); err == nil && fi.Mode().IsRegular() && !fi.ModTime().Before(cur.ActivatedAt) {
-				if b, err := os.ReadFile(guard); err == nil {
-					reason = "trial guard: " + strings.TrimSpace(string(b))
-				}
-			}
-			_ = os.Remove(guard)
 			u.failTrial(reason)
 		}
 	case api.UpdateRunning, api.UpdateIdle:
@@ -175,21 +170,50 @@ const maxTrial = 30 * time.Hour
 // third failure.
 func (u *Updater) failTrial(reason string) {
 	v := u.get().Version
-	p := maintenance.Policy{}
-	if u.Policy != nil {
-		p = u.Policy()
-	}
-	retry := maintenance.NextStart(p.Windows, p.Location, u.now())
-	if retry.IsZero() {
-		retry = u.now().Add(24 * time.Hour)
-	}
+	retry := u.nextRetry() // zero on an untrusted clock: computed in Step
 	var rejected bool
-	u.set(func(s *state.Update) { rejected = s.Fail(reason, retry.UTC()) })
+	u.set(func(s *state.Update) { rejected = s.Fail(reason, retry) })
 	if rejected {
 		u.Log.Error("update rolled back for the last time; version rejected", "version", v, "reason", reason)
 	} else {
 		u.Log.Error("update rolled back; trying it again later", "version", v, "reason", reason, "retry_after", retry)
 	}
+}
+
+// nextRetry is the start of the next maintenance window (24 hours without
+// one); zero while the clock isn't trusted.
+func (u *Updater) nextRetry() time.Time {
+	p := maintenance.Policy{}
+	if u.Policy != nil {
+		p = u.Policy()
+	}
+	if !p.TimeTrusted {
+		return time.Time{}
+	}
+	retry := maintenance.NextStart(p.Windows, p.Location, u.now())
+	if retry.IsZero() {
+		retry = u.now().Add(24 * time.Hour)
+	}
+	return retry.UTC()
+}
+
+// trialFailure tells whether the trial of the update in slot target, which
+// started at since, was rejected by the health check or castmill-trial-guard,
+// and why. The guard's note is consumed.
+func (u *Updater) trialFailure(target string, since time.Time) (string, bool) {
+	reason, failed := "", false
+	var rep api.HealthReport
+	if err := config.ReadJSON(u.HealthPath, &rep); err == nil && rep.Slot == target && rep.Result == "fail" {
+		reason, failed = "health check failed: "+summarize(rep.Checks), true
+	}
+	guard := filepath.Join(filepath.Dir(u.StatePath), "trial-guard")
+	if fi, err := os.Lstat(guard); err == nil && fi.Mode().IsRegular() && !fi.ModTime().Before(since) {
+		if b, err := os.ReadFile(guard); err == nil {
+			reason, failed = "trial guard: "+strings.TrimSpace(string(b)), true
+		}
+	}
+	_ = os.Remove(guard)
+	return reason, failed
 }
 
 // rollBack records that the current version rolled back: it's never
@@ -218,7 +242,7 @@ func (u *Updater) RefreshCommit(bootedSlot string) {
 func committed(s *state.Update) {
 	s.State, s.LastError, s.Reported = api.UpdateRunning, "", false
 	delete(s.Failures, s.Version)
-	s.RetryAfter = time.Time{}
+	delete(s.Retry, s.Version)
 }
 
 // SetDesired records the backend's desired version.
@@ -330,7 +354,7 @@ func (u *Updater) Step(ctx context.Context) error {
 		}
 		return nil // waiting for the reboot / health check / report
 	case api.UpdateRunning:
-		return nil
+		// Committed: a newer desired version is installed as from idle.
 	case api.UpdateInstalled:
 		if d == nil || d.Version == "" || d.Version == cur.Version {
 			return u.maybeActivate(ctx)
@@ -366,17 +390,20 @@ func (u *Updater) Step(ctx context.Context) error {
 	if slices.Contains(cur.Rejected, d.Version) {
 		return nil // rolled back before; the backend must offer a different version
 	}
-	if d.Version == cur.Version && cur.State == api.UpdateRolledBack && !cur.RetryAfter.IsZero() {
+	if retry, failed := cur.Retry[d.Version]; failed {
 		// Its trial failed: tried again from the next window, "Update now"
-		// too, and only on a trusted clock (the retry time was computed at
-		// start-up, maybe before the clock was set). A retry time more than
-		// 8 days ahead came from a wrong clock.
-		p := maintenance.Policy{}
-		if u.Policy != nil {
-			p = u.Policy()
-		}
+		// too, whatever was tried since. The time is computed on a trusted
+		// clock: if it wasn't when the trial failed, or it is more than 8
+		// days ahead (a wrong clock), it's computed now.
 		now := u.now()
-		if !p.TimeTrusted || (now.Before(cur.RetryAfter) && cur.RetryAfter.Sub(now) <= 8*24*time.Hour) {
+		if u.nextRetry().IsZero() {
+			return nil // clock not trusted yet: it may be far ahead
+		}
+		if retry.IsZero() || retry.Sub(now) > 8*24*time.Hour {
+			retry = u.nextRetry()
+			u.set(func(s *state.Update) { s.Retry[d.Version] = retry })
+		}
+		if now.Before(retry) {
 			return nil
 		}
 	}
@@ -404,7 +431,7 @@ func (u *Updater) Step(ctx context.Context) error {
 func (u *Updater) install(ctx context.Context, d *api.Desired, from, target string) error {
 	if ok, err := u.begin(state.Update{State: api.UpdateInstalling, Version: d.Version, BundleURL: d.BundleURL,
 		ActivatePolicy: d.ActivatePolicy, Security: d.Security, TargetSlot: target, FromVersion: from,
-		Rejected: u.get().Rejected, Failures: u.get().Failures}); !ok {
+		Rejected: u.get().Rejected, Failures: u.get().Failures, Retry: u.get().Retry}); !ok {
 		return err
 	}
 	u.Log.Info("installing update", "version", d.Version, "url", d.BundleURL, "slot", target)

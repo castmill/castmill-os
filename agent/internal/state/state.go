@@ -97,10 +97,10 @@ type Update struct {
 	// aren't installed again whatever was tried since.
 	Rejected []string `json:"rejected,omitempty"`
 	// Failures counts the failed trials per version; the third rejects it
-	// (ADR-0014, rule 5). RetryAfter: a version that failed is installed
-	// again no earlier than this.
-	Failures   map[string]int `json:"failures,omitempty"`
-	RetryAfter time.Time      `json:"retry_after,omitzero"`
+	// (ADR-0014, rule 5). Retry: a version that failed is installed again
+	// no earlier than this; zero until the clock is trusted to compute it.
+	Failures map[string]int       `json:"failures,omitempty"`
+	Retry    map[string]time.Time `json:"retry,omitempty"`
 	// Baseline is what the device had just before the activation, and
 	// TrialSeconds how long its trial may wait for Castmill or the screens,
 	// counted from boot (ADR-0014, rules 2 and 4); both written by the
@@ -124,8 +124,9 @@ type Baseline struct {
 const maxFailures = 3
 
 // Fail records a failed trial of the current version (ADR-0014, rule 5): it
-// is retried no earlier than retryAfter, and rejected for good at the third
-// failure. It reports whether the version was rejected.
+// is retried no earlier than retryAfter (zero: computed once the clock is
+// trusted), and rejected for good at the third failure. It reports whether
+// the version was rejected.
 func (u *Update) Fail(reason string, retryAfter time.Time) (rejected bool) {
 	if u.Failures == nil {
 		u.Failures = map[string]int{}
@@ -133,11 +134,15 @@ func (u *Update) Fail(reason string, retryAfter time.Time) (rejected bool) {
 	u.Failures[u.Version]++
 	if u.Failures[u.Version] >= maxFailures {
 		u.Reject(fmt.Sprintf("%s (failed trial %d of %d)", reason, u.Failures[u.Version], maxFailures))
+		delete(u.Retry, u.Version)
 		return true
 	}
 	u.State, u.LastError, u.Reported = api.UpdateRolledBack, fmt.Sprintf("%s (failed trial %d of %d; tried again later)",
 		reason, u.Failures[u.Version], maxFailures), false
-	u.RetryAfter = retryAfter
+	if u.Retry == nil {
+		u.Retry = map[string]time.Time{}
+	}
+	u.Retry[u.Version] = retryAfter
 	return false
 }
 

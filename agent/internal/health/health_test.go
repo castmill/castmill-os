@@ -470,3 +470,17 @@ func TestTrialWithDisplaysInScheduledStandby(t *testing.T) {
 		t.Fatalf("screens in doubt at the end of the trial: %+v %v", out, err)
 	}
 }
+
+// Two cards with a connector of the same name: two screens, not one.
+func TestTrialCountsScreensPerConnector(t *testing.T) {
+	e := newEnv(t)
+	write(t, filepath.Join(e.root, "sys/class/drm/card1-Virtual-1/status"), "connected\n")
+	if b := MeasureBaseline(e.root); b.Connected != 2 || b.Cards != 2 {
+		t.Fatalf("baseline %+v", b)
+	}
+	e.trialWith("B", &state.Baseline{Wired: 1, WiredLink: 1, Cards: 2, Connected: 2}, 12*time.Hour)
+	write(t, filepath.Join(e.root, "sys/class/net/eth0/device/uevent"), "")
+	write(t, filepath.Join(e.root, "sys/class/drm/card1-Virtual-1/status"), "disconnected\n")
+	e.uptime(time.Hour)
+	e.waits(t) // one of the two screens is gone: wait, don't commit
+}
