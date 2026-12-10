@@ -62,7 +62,8 @@ Fixes to the update path, then the first update on real hardware.
 - [ ] A release that breaks the network adapter is rolled back, not committed
 - [ ] The trial boot has a deadline that doesn't depend on the release under test
 - [ ] No downgrade below a floor; the agent checks the size and SHA-256 Castmill sends with a target
-- [ ] GRUB: the initial `grubenv` is on the boot partition and a missing or damaged one is repaired; a slot whose kernel can't be loaded falls back to the other slot; early power cuts don't use up the boot counter for good
+- [x] GRUB: the initial `grubenv` is on the boot partition; a slot whose kernel can't be loaded falls back to the other slot, also with a damaged `grubenv`; a kernel that doesn't find its root partition restarts; `grub.cfg` loads per-slot files for dm-verity ([ADR-0011](../adr/0011-dm-verity.md))
+- [ ] The agent repairs a damaged `grubenv`, and notices when GRUB skips the committed slot (early power cuts, a kernel that failed to load) instead of running the older version silently
 - [ ] On the Intel mini PC: an update from the dashboard end to end, a deliberately broken release (rollback), a power cut during installation, the firewall as a built image (also behind a proxy and on IPv6), a full pass on video walls
 
 ### 2. The final boot layout
