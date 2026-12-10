@@ -84,7 +84,7 @@ Castmill OS recovers from problems in layers, from the cheapest fix to the most 
 
 - Read-only system image; updates are signed RAUC bundles.
 - No inbound ports: the firewall drops everything that the device didn't start. SSH exists only on development images.
-- Outgoing connections are limited to the web (TCP 80 and 443, UDP 443), DNS, NTP, DHCP and ping, and nothing else goes to the local network except to a proxy set in `castmill.conf`. This is on `main` and not in a release yet; it is tested in the VM, not on real hardware. See [Network requirements](../operate/network.md).
+- Outgoing connections are limited to the web (TCP 80 and 443, UDP 443), DNS, NTP, DHCP and ping, and nothing else goes to the local network except to a proxy set in `castmill.conf`. This is in releases since 0.6.0; it is tested in the VM, not on real hardware. See [Network requirements](../operate/network.md).
 - The agent and the players run as their own users (`agent`, `player`) with systemd sandboxing; the health check, provisioning, data setup and firewall services run as root. polkit lets the agent reboot, restart the display session and the players, and set up Wi-Fi, and nothing else.
 - The kiosk shell runs with context isolation and the Chromium sandbox, no Node.js in pages, a navigation allowlist and permissions denied by default.
 

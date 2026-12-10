@@ -19,10 +19,10 @@ cd castmill-os
 
 ## 2. Download the image
 
-Get the image of a release (0.5.2 is the latest):
+Get the image of a release. Take the newest from the [releases page](https://github.com/castmill/castmill-os/releases); this guide uses 0.6.0:
 
 ```sh
-scripts/run-vm.sh fetch v0.5.2
+scripts/run-vm.sh fetch v0.6.0
 ```
 
 Or the newest image built on demand by the `build` workflow, if one is still available (build artifacts expire):
@@ -52,7 +52,7 @@ A QEMU window opens with **two virtual screens**, and the serial console stays i
      / | | \    \___/\__,_/____/\__/_/ /_/ /_/_/_/_/   \____//____/
       /___\
 
-     Castmill OS 0.5.2 - genericarm64 - slot A - DEVELOPMENT IMAGE
+     Castmill OS 0.6.0 - genericarm64 - slot A - DEVELOPMENT IMAGE
    ```
 
 2. Castmill's **pairing screen** ("Register Your Device") on each virtual screen, with a registration code and a QR code. Switch between the two screens in QEMU's **View** menu.

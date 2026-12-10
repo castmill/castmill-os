@@ -35,7 +35,7 @@ scripts/run-vm.sh fetch 1234567890
 
 # ...or of a release, 0.5.0 or later (it installs only production-signed
 # updates: the bundles of releases)
-scripts/run-vm.sh fetch v0.5.2
+scripts/run-vm.sh fetch v0.6.0
 
 # Boot it
 scripts/run-vm.sh run

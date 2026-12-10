@@ -52,8 +52,8 @@ A device can override the policy, including "update now". Its page shows the sta
 **On the device.** On development images, which have a root shell over SSH, an update can be requested locally:
 
 ```sh
-castmill-agent update https://example.com/castmill-os-bundle-genericx86-64.raucb 0.5.2
-castmill-agent update --now https://example.com/castmill-os-bundle-genericx86-64.raucb 0.5.2
+castmill-agent update https://example.com/castmill-os-bundle-genericx86-64.raucb 0.6.0
+castmill-agent update --now https://example.com/castmill-os-bundle-genericx86-64.raucb 0.6.0
 castmill-agent status
 ```
 

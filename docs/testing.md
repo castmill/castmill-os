@@ -20,11 +20,11 @@ Native features on Castmill OS need the `CastmillOSMachine` support in Castmill'
 Requirements: an Apple Silicon Mac (or arm64 Linux), `brew install qemu zstd gh`, and a clone of this repository.
 
 ```sh
-gh release download v0.5.2 -R castmill/castmill-os -p '*genericarm64*' -D .vm/download
+gh release download v0.6.0 -R castmill/castmill-os -p '*genericarm64*' -D .vm/download
 scripts/run-vm.sh run .vm/download/castmill-os-image-genericarm64.rootfs.wic.zst
 ```
 
-Use the newest release instead of `v0.5.2` if there is one. The VM image of a release is a development image (root login, SSH) that trusts the production keyring, so it installs release bundles.
+Use the newest release instead of `v0.6.0` if there is one. The VM image of a release is a development image (root login, SSH) that trusts the production keyring, so it installs release bundles.
 
 A QEMU window opens (the VM has two virtual screens) and the serial console stays in your terminal. You should see the Castmill OS logo in the console, then Castmill's pairing screen. `scripts/run-vm.sh reset` starts again from a fresh, unpaired device.
 
@@ -61,7 +61,7 @@ A mark means the check applies to that target, not that it has passed. What has 
 | [Video walls](operate/video-walls.md): 2×2, 2×1 next to independent screens, a cell unplugged and replugged | ✓ | ✓ | – |
 | Clock without NTP (UDP 123 blocked): the device sets it from Castmill and connects | ✓ | ✓ | ✓ |
 | Power cut during boot: the device comes back | ✓ | ✓ | ✓ |
-| Firewall on production images built from `main` (not in 0.5.2 or any earlier release): content from the web plays; a server on the local network, or on a port other than 80 and 443, is refused ([network requirements](operate/network.md)) | – | ✓ | ✓ |
+| Firewall (production images since 0.6.0): content from the web plays; a server on the local network, or on a port other than 80 and 443, is refused ([network requirements](operate/network.md)) | – | ✓ | ✓ |
 | Update and rollback ([development guide](development.md#test-an-update-and-a-rollback)) | ✓ | ✓ | – |
 | Dashboard: an OS update with its progress on the device page* ([Updates](operate/updates.md)) | ✓ | ✓ | – |
 | Dashboard: the PC's outputs in the Screens tab; a video wall created from it* | ✓ | ✓ | – |

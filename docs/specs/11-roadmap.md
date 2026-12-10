@@ -1,6 +1,6 @@
 # 11 — Roadmap
 
-Status: v0.5.2 released · Updated 2026-12-09 · No dates: each stage is done when its items are done.
+Status: v0.6.0 released · Updated 2026-12-10 · No dates: each stage is done when its items are done.
 
 Castmill OS moves to 1.0 in stages. Releases are numbered automatically from the commits on `main`, so a stage is not a version number: it is a list of work, and the release that completes it gets whatever number comes next. Each release is a GitHub pre-release that can be installed and tested. What exists today, requirement by requirement, is in the [implementation status](../implementation-status.md).
 
@@ -45,7 +45,7 @@ Castmill OS moves to 1.0 in stages. Releases are numbered automatically from the
 - [x] Status page stays on screen while Castmill can't be reached; the player starts within seconds of the network coming up; Wi-Fi from `castmill.conf` with special characters
 - [x] On an Intel mini PC with four HDMI outputs: installer, boot from the internal disk, Wi-Fi on site, pairing, playback, several players on one PC, walls from the dashboard
 
-**On `main`, in the next release**
+**v0.6**
 
 - [x] Outbound firewall: only what a player needs gets out, and nothing to the local network ([Network](../operate/network.md))
 

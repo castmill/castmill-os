@@ -3,7 +3,7 @@
 A Castmill OS device only makes outgoing connections, and only the ones a signage player needs. Its firewall refuses everything else, in both directions. This page lists what the device connects to, for venues that restrict their network.
 
 ::: info Releases
-These outgoing rules are on `main` and come with the next release. Releases up to v0.5.2 refuse every incoming connection but allow every outgoing one. The new rules are not verified on hardware yet, and neither are IPv6 and a proxy.
+These outgoing rules are in releases since 0.6.0. Earlier releases refuse every incoming connection but allow every outgoing one. The new rules are not verified on hardware yet, and neither are IPv6 and a proxy.
 :::
 
 ## What the device connects to
