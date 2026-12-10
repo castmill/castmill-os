@@ -19,7 +19,7 @@ That gets four things wrong for devices that update themselves at night, unatten
 
 Five rules. Each is one sentence an operator can follow from the device's report.
 
-**1. An update is activated only when Castmill answered in the last 10 minutes.** Otherwise activation waits for a later moment in the maintenance window, or the next night. "Answered" means any HTTP response over a verified TLS connection, a server error included: the device reached Castmill, so its network path works. With "Update now" Castmill has just sent the command, so the rule passes.
+**1. An update is activated only when Castmill answered in the last 10 minutes.** Otherwise activation waits for a later moment in the maintenance window, or the next night. "Answered" means any HTTP response over a verified TLS connection, a server error included: the device reached Castmill, so its network path works. The check is made right before activating, also under "Update now": installing can take longer than 10 minutes or span a reboot.
 
 **2. Just before activating, the running version records what the device has:** the network adapters of each kind (wired, Wi-Fi) and how many have a link, the graphics cards with screen connectors, and the connected screens. The new version is judged against that record (the baseline), not against an ideal device.
 
@@ -29,13 +29,15 @@ Five rules. Each is one sentence an operator can follow from the device's report
 - fewer graphics cards with connectors than in the baseline;
 - while Castmill isn't reached: fewer network adapters than in the baseline.
 
-**4. When the only problem is that Castmill can't be reached, or that fewer screens are connected than in the baseline, the trial waits instead.** It commits as soon as every check passes. If it still can't decide at the start of the first maintenance window at least 12 hours after activation (24 hours after activation without a window), it ends: kept if Castmill was reached and only the screens were in doubt, rolled back otherwise. A release that broke only its own path to Castmill (TLS, the proxy, the firmware of the only link) is therefore back on the previous version by the next night.
+**4. When the only problem is that Castmill can't be reached, or that fewer screens are connected than in the baseline, the trial waits instead.** It commits as soon as every check passes. If it still can't decide at the start of the first maintenance window at least 12 hours after activation (24 hours after activation without a window), it ends: kept if Castmill was reached and only the screens were in doubt, rolled back otherwise. A release that broke only its own path to Castmill (TLS, the proxy, the firmware of the only link) is therefore back on the previous version at a maintenance window: after about 24 hours when it was activated in a daily window, and up to about 36 hours after an "Update now" during the day (12 hours, then the wait for the next window).
 
 **5. A rollback doesn't ban the version at once.** The version is tried again at the next maintenance window, also under "Update now", and banned on that device after its third failed trial. A release rejected by the boot-loop guard after it was committed (ADR-0011, decision 6) is banned at once, as today.
 
-A guard outside the new release backs rules 3 and 4. `castmill-trial-guard.timer` runs a short shell script as root every 2 minutes. During a trial (the update state is "activating", its target is the booted slot, and nothing committed it), it marks the slot bad and reboots when the health check hasn't reported in 5 minutes, or hasn't started 20 minutes after boot, or when the system has been up for 36 hours. It uses only `sh`, `/proc`, `rauc` and `systemctl`, and only uptime, never the wall clock, which Castmill can correct.
+A guard outside the agent backs rules 3 and 4. `castmill-trial-guard.timer` runs a short shell script as root every 2 minutes. During a trial (the update state is "activating", or "installed" when power was cut between the activation and saving it, its target is the booted slot, and nothing committed it), it marks the slot bad and reboots when the health check hasn't reported in 5 minutes, or hasn't started 20 minutes after boot, or when the system has been up for 36 hours. It uses only `sh`, `grep`, `sed`, `/proc`, `rauc` and `systemctl`, and only uptime, never the wall clock, which Castmill can correct.
 
-The 10 minutes of rule 3 count from boot and from when each check started failing, not from the health check's start.
+The guard is part of the release under trial, like everything on its slot: it is independent of the agent, not of the slot. It covers the case it is for, a new agent or health check that fails or hangs, with the slot's simplest tools. A slot broken below that (the kernel, systemd, the shell) doesn't get far enough to run either: a kernel panic reboots (`panic=10`), the hardware watchdog resets a hang where the PC has one, and GRUB's boot counting or the Pi's one-time tryboot then returns to the previous slot. A deadline that doesn't depend on the slot at all would have to live in the boot firmware or an initramfs, which this ADR doesn't add.
+
+The 10 minutes of rule 3 count from when each check started failing in this boot, not from the health check's start: the failure times are kept in `/run` across restarts of the check, so a check that restarts can't postpone a rollback.
 
 ## Alternatives considered
 
@@ -47,10 +49,10 @@ The 10 minutes of rule 3 count from boot and from when each check started failin
 ## Consequences
 
 - A good release survives a night-time outage of Castmill, the internet or the screens. A release that breaks the network, the GPU or the player still rolls back, within 10 minutes when the evidence is on the device and by the next night when it isn't.
-- A release that can't reach Castmill because of itself stays out of contact for up to about 24 hours (activation at the start of a window, rollback at the start of the next one more than 12 hours later).
+- A release that can't reach Castmill because of itself stays out of contact for up to about 24 hours when it was activated in a daily window, and up to about 36 hours after an "Update now" during the day.
 - One spurious failure (a power cut during the trial, a reboot at the wrong moment) costs a retry, not the version.
-- The first update from a release without this ADR is judged by that release's rules; the guard and the cap apply from the update after.
-- Code: the baseline and the classes of checks in `agent/internal/health`, the activation rule and the retry count in `agent/internal/updater`, the probe's "answered" in `agent/internal/agent`, and `castmill-trial-guard` with its timer in `castmill-agent`. About 150 lines, no new dependencies.
+- The first update from a release without this ADR: the trial runs the new release's health check and guard (they come with the slot being tried), but the previous release activated it, so there is no baseline and no trial length. The new check then keeps today's screen rule as a wait check, skips the hardware check and waits up to 24 hours. A rollback is recorded by the previous release's agent, which still rejects the version at once; the retries of rule 5 apply from the release after.
+- Code: the baseline and the classes of checks in `agent/internal/health`, the activation rule and the retry count in `agent/internal/updater`, the probe's "answered" in `agent/internal/agent`, and `castmill-trial-guard` with its timer in `castmill-agent`. No new dependencies.
 - Testing: unit tests for each rule and the scenarios below; in the VM: a trial with the network cut (waits, then commits when it returns), a release without the network adapter's driver (rolls back), and a health check that never starts (the guard rolls back).
 
 | Scenario during the trial | Outcome |
