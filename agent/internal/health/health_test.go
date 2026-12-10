@@ -355,7 +355,10 @@ func TestTrialEndKeepsOnlyWhenScreensAloneAreInDoubt(t *testing.T) {
 	write(t, filepath.Join(e.root, "sys/class/net/eth0/device/uevent"), "")
 	e.uptime(13 * time.Hour)
 	e.sd.states["castmill-session.service"] = "activating" // failing, not for 10 minutes yet
-	e.waits(t)
+	out, _ := e.check.Run(context.Background(), false)
+	if out == nil || !out.NeedReboot || out.Report.Committed {
+		t.Fatalf("a failing check at the end of the trial must roll back: %+v", out)
+	}
 }
 
 // require_output = false: no screen check, with a baseline too.

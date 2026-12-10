@@ -494,7 +494,15 @@ func (u *Updater) maybeActivate(ctx context.Context) error {
 		b := u.Baseline()
 		base = &b
 	}
-	u.set(func(s *state.Update) { s.Baseline, s.TrialSeconds = base, int64(trialFor/time.Second) })
+	// Saved before the activation: the new slot's trial needs them.
+	next := u.get()
+	next.Baseline, next.TrialSeconds = base, int64(trialFor/time.Second)
+	if err := state.SaveUpdate(u.StatePath, next); err != nil {
+		return fmt.Errorf("saving the trial's baseline: %w", err)
+	}
+	u.mu.Lock()
+	u.st = next
+	u.mu.Unlock()
 	u.Log.Info("activating update", "version", cur.Version, "reason", dec.Reason, "trial", trialFor)
 	// No deadline: if RAUC switched slots but the answer was given up on,
 	// the state would say "installed" with the new slot about to boot.

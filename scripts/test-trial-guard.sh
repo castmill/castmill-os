@@ -15,11 +15,15 @@ for c in rauc systemctl reboot sleep; do
     printf '#!/bin/sh\necho "%s $*" >> "%s/calls"\n' "$c" "$T" > "$T/bin/$c"
     chmod +x "$T/bin/$c"
 done
+# sleep waits a little, as the real one does, so a fake RAUC gets to run
+# while the guard waits for it.
+REAL_SLEEP=$(PATH="/bin:/usr/bin" command -v sleep)
+printf '#!/bin/sh\necho "sleep $*" >> "%s/calls"\nexec %s 0.05\n' "$T" "$REAL_SLEEP" > "$T/bin/sleep"
 # castmill-data-setup.service has finished (is-active fails).
 printf '#!/bin/sh\necho "systemctl $*" >> "%s/calls"\n[ "$2" = is-active ] && exit 3\nexit 0\n' "$T" > "$T/bin/systemctl"
 PATH="$T/bin:$PATH"
 
-fail() { echo "FAIL: $*"; exit 1; }
+fail() { echo "FAIL: $*"; [ -f "$T/calls" ] && cat "$T/calls"; exit 1; }
 
 # setup STATE TARGET BOOTED UPTIME [HEARTBEAT|-] [COMMITTED_SLOT|-]
 setup() {
@@ -34,7 +38,7 @@ setup() {
     echo "$4.17 12.00" > "$R/proc/uptime"
     [ "${5:--}" = - ] || echo "$5" > "$R/run/castmill-health/alive"
     if [ "${6:--}" != - ]; then
-        printf '{\n  "slot": "%s",\n  "result": "pass",\n  "committed": true\n}\n' "$6" \
+        printf '{\n  "slot": "%s",\n  "version": "%s",\n  "result": "pass",\n  "committed": true\n}\n' "$6" "${7:-1.2.3}" \
             > "$R/data/log/castmill/health.json"
     fi
 }
@@ -52,6 +56,8 @@ setup activating B B 5000 4600;      sh "$GUARD" >/dev/null; acted || fail "a si
 setup activating B B 5000 garbage;   sh "$GUARD" >/dev/null; acted || fail "a damaged heartbeat was trusted"
 setup activating B B 5000 4600 B;    sh "$GUARD" >/dev/null; quiet || fail "acted on a committed slot"
 setup activating B B 5000 4600 A;    sh "$GUARD" >/dev/null; acted || fail "another slot's commit counted"
+setup activating B B 5000 4600 B 1.0.0; sh "$GUARD" >/dev/null; acted || fail "an older version's commit counted"
+setup activating B B 5000 4600 B v1.2.3; sh "$GUARD" >/dev/null; quiet || fail "a leading v made the versions differ"
 setup activating B B 130000 129990;  sh "$GUARD" >/dev/null; acted || fail "36 hours undecided was kept"
 # Activated, but power was cut before "activating" was saved.
 setup installed B B 1300;            sh "$GUARD" >/dev/null; acted || fail "an installed update on its trial was ignored"
@@ -84,7 +90,6 @@ printf '#!/bin/sh\necho "systemctl $*" >> "%s/calls"\n[ "$2" = is-active ] && ex
 setup activating B B 1300
 # The guard's own sleep returns at once; RAUC's is real.
 printf '#!/bin/sh\n:\n' > "$T/bin/sleep"
-REAL_SLEEP=$(PATH="/bin:/usr/bin" command -v sleep)
 printf '#!/bin/sh\necho "rauc $*" >> "%s/calls"\nexec %s 30\n' "$T" "$REAL_SLEEP" > "$T/bin/rauc"
 start=$(date +%s)
 sh "$GUARD" >/dev/null

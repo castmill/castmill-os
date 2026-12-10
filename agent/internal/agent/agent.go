@@ -384,7 +384,21 @@ func (a *Agent) probe(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	resp, err := a.http.Do(req)
+	// A redirect is an answer too (ADR-0014, rule 1): an unreachable target
+	// mustn't hide that Castmill answered.
+	client := *a.http
+	redirected := false
+	client.CheckRedirect = func(_ *http.Request, via []*http.Request) error {
+		redirected = true
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+	resp, err := client.Do(req)
+	if err != nil && redirected {
+		return &backendAnswerError{err: err}
+	}
 	if err != nil {
 		var cie x509.CertificateInvalidError
 		if errors.As(err, &cie) && cie.Reason == x509.Expired && !system.TimeTrusted(a.Cfg.Paths.RunDir) {
@@ -412,15 +426,24 @@ func (a *Agent) probe(ctx context.Context) error {
 		}
 	}
 	if resp.StatusCode >= 500 {
-		return &backendAnswerError{resp.StatusCode}
+		return &backendAnswerError{status: resp.StatusCode}
 	}
 	return nil
 }
 
-// backendAnswerError: the backend answered, with a server error.
-type backendAnswerError struct{ status int }
+// backendAnswerError: the backend answered, with a server error or a
+// redirect that then failed.
+type backendAnswerError struct {
+	status int
+	err    error
+}
 
-func (e *backendAnswerError) Error() string { return fmt.Sprintf("backend answered HTTP %d", e.status) }
+func (e *backendAnswerError) Error() string {
+	if e.err != nil {
+		return "backend redirected, then: " + e.err.Error()
+	}
+	return fmt.Sprintf("backend answered HTTP %d", e.status)
+}
 
 // reachable reports whether Castmill answered in the last 10 minutes: an
 // update is activated only then (ADR-0014, rule 1).

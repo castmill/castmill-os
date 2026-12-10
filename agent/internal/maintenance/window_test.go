@@ -122,6 +122,14 @@ func TestNextStart(t *testing.T) {
 			t.Errorf("NextStart(%v, %s) = %s, want %s", c.ws, c.after, got, c.want)
 		}
 	}
+	// "24:00" on Sundays is Monday 00:00 (2026-12-13 is a Sunday), not Sunday's.
+	sun24 := []api.Window{{Days: []string{"sun"}, Start: "24:00", End: "02:00"}}
+	if got := NextStart(sun24, madrid, at("2026-12-13 00:00")); !got.Equal(at("2026-12-14 00:00")) {
+		t.Errorf("Sunday 24:00 from Sunday midnight: %s", got)
+	}
+	if got := NextStart(sun24, madrid, at("2026-12-14 00:00")); !got.Equal(at("2026-12-14 00:00")) {
+		t.Errorf("Sunday 24:00 from Monday midnight: %s", got)
+	}
 	if got := NextStart([]api.Window{{Start: "bad", End: "x"}}, madrid, at("2026-12-10 15:00")); !got.IsZero() {
 		t.Errorf("invalid windows: %s", got)
 	}

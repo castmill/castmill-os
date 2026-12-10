@@ -148,24 +148,24 @@ func NextStart(ws []api.Window, loc *time.Location, t time.Time) time.Time {
 		loc = time.UTC
 	}
 	lt := t.In(loc)
-	for day := 0; day <= 8; day++ {
-		var best time.Time
+	var best time.Time
+	// From the day before: a "24:00" start belongs to its own day (Days)
+	// but falls at midnight of the next.
+	for day := -1; day <= 8; day++ {
+		d := time.Date(lt.Year(), lt.Month(), lt.Day()+day, 12, 0, 0, 0, loc)
 		for _, w := range ws {
 			s, err := parseClock(w.Start)
-			if err != nil {
+			if err != nil || !dayOK(w, d.Weekday()) {
 				continue
 			}
-			st := time.Date(lt.Year(), lt.Month(), lt.Day()+day, s/60, s%60, 0, 0, loc)
-			if st.Before(lt) || !dayOK(w, st.Weekday()) {
+			st := time.Date(d.Year(), d.Month(), d.Day(), s/60, s%60, 0, 0, loc)
+			if st.Before(lt) {
 				continue
 			}
 			if best.IsZero() || st.Before(best) {
 				best = st
 			}
 		}
-		if !best.IsZero() {
-			return best
-		}
 	}
-	return time.Time{}
+	return best
 }

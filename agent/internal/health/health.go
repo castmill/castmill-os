@@ -384,8 +384,11 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 				if c.commit(ctx, &rep, booted.Bootname) {
 					return &Outcome{Report: rep}, c.save(rep, false)
 				}
-			} else if len(failing) == len(waiting) && len(waiting) > 0 {
-				c.Log.Error("trial ended undecided", "waiting for", waiting)
+			} else if len(failing) > 0 {
+				// Anything else still failing at the end: roll back
+				// (ADR-0014, rule 4), also a check that never failed for
+				// the whole timeout in a row.
+				c.Log.Error("trial ended undecided", "failing", failing)
 				break
 			}
 		}

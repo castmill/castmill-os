@@ -39,8 +39,12 @@ grep -Eq '"state": *"(activating|installed)"' "$UPDATE" || exit 0
 target=$(sed -n 's/.*"target_slot": *"\([A-Za-z0-9]*\)".*/\1/p' "$UPDATE")
 booted=$(sed -n 's/.*rauc\.slot=\([A-Za-z0-9]*\).*/\1/p' "$R/proc/cmdline")
 [ -n "$target" ] && [ "$target" = "$booted" ] || exit 0
+# Committed by the health check: the report names this slot and this
+# version (a report from an older version on the same slot doesn't count).
+version() { sed -n 's/^ *"version": *"v\{0,1\}\([^"]*\)".*/\1/p' "$1" | head -n 1; }
 if [ -f "$HEALTH" ] && grep -q '"committed": *true' "$HEALTH" &&
-    grep -q "\"slot\": *\"$booted\"" "$HEALTH"; then
+    grep -q "\"slot\": *\"$booted\"" "$HEALTH" &&
+    [ "$(version "$HEALTH")" = "$(version "$UPDATE")" ]; then
     exit 0
 fi
 

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -727,5 +728,27 @@ func TestRetryTimeSurvivesClockAndOtherVersions(t *testing.T) {
 	step(t, u)
 	if h.dev.installs != 3 {
 		t.Fatalf("v-bad not retried in the next window: installs %d", h.dev.installs)
+	}
+}
+
+// The baseline must be saved before the slot is activated: without it the
+// new slot's trial would run without its rules.
+func TestNoActivationWithoutSavingTheBaseline(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "00:00", End: "00:00"}}
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u"})
+	step(t, u)
+	if u.Status().State != api.UpdateInstalled {
+		t.Fatalf("%+v", u.Status())
+	}
+	blocked := filepath.Join(h.dir, "blocked")
+	os.WriteFile(blocked, nil, 0o644) // a file where the directory should be
+	u.StatePath = filepath.Join(blocked, "update.json")
+	if err := u.Step(context.Background()); err == nil {
+		t.Fatal("activated without saving the baseline")
+	}
+	if h.dev.reboots != 0 || slices.Contains(h.dev.marks, "active:other") {
+		t.Fatalf("activated: marks %v, reboots %d", h.dev.marks, h.dev.reboots)
 	}
 }
