@@ -867,3 +867,29 @@ func TestSavedSpellingsAreCanonical(t *testing.T) {
 		t.Fatalf("%+v", st)
 	}
 }
+
+func TestBeforeInstallFailureKeepsTheTargetProtected(t *testing.T) {
+	h := newHarness(t)
+	u := h.boot()
+	calls := 0
+	u.BeforeInstall = func(context.Context) error {
+		calls++
+		if calls == 1 {
+			return errors.New("RAUC is busy")
+		}
+		return nil
+	}
+	u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u"})
+	if err := u.Step(context.Background()); err == nil {
+		t.Fatal("expected error")
+	}
+	// Failed keeps the target slot in the update's hands (health.updateTarget).
+	if s := u.Status(); s.State != api.UpdateFailed || h.dev.installs != 0 {
+		t.Fatalf("%+v, installs %d", s, h.dev.installs)
+	}
+	h.now = h.now.Add(2 * time.Minute)
+	step(t, u)
+	if h.dev.installs != 1 {
+		t.Fatalf("not retried: installs %d", h.dev.installs)
+	}
+}

@@ -12,7 +12,7 @@ Each layer handles what the one above it can't:
 |---|---|---|---|
 | 1 | Player shows a blank or frozen screen, or content fails | Player heartbeat + "frame rendered" signal to the agent | Reload the window → restart the player |
 | 2 | Player or compositor process crashes | systemd | `Restart=always` with back-off |
-| 3 | Repeated crash loop | systemd `StartLimit*` | Restart the whole graphics session → reboot |
+| 3 | Repeated crash loop | systemd `StartLimit*`, `castmill-session-failed` | Restart the whole graphics session → reboot; after 3 such reboots in a row soon after boot on the same slot, stop rebooting and say so on the console (a session that can't start on this hardware at all) |
 | 4 | Kernel or system hang | Hardware watchdog (`RuntimeWatchdogSec`) | Hard reset |
 | 5 | New OS version doesn't boot | Bootloader boot counter | Fall back to the previous slot |
 | 6 | New OS version boots but is broken | `castmill-health` fails | `mark-bad` → reboot into the previous slot |
@@ -37,7 +37,7 @@ A slot is committed as soon as all of these pass:
 - [ ] as many screens connected as in the baseline (or in scheduled standby)
 - [ ] Castmill answered (any HTTP answer, a server error included)
 
-Any of the first five failing for 10 minutes in a row proves the new version at fault: roll back. The last two only make the trial wait: it ends at the start of the first maintenance window at least 12 hours after the activation (24 hours without a window, 30 hours at most), committed if Castmill was reached and only the screens were in doubt, rolled back otherwise. Times count from boot, not from the wall clock. `castmill-trial-guard` (a timer outside the new version) rolls back a trial whose health check stops reporting for 5 minutes, hasn't started 20 minutes after boot, or runs past 36 hours.
+Any of the first five failing for 10 minutes in a row proves the new version at fault: roll back. The last two only make the trial wait: it ends at the start of the first maintenance window at least 12 hours after the activation (24 hours without a window, 30 hours at most), committed if Castmill was reached and only the screens were in doubt, rolled back otherwise. Times count from boot, not from the wall clock. `castmill-trial-guard` (a timer independent of the agent, on the new slot like everything else: [ADR-0014](../adr/0014-trial-boot-verdicts.md)) rolls back a trial whose health check stops reporting for 5 minutes, hasn't started 20 minutes after boot, or runs past 36 hours.
 
 On failure: record the reason in `/data/log`, run `rauc status mark-bad`, reboot. The version is tried again from the next maintenance window and rejected on that device at its third failed trial. After rollback, the agent reports the reason to the backend. The rollout halt threshold that would count it is *planned* ([03](03-updates.md#rollout-model-planned)).
 

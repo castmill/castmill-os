@@ -23,6 +23,8 @@ SRC_URI = " \
     file://castmill-provision.service \
     file://castmill-firewall-proxy.service \
     file://castmill-firewall-proxy.path \
+    file://castmill-proxy-env.service \
+    file://castmill-proxy-env.path \
     file://castmill-firewall-onlink.service \
     file://castmill-firewall-onlink.timer \
     file://castmill-firewall-dispatcher \
@@ -72,6 +74,7 @@ do_install() {
     for u in castmill-agent.service castmill-health.service castmill-health-report.service \
              castmill-health-report.timer castmill-provision.service castmill-usb-provision@.service \
              castmill-firewall-proxy.service castmill-firewall-proxy.path \
+             castmill-proxy-env.service castmill-proxy-env.path \
              castmill-firewall-onlink.service castmill-firewall-onlink.timer \
              castmill-trial-guard.service castmill-trial-guard.timer; do
         install -m 0644 ${UNPACKDIR}/$u ${D}${systemd_system_unitdir}/
@@ -100,7 +103,7 @@ do_install[vardeps] += "CASTMILL_BACKEND_URL CASTMILL_BACKEND_CA CASTMILL_DEV_IM
 
 SYSTEMD_SERVICE:${PN} = "castmill-agent.service castmill-health.service castmill-health-report.timer castmill-provision.service \
     castmill-firewall-proxy.service castmill-firewall-proxy.path castmill-firewall-onlink.timer \
-    castmill-trial-guard.timer"
+    castmill-proxy-env.service castmill-proxy-env.path castmill-trial-guard.timer"
 # castmill-health-report.service is started by its timer, not enabled itself.
 FILES:${PN} += "${systemd_system_unitdir} ${nonarch_base_libdir}/udev/rules.d ${nonarch_libdir}/modules-load.d \
     ${sysconfdir}/NetworkManager/dispatcher.d"

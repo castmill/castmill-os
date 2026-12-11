@@ -12,6 +12,8 @@
 //	castmill-agent firewall-proxy
 //	                           allow the proxy of castmill.conf in the firewall
 //	                           (castmill-firewall-proxy.service, root)
+//	castmill-agent proxy-env   write the checked proxy settings the agent, the
+//	                           players and RAUC load (castmill-proxy-env.service, root)
 //	castmill-agent provision-usb /dev/PARTITION
 //	                           apply castmill.conf from a USB stick while offline
 //	                           (castmill-usb-provision@.service, root, started by udev)
@@ -106,6 +108,8 @@ func main() {
 		err = runProvision(cfg, log)
 	case "firewall-proxy":
 		err = firewallProxy(cfg)
+	case "proxy-env":
+		err = proxyEnv(cfg)
 	case "firewall-onlink":
 		err = firewallOnLink()
 	case "provision-usb":
@@ -165,7 +169,7 @@ func fatal(log *slog.Logger, err error) {
 }
 
 func run(ctx context.Context, cfg *config.Agent, log *slog.Logger) error {
-	a := &agent.Agent{Cfg: cfg, Log: log}
+	a := &agent.Agent{Cfg: cfg, Log: log, ProxyEnvPath: provision.RunProxyEnv, RAUCProxyEnvPath: provision.RAUCProxyEnv}
 	if r, err := rauc.Connect(); err != nil {
 		log.Warn("RAUC not available; updates disabled", "err", err)
 	} else {
@@ -331,6 +335,21 @@ func firewallProxy(cfg *config.Agent) error {
 		return fmt.Errorf("nft: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// proxyEnv writes the environment file of the agent, the players and RAUC
+// from the proxy settings castmill.conf left on data, keeping only checked
+// proxy variables (provision.SafeProxyEnv). Without settings the file is
+// empty. Run as root by castmill-proxy-env.service: at boot after
+// provisioning, and whenever the settings change.
+func proxyEnv(cfg *config.Agent) error {
+	p := provisionPaths(cfg, nil)
+	b, err := os.ReadFile(p.ProxyEnv)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	env := provision.SafeProxyEnv(string(b), filepath.Join(p.ConfigDir, "proxy-ca.pem"))
+	return config.WriteFileAtomic(provision.RunProxyEnv, []byte(env), 0o644)
 }
 
 // wifiCountryConf: the cfg80211 option, linked from

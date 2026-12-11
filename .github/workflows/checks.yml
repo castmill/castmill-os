@@ -38,6 +38,7 @@ jobs:
             layers/meta-castmill/recipes-castmill/castmill-base/files/castmill-banner \
             layers/meta-castmill/recipes-castmill/castmill-session/files/castmill-session \
             layers/meta-castmill/recipes-castmill/castmill-session/files/castmill-outputs \
+            layers/meta-castmill/recipes-castmill/castmill-session/files/castmill-session-failed \
             layers/meta-castmill/recipes-castmill/castmill-player/files/castmill-player \
             layers/meta-castmill/recipes-castmill/castmill-installer/files/castmill-install \
             layers/meta-castmill/recipes-castmill/castmill-agent/files/castmill-trial-guard \
@@ -47,6 +48,8 @@ jobs:
         run: sh scripts/test-tryboot.sh
       - name: Trial guard
         run: sh scripts/test-trial-guard.sh
+      - name: Display session failures
+        run: sh scripts/test-session-failed.sh
       - name: Release manifest
         run: python3 scripts/test-release-manifest.py
       - name: Next release version

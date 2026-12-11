@@ -26,7 +26,7 @@ A/B updates are built for **Intel x86-64** devices, the **virtual machine** and 
 5. **Health check.** `castmill-health` commits the new slot as soon as the system services run, `data` is mounted, every connected screen renders frames, nothing the device had before is missing and Castmill answers ([ADR-0014](../adr/0014-trial-boot-verdicts.md)):
    - **Rolled back after 10 minutes** of evidence on the device: a system service down, a screen without frames, a graphics card missing, or a network adapter missing while Castmill can't be reached.
    - **Waiting** when the only problem is that Castmill can't be reached (the internet connection, DNS, a proxy, Castmill itself) or that fewer screens are connected than before (a TV switched off at the wall). The trial commits as soon as that clears. If it never does, it ends at the start of the first maintenance window at least 12 hours after the activation, and after 30 hours at most: kept if Castmill was reached and only the screens were in doubt, rolled back otherwise.
-   - `castmill-trial-guard`, outside the new version, rolls the trial back if the health check stops reporting or never starts.
+   - `castmill-trial-guard`, a timer independent of the agent, rolls the trial back if the health check stops reporting or never starts.
 
 A version that was rolled back is tried again from the next maintenance window, also under "Update now". After its third failed trial it isn't installed again on that device, whatever Castmill offers; only a [factory reset](./factory-reset.md) clears that.
 
@@ -86,7 +86,7 @@ Install them once from release **v0.5.0 or later**: with the [installer stick](.
 ## Known limitations
 
 - **Not verified on hardware:** an update from the dashboard on an Intel PC, a rollback, a power cut during an update, and anything on a Raspberry Pi. The update path is tested in the virtual machine.
-- **Updates don't go through a proxy.** RAUC downloads the bundle directly, so a device whose only way out is a [proxy](../setup/castmill-conf.md#proxy) can't update.
+- **Up to 0.6.0, updates don't go through a proxy.** RAUC downloads the bundle directly, so a device whose only way out is a [proxy](../setup/castmill-conf.md#proxy) can't update. Later releases use the proxy, but not a TLS-inspecting one.
 - **A version that fails three trials is banned on that device** until a factory reset, also when the cause each time was outside it.
 - **The maintenance window and the time zone can't be set from Castmill.**
 

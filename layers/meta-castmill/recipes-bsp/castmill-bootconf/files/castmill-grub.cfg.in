@@ -6,6 +6,14 @@
 #   X_TRY   boot attempts since the last mark-good (castmill-health resets it)
 # A slot gets 3 attempts. After that GRUB moves on to the next slot in ORDER:
 # a new version that never reaches mark-good falls back to the previous one.
+#
+# Updates never replace this file (ADR-0011): it is the only GRUB file both
+# slots depend on, and FAT has no atomic replace. Changes to how a slot boots
+# reach devices through the slot's own files in EFI/castmill instead.
+#
+# Nothing may leave the device waiting in GRUB. GRUB never marks a slot bad
+# itself: a slot that fails to load uses up its attempts like any failed
+# boot, so a failure that doesn't repeat costs one attempt, not the version.
 
 set default=0
 set timeout=0
@@ -15,8 +23,11 @@ set A_OK=1
 set A_TRY=0
 set B_OK=0
 set B_TRY=0
+# ENV_OK=0: grubenv is missing or damaged (for example a power cut while it
+# was written), so the marks above are only defaults and can't be trusted.
+set ENV_OK=0
 if [ -f ${prefix}/grubenv ]; then
-    load_env --file ${prefix}/grubenv
+    if load_env --file ${prefix}/grubenv; then set ENV_OK=1; fi
 fi
 
 set SLOT=""
@@ -35,25 +46,69 @@ for S in $ORDER; do
 done
 
 if [ -z "$SLOT" ]; then
-    # Every bootable slot used up its attempts (for example repeated power
-    # cuts during boot). Booting degraded beats not booting at all.
-    for S in $ORDER; do
-        if [ "$S" = "A" ]; then OK="$A_OK"; else OK="$B_OK"; fi
-        if [ "$OK" = "1" ]; then SLOT="$S"; break; fi
-    done
+    # No good slot has attempts left (a broken slot, or repeated power cuts
+    # during boot), or none is marked good. Booting degraded beats not
+    # booting at all: take the first slot in ORDER, good or not, and put it
+    # last, so the slots alternate until one reaches castmill-health
+    # (mark-good) and is chosen normally again.
+    for S in $ORDER; do SLOT="$S"; break; done
+    if [ -z "$SLOT" ]; then SLOT=A; fi
+    if [ "$SLOT" = "A" ]; then ORDER="B A"; else ORDER="A B"; fi
 fi
-if [ -z "$SLOT" ]; then SLOT=A; fi
 
 save_env --file ${prefix}/grubenv ORDER A_OK A_TRY B_OK B_TRY
 
 # Slots are partitions 2 (A) and 3 (B) of the disk GRUB was loaded from.
 regexp --set 1:BOOTDISK '^([^,]+),' "$root"
-if [ "$SLOT" = "A" ]; then SLOTPART=gpt2; else SLOTPART=gpt3; fi
-set SLOTROOT="($BOOTDISK,$SLOTPART)"
-probe --set SLOTUUID --part-uuid "$SLOTROOT"
+
+# load_slot X: loads slot X's kernel and sets SLOT_CFG_OK=1 if it worked. A
+# slot installed with dm-verity (ADR-0011) has its kernel and command line in
+# EFI/castmill on this partition, and its slot-X.cfg sets SLOT_CFG_OK=1 only
+# if its kernel loaded. Without that file the kernel is read from the slot.
+function load_slot {
+    set SLOT_CFG_OK=0
+    if [ "$1" = "A" ]; then SLOTPART=gpt2; else SLOTPART=gpt3; fi
+    set SLOTROOT="($BOOTDISK,$SLOTPART)"
+    set SLOTUUID=""
+    probe --set SLOTUUID --part-uuid "$SLOTROOT"
+    if [ -f /EFI/castmill/slot-$1.cfg ]; then
+        source /EFI/castmill/slot-$1.cfg
+    elif linux $SLOTROOT/boot/castmill-kernel root=PARTUUID=$SLOTUUID rootfstype=ext4 ro rootwait=60 rauc.slot=$1 systemd.gpt_auto=0 @CMDLINE@; then
+        set SLOT_CFG_OK=1
+    fi
+}
 
 @LOGO@
 echo ""
-echo "Castmill OS: booting slot $SLOT ($SLOTROOT)"
-linux $SLOTROOT/boot/castmill-kernel root=PARTUUID=$SLOTUUID rootfstype=ext4 ro rootwait rauc.slot=$SLOT systemd.gpt_auto=0 @CMDLINE@
-boot
+echo "Castmill OS: booting slot $SLOT"
+load_slot $SLOT
+if [ "$SLOT_CFG_OK" = "1" ]; then
+    boot
+fi
+
+# The kernel couldn't be loaded, or boot returned (it only returns when it
+# fails). This attempt is counted already. Boot the other slot now if it is
+# marked bootable, or if the marks can't be read; save_env isn't needed for
+# that, so it works with a damaged grubenv too.
+if [ "$SLOT" = "A" ]; then OTHER=B; OTHER_OK="$B_OK"; else OTHER=A; OTHER_OK="$A_OK"; fi
+if [ "$ENV_OK" = "0" ]; then OTHER_OK=1; fi
+if [ "$OTHER_OK" = "1" ]; then
+    echo "Castmill OS: slot $SLOT can't be booted; booting slot $OTHER"
+    # This is an attempt of the other slot too: count it, so a slot that
+    # fails later in its boot uses up its attempts. The boot doesn't depend
+    # on the save working.
+    if [ "$OTHER" = "A" ]; then TRY="$A_TRY"; else TRY="$B_TRY"; fi
+    NEXT=""
+    if [ "$TRY" = "0" ]; then NEXT=1; elif [ "$TRY" = "1" ]; then NEXT=2; elif [ "$TRY" = "2" ]; then NEXT=3; fi
+    if [ -n "$NEXT" ]; then
+        if [ "$OTHER" = "A" ]; then A_TRY="$NEXT"; else B_TRY="$NEXT"; fi
+        save_env --file ${prefix}/grubenv ORDER A_OK A_TRY B_OK B_TRY
+    fi
+    load_slot $OTHER
+    if [ "$SLOT_CFG_OK" = "1" ]; then
+        boot
+    fi
+fi
+echo "Castmill OS: no slot can be booted now; restarting"
+sleep 5
+reboot

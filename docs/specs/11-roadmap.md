@@ -57,12 +57,13 @@ Five stages, in this order. The first two come first because they decide what is
 
 Fixes to the update path, then the first update on real hardware.
 
-- [ ] RAUC downloads bundles through the configured proxy (today only the agent and the player use it)
+- [x] RAUC downloads bundles through the configured proxy
 - [x] The trial boot tells a bad release from a bad night: Castmill unreachable, or a screen that is off, no longer rolls back a good release and bans its version ([ADR-0014](../adr/0014-trial-boot-verdicts.md))
 - [x] A release that drops a network adapter's driver is rolled back, not committed (one that only loses the link waits for the trial's end)
-- [x] The trial boot has a deadline that doesn't depend on the release under test
+- [x] The trial boot has a deadline outside the agent and the health check under test (`castmill-trial-guard`; a slot broken below them is left to the kernel's panic reboot, the hardware watchdog and the boot counting, [ADR-0014](../adr/0014-trial-boot-verdicts.md))
 - [ ] No downgrade below a floor; the agent checks the size and SHA-256 Castmill sends with a target
-- [ ] GRUB: the initial `grubenv` is on the boot partition and a missing or damaged one is repaired; a slot whose kernel can't be loaded falls back to the other slot; early power cuts don't use up the boot counter for good
+- [x] GRUB: the initial `grubenv` is on the boot partition; a slot whose kernel can't be loaded falls back to the other slot, also with a damaged `grubenv`; a kernel that doesn't find its root partition restarts; `grub.cfg` loads per-slot files for dm-verity ([ADR-0011](../adr/0011-dm-verity.md))
+- [ ] The agent repairs a damaged `grubenv`, and notices when GRUB skips the committed slot (early power cuts, a kernel that failed to load) instead of running the older version silently
 - [ ] On the Intel mini PC: an update from the dashboard end to end, a deliberately broken release (rollback), a power cut during installation, the firewall as a built image (also behind a proxy and on IPv6), a full pass on video walls
 
 ### 2. The final boot layout

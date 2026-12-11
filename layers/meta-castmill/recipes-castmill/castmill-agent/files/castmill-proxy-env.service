@@ -1,0 +1,20 @@
+[Unit]
+Description=Castmill OS: checked proxy settings for the agent, the players and RAUC
+Documentation=https://os.castmill.com/setup/castmill-conf
+# castmill.conf's proxy settings (/data/castmill/config/proxy.env) are
+# loaded by root services (RAUC). This writes /run/castmill-proxy.env with
+# the proxy variables only, each value checked (castmill-agent proxy-env),
+# so nothing else in the file can reach a service's environment. At boot
+# once provisioning has run, and whenever the settings change
+# (castmill-proxy-env.path); the agent then restarts RAUC before its next
+# installation if needed.
+After=castmill-provision.service
+RequiresMountsFor=/data
+Before=castmill-agent.service rauc.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/castmill-agent proxy-env
+
+[Install]
+WantedBy=multi-user.target
