@@ -32,6 +32,7 @@ type fakeDevice struct {
 	bad        map[string]bool // bootname -> marked bad
 	markErr    error           // returned by Mark("active", "booted")
 	otherErr   error           // returned by Mark("active", "other")
+	otherLost  bool            // Mark("active", "other") switches, then errs (lost reply)
 	badErr     error           // returned by Mark("bad", "other")
 	rebootErr  error           // returned by Reboot
 }
@@ -78,6 +79,9 @@ func (f *fakeDevice) Mark(_ context.Context, st, slot string) error {
 			return f.otherErr
 		}
 		f.primary = f.other()
+		if f.otherLost {
+			return errors.New("dbus: reply lost")
+		}
 	}
 	if st == "active" && slot == "booted" {
 		if f.markErr != nil {
@@ -1131,5 +1135,36 @@ func TestNoInstallOverAnArmedSlot(t *testing.T) {
 	step(t, u)
 	if h.dev.installs != 2 || h.dev.primary != "A" {
 		t.Fatalf("not installed once disarmed: installs %d, primary %s", h.dev.installs, h.dev.primary)
+	}
+}
+
+// RAUC switched slots but its reply was lost: the slot is disarmed before
+// the intent is cleared; if the disarm fails too, the intent stays (a
+// later boot of the old slot is a fallback, and nothing is installed over
+// the armed slot).
+func TestLostActivationReply(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "00:00", End: "00:00"}}
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u"})
+	step(t, u)
+	h.dev.otherLost = true
+	if err := u.Step(context.Background()); err == nil {
+		t.Fatal("expected the activation to fail")
+	}
+	if st := state.LoadUpdate(u.StatePath); h.dev.primary != "A" || st.ActivationIntent != 0 {
+		t.Fatalf("not disarmed: primary %s, %+v", h.dev.primary, st)
+	}
+	h.dev.markErr = errors.New("RAUC busy") // the disarm fails as well
+	if err := u.Step(context.Background()); err == nil {
+		t.Fatal("expected the activation to fail")
+	}
+	if st := state.LoadUpdate(u.StatePath); h.dev.primary != "B" || st.ActivationIntent == 0 {
+		t.Fatalf("intent cleared with the slot still armed: primary %s, %+v", h.dev.primary, st)
+	}
+	u.SetDesired(&api.Desired{Version: "v2", BundleURL: "u2"})
+	step(t, u)
+	if h.dev.installs != 1 {
+		t.Fatal("installed over a slot that may be armed")
 	}
 }

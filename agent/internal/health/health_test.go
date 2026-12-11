@@ -702,6 +702,7 @@ func TestCommittedBootClearsLeftTrialNotes(t *testing.T) {
 	e.check.MarkedGoodPath = filepath.Join(e.root, "run/castmill-health/marked-good")
 	e.check.HeartbeatPath = filepath.Join(e.root, "run/castmill-health/alive")
 	e.check.RejectedPath = filepath.Join(e.root, "run/castmill-health/rejected")
+	e.check.CommittedPath = filepath.Join(e.root, "run/castmill-health/committed")
 	write(t, e.check.MarkedGoodPath, "")
 	write(t, e.check.HeartbeatPath, "100\n")
 	if out, err := e.check.Run(context.Background(), false); err != nil || !out.Report.Committed {
@@ -711,6 +712,9 @@ func TestCommittedBootClearsLeftTrialNotes(t *testing.T) {
 		if _, err := os.Stat(p); !os.IsNotExist(err) {
 			t.Fatalf("%s left after the commit: %v", p, err)
 		}
+	}
+	if _, err := os.Stat(e.check.CommittedPath); err != nil {
+		t.Fatalf("no committed note: %v", err)
 	}
 	write(t, e.check.RejectedPath, "")
 	e.rauc.marks = nil

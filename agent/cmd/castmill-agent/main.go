@@ -213,6 +213,7 @@ func runHealth(ctx context.Context, cfg *config.Agent, log *slog.Logger, reportO
 		c.VerdictLockPath = "/run/castmill-health"
 		c.MarkedGoodPath = "/run/castmill-health/marked-good"
 		c.RejectedPath = "/run/castmill-health/rejected"
+		c.CommittedPath = "/run/castmill-health/committed"
 	}
 	if reportOnly {
 		// Before RAUC is asked anything (it may take its 30 s to not

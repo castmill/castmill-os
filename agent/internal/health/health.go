@@ -74,6 +74,10 @@ type Checker struct {
 	// than only rebooting (commit re-checks RejectedPath after mark-good,
 	// so the rejection wins); empty: none.
 	MarkedGoodPath string
+	// CommittedPath is created once the booted slot is committed in this
+	// boot: castmill-trial-guard checks it last, so a commit that finished
+	// after it read the report isn't taken for a silent check; empty: none.
+	CommittedPath string
 	// RejectedPath exists once the booted slot was rejected in this boot,
 	// by castmill-trial-guard or by this check: final, nothing marks it
 	// good again (that would undo the rollback); empty: none.
@@ -522,6 +526,12 @@ func (c *Checker) commit(ctx context.Context, rep *api.HealthReport, slot string
 // clearTrialNotes removes what a trial leaves for castmill-trial-guard in
 // /run (marked-good, the heartbeat) once the slot is committed.
 func (c *Checker) clearTrialNotes() {
+	if c.CommittedPath != "" {
+		// First: from here the guard leaves the boot alone.
+		if err := config.WriteFileAtomic(c.CommittedPath, nil, 0o644); err != nil {
+			c.Log.Warn("committed note", "err", err)
+		}
+	}
 	c.markedGood(false)
 	if c.HeartbeatPath != "" {
 		_ = os.Remove(c.HeartbeatPath)

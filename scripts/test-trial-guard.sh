@@ -207,4 +207,12 @@ echo 4000 > "$CASTMILL_TRIAL_GUARD_ROOT/run/castmill-health/data-stalled"
 sh "$GUARD" >/dev/null; quiet || fail "acted once /data answered again"
 [ ! -e "$CASTMILL_TRIAL_GUARD_ROOT/run/castmill-health/data-stalled" ] || fail "the stall wasn't forgotten"
 [ -z "$(find "$CASTMILL_TRIAL_GUARD_ROOT/run" -name 'castmill-trial-guard.*')" ] || fail "left its copies in /run"
+# A commit that finished after the guard read the report (the guard
+# without the lock): the committed note ends the trial, nothing is done.
+setup activating B B 5000 4600
+: > "$CASTMILL_TRIAL_GUARD_ROOT/run/castmill-health/committed"
+FAKE_FLOCK_TIMEOUT=1 sh "$GUARD" >/dev/null; quiet || fail "acted on a trial committed in this boot"
+setup activating B B 1300
+: > "$CASTMILL_TRIAL_GUARD_ROOT/run/castmill-health/committed"
+sh "$GUARD" >/dev/null; quiet || fail "rebooted a committed boot without a heartbeat"
 echo "castmill-trial-guard: all tests passed"

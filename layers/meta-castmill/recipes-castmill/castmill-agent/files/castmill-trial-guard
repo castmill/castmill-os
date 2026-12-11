@@ -24,6 +24,8 @@ STALLED=$R/run/castmill-health/data-stalled
 # Left before the guard marks the slot bad: a commit report that a hung
 # health check saves afterwards is then ignored by the agent.
 REJECTED=$R/run/castmill-health/rejected
+# Created by the health check once it committed the slot in this boot.
+COMMITTED=$R/run/castmill-health/committed
 NOTE=$R/data/castmill/state/trial-guard
 
 # bounded SECONDS COMMAND...: runs the command for at most SECONDS; its
@@ -119,10 +121,11 @@ if [ "$rc" != 0 ]; then
     if [ -n "$hb" ] && [ $((up - hb)) -le 300 ]; then
         exit 0
     fi
+    # Committed in this boot: no trial any more, only the 20 minutes below.
     # A commit that may have marked the slot good (marked-good): rebooting
     # alone could keep the slot, so reject it first (no note: /data is
     # what stalls).
-    if [ -f "$MARKED" ]; then
+    if [ ! -f "$COMMITTED" ] && [ -f "$MARKED" ]; then
         echo "castmill-trial-guard: /data doesn't answer and the health check hung committing the slot; rejecting slot"
         reject_slot
         reboot_now
@@ -130,7 +133,7 @@ if [ "$rc" != 0 ]; then
     fi
     # A trial whose health check went silent: only reboot (GRUB counts the
     # boot; on the Pi a reset of a trial boots the previous slot).
-    if [ -n "$hb" ]; then
+    if [ ! -f "$COMMITTED" ] && [ -n "$hb" ]; then
         echo "castmill-trial-guard: /data doesn't answer during a trial; rebooting"
         reboot_now
         exit 0
@@ -179,6 +182,9 @@ elif [ "$up" -ge 1200 ]; then
     reason="health check not running 20 minutes after boot"
 fi
 [ -n "$reason" ] || exit 0
+# Checked last: a commit that finished after the report was read (the
+# guard may not hold the lock) ends the trial too.
+[ -f "$COMMITTED" ] && exit 0
 
 if $NOLOCK; then
     if [ ! -f "$MARKED" ]; then

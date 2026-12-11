@@ -635,14 +635,11 @@ func (u *Updater) maybeActivate(ctx context.Context) error {
 	// No deadline: if RAUC switched slots but the answer was given up on,
 	// the state would say "installed" with the new slot about to boot.
 	if err := u.RAUC.Mark(ctx, "active", "other"); err != nil {
-		u.set(func(s *state.Update) {
-			s.LastError = err.Error()
-			if ctx.Err() == nil {
-				// RAUC answered with an error: nothing was switched, so a
-				// later boot of this slot isn't a fallback.
-				s.ActivationIntent, s.ActivationBoot = 0, ""
-			}
-		})
+		// An error doesn't prove nothing was switched (the reply may have
+		// been lost): disarm. Only a confirmed disarm clears the intent, so
+		// a later boot of the old slot isn't taken for a fallback.
+		u.abandonActivation(ctx)
+		u.set(func(s *state.Update) { s.LastError = "activation failed: " + err.Error() })
 		return err
 	}
 	u.set(func(s *state.Update) { s.State, s.ActivatedAt = api.UpdateActivating, u.now().UTC() })
