@@ -176,6 +176,10 @@ grep -q "systemctl reboot" "$T/calls" || fail "no reboot when /data stalls durin
 grep -q "rauc" "$T/calls" && fail "used RAUC while /data stalls"
 setup idle B B 5000
 sh "$GUARD" >/dev/null; quiet || fail "rebooted on a stalled /data outside a trial"
+# ...and a commit that hung after mark-good is rejected, not just rebooted.
+setup activating B B 5000 4600
+: > "$CASTMILL_TRIAL_GUARD_ROOT/run/castmill-health/marked-good"
+sh "$GUARD" >/dev/null; acted || fail "a hung commit on a stalled /data was only rebooted"
 rm -f "$T/bin/cat"
 [ -z "$(find "$CASTMILL_TRIAL_GUARD_ROOT/run" -name 'castmill-trial-guard.*')" ] || fail "left its copies in /run"
 echo "castmill-trial-guard: all tests passed"

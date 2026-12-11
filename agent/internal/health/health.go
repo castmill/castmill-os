@@ -67,10 +67,14 @@ type Checker struct {
 	// in this boot, so a restart of the health check doesn't reset the 10
 	// minutes of ADR-0014, rule 3 (it lives in /run); empty: in memory.
 	FailingPath string
-	// MarkedGoodPath exists while a commit has marked the slot good but not
-	// yet saved its report: castmill-trial-guard, finding the lock held,
-	// then knows no commit can race its rejection; empty: none.
+	// MarkedGoodPath exists only while a commit has marked the slot good
+	// and not yet saved its report: castmill-trial-guard, finding the lock
+	// held or /data stalled, then knows the commit is unfinished and that
+	// nothing can race its rejection; empty: none.
 	MarkedGoodPath string
+	// commitSaving, when set (tests), runs just before a commit's report is
+	// saved.
+	commitSaving func()
 }
 
 // Checks that prove the new version is at fault when they keep failing,
@@ -445,6 +449,9 @@ func (c *Checker) commit(ctx context.Context, rep *api.HealthReport, slot string
 	// but the trial open: the guard may then reject it without the lock.
 	c.markedGood(true)
 	rep.Result, rep.Committed = "pass", true
+	if c.commitSaving != nil {
+		c.commitSaving()
+	}
 	if err := c.save(*rep, false); err != nil {
 		// The agent and castmill-trial-guard learn of the commit from the
 		// report: without it the trial isn't over. Retried at the next
@@ -454,7 +461,8 @@ func (c *Checker) commit(ctx context.Context, rep *api.HealthReport, slot string
 		c.markedGood(false)
 		return false
 	}
-	c.resetBootCount() // a new image: earlier boots of this slot don't count
+	c.markedGood(false) // finished: the report says so now
+	c.resetBootCount()  // a new image: earlier boots of this slot don't count
 	c.Log.Info("slot committed", "slot", slot)
 	return true
 }

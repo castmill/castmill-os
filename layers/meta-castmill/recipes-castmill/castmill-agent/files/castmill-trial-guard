@@ -15,7 +15,7 @@ UPDATE=$R/data/castmill/state/update.json
 HEALTH=$R/data/log/castmill/health.json
 ALIVE=$R/run/castmill-health/alive
 # Left by the health check once RAUC marked the slot good, until its report
-# is saved: from then on it can't commit anything any more.
+# is saved: an unfinished commit, which can't commit anything any more.
 MARKED=$R/run/castmill-health/marked-good
 NOTE=$R/data/castmill/state/trial-guard
 
@@ -97,9 +97,18 @@ snapshot() {
 bounded 30 snapshot
 rc=$?
 if [ "$rc" = 124 ]; then
-    # Whether this is a trial can't be read. A health check deciding one
-    # in this boot left its heartbeat: then only reboot (GRUB counts the
-    # boot; on the Pi a reset of a trial boots the previous slot).
+    # Whether this is a trial can't be read. A commit hung after RAUC
+    # marked the slot good (marked-good): rebooting alone would keep the
+    # slot, so reject it first (no note: /data is what stalls).
+    if [ -f "$MARKED" ]; then
+        echo "castmill-trial-guard: /data doesn't answer and the health check hung committing the slot; rejecting slot"
+        bounded 60 rauc status mark-bad booted
+        reboot_now
+        exit 0
+    fi
+    # A health check deciding a trial in this boot left its heartbeat:
+    # then only reboot (GRUB counts the boot; on the Pi a reset of a trial
+    # boots the previous slot).
     if [ -f "$ALIVE" ]; then
         echo "castmill-trial-guard: /data doesn't answer during a trial; rebooting"
         reboot_now
