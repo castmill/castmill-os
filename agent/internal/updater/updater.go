@@ -664,19 +664,27 @@ func (u *Updater) rebootAgain(ctx context.Context, cur state.Update) error {
 }
 
 // cancelInstalled drops an installed update that was never tried: the state
-// goes back to idle. A slot that may still be armed (an activation undone
-// without disarming it) is disarmed first; if RAUC refuses, it stays
-// "installed" (the next boot into it is a trial) and is tried again later.
+// goes back to idle. Its slot is marked bad first (and disarmed if it may
+// still be armed): idle no longer protects it, and a fallback into it (the
+// boot-loop guard) would take an untried image as good. If RAUC refuses,
+// it stays "installed" (the next boot into it is a trial) and is tried
+// again later.
 func (u *Updater) cancelInstalled(ctx context.Context) {
 	cur := u.get()
-	if cur.ActivationIntent != 0 {
+	mark := func(state, slot string) error {
 		mctx, cancel := context.WithTimeout(ctx, raucTimeout)
-		err := u.RAUC.Mark(mctx, "active", "booted")
-		cancel()
-		if err != nil {
+		defer cancel()
+		return u.RAUC.Mark(mctx, state, slot)
+	}
+	if cur.ActivationIntent != 0 {
+		if err := mark("active", "booted"); err != nil {
 			u.Log.Warn("cancelling the installed update: the new slot stays armed", "err", err)
 			return
 		}
+	}
+	if err := mark("bad", "other"); err != nil {
+		u.Log.Warn("cancelling the installed update: its slot can't be marked bad", "err", err)
+		return
 	}
 	u.set(func(s *state.Update) {
 		s.State, s.ActivationIntent, s.ActivationBoot = api.UpdateIdle, 0, ""

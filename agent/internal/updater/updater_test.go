@@ -32,6 +32,7 @@ type fakeDevice struct {
 	bad        map[string]bool // bootname -> marked bad
 	markErr    error           // returned by Mark("active", "booted")
 	otherErr   error           // returned by Mark("active", "other")
+	badErr     error           // returned by Mark("bad", "other")
 	rebootErr  error           // returned by Reboot
 }
 
@@ -83,6 +84,15 @@ func (f *fakeDevice) Mark(_ context.Context, st, slot string) error {
 			return f.markErr
 		}
 		f.primary = f.booted
+	}
+	if st == "bad" && slot == "other" {
+		if f.badErr != nil {
+			return f.badErr
+		}
+		if f.bad == nil {
+			f.bad = map[string]bool{}
+		}
+		f.bad[f.other()] = true
 	}
 	if st == "bad" && slot == "booted" {
 		if f.bad == nil {
@@ -1054,6 +1064,30 @@ func TestClearedTargetCancelsAnInstalledUpdate(t *testing.T) {
 	step(t, u)
 	if s := u.Status(); s.State != api.UpdateIdle || h.dev.reboots != 0 || h.dev.primary != "A" {
 		t.Fatalf("a cleared target was still activated: %+v, reboots %d", s, h.dev.reboots)
+	}
+	if !h.dev.bad["B"] {
+		t.Fatal("the cancelled image's slot isn't marked bad: a fallback would take it as good")
+	}
+}
+
+// When its slot can't be marked bad, the cancelled update stays installed
+// (protected: the next boot into it is a trial).
+func TestCancelKeepsTheUpdateWhenItsSlotCantBeMarkedBad(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "02:00", End: "05:00"}}
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u"})
+	step(t, u)
+	h.dev.badErr = errors.New("RAUC busy")
+	u.SetDesired(&api.Desired{})
+	step(t, u)
+	if s := u.Status(); s.State != api.UpdateInstalled {
+		t.Fatalf("cancelled without protecting the slot: %+v", s)
+	}
+	h.dev.badErr = nil
+	step(t, u)
+	if s := u.Status(); s.State != api.UpdateIdle || !h.dev.bad["B"] {
+		t.Fatalf("not cancelled once RAUC answered: %+v", s)
 	}
 }
 
