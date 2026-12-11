@@ -37,6 +37,10 @@ hash="$(veritysetup format --no-superblock --salt="$salt" --data-blocks="$blocks
     "$work/slot.img" "$work/slot.img" | sed -n 's/^Root hash:[[:space:]]*//p')"
 [ -n "$hash" ] || fail "veritysetup gave no root hash"
 
+# udev removes a closed device's node late: without waiting, its removal can
+# take the node of the next device opened under the same name.
+settle() { udevadm settle 2>/dev/null || true; }
+
 open() { # root hash -> mounts the verity device on $work/mnt
     loop="$(losetup -f --show -r "$work/slot.img")"
     node="$("$AGENT" verity open castmill-test "$loop" "$1" "$salt" "$blocks")"
@@ -46,6 +50,7 @@ open() { # root hash -> mounts the verity device on $work/mnt
 close() {
     umount "$work/mnt"
     "$AGENT" verity close castmill-test
+    settle
     losetup -d "$loop"
     loop=""
 }
@@ -88,6 +93,7 @@ if mount -o ro "$node" "$work/mnt" 2>/dev/null; then
     umount "$work/mnt"
 fi
 "$AGENT" verity close castmill-test
+settle
 losetup -d "$loop"
 loop=""
 echo "ok   wrong root hash fails"
