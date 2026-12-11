@@ -179,6 +179,13 @@ sh "$GUARD" >/dev/null
 [ $(( $(date +%s) - start )) -lt 20 ] || fail "waited for a /data that stalls"
 grep -q "systemctl reboot" "$T/calls" || fail "no reboot when /data stalls during a trial"
 grep -q "rauc" "$T/calls" && fail "used RAUC while /data stalls"
+# ...and past 36 hours a fresh heartbeat doesn't hold the trial open: the
+# slot is rejected.
+setup activating B B 130000 129990
+sh "$GUARD" >/dev/null; acted || fail "a fresh heartbeat stretched the trial past 36 hours while /data stalls"
+setup activating B B 130000 129990
+: > "$CASTMILL_TRIAL_GUARD_ROOT/run/castmill-health/committed"
+sh "$GUARD" >/dev/null; grep -q "rauc" "$T/calls" 2>/dev/null && fail "rejected a committed slot at 36 hours"
 # ...but not while the health check's heartbeat is fresh: a slow read isn't
 # a stall the check is stuck in.
 setup activating B B 5000 4950

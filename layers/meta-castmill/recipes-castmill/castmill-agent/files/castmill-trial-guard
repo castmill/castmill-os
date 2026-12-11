@@ -125,6 +125,15 @@ if [ "$rc" != 0 ]; then
     # act: a real stall stops it within 5 minutes (it writes /data).
     hb=$(cat "$ALIVE" 2>/dev/null)
     case "$hb" in '' | *[!0-9]*) hb="" ;; esac
+    # The 36 hours hold first: a check that keeps reporting without
+    # deciding mustn't stretch the trial while /data reads fail. (mark-bad
+    # doesn't need /data: GRUB's state is on the ESP, the Pi's on /boot.)
+    if [ ! -f "$COMMITTED" ] && { [ -n "$hb" ] || [ -f "$MARKED" ]; } && [ "$up" -ge 129600 ]; then
+        echo "castmill-trial-guard: trial still undecided after 36 hours and /data doesn't answer; rejecting slot"
+        reject_slot
+        reboot_now
+        exit 0
+    fi
     if [ -n "$hb" ] && [ $((up - hb)) -le 300 ]; then
         exit 0
     fi
