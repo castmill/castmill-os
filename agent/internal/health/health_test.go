@@ -675,3 +675,20 @@ func TestTrialCommittedInAnEarlierBoot(t *testing.T) {
 		t.Fatalf("the commit report was overwritten: %+v %v", saved, err)
 	}
 }
+
+// ...unless the slot was rejected in this boot: a commit report saved late
+// next to the rejection doesn't make a restarted check mark the slot good.
+func TestEarlierCommitDoesntOverrideARejection(t *testing.T) {
+	e := newEnv(t)
+	e.trial("B")
+	e.check.RejectedPath = filepath.Join(e.root, "run/castmill-health/rejected")
+	write(t, e.check.RejectedPath, "")
+	if err := config.WriteJSONAtomic(e.cfg.HealthReportPath(), api.HealthReport{Slot: "B", Version: "0.2.0",
+		Trial: true, Committed: true, Result: "pass"}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := e.check.Run(context.Background(), false)
+	if err != nil || out == nil || !out.NeedReboot || slices.Contains(e.rauc.marks, "good:booted") {
+		t.Fatalf("a late commit report overrode the rejection: %+v %v %v", out, err, e.rauc.marks)
+	}
+}

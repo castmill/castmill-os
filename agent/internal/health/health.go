@@ -287,7 +287,7 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 	if trial {
 		rep.Attempt = upd.Attempt
 	}
-	if trial && c.committedEarlier(booted.Bootname, upd) {
+	if trial && !c.guardRejected() && c.committedEarlier(booted.Bootname, upd) {
 		// Committed in an earlier boot, and power was cut before the agent
 		// recorded it: not a new trial (its report must stay a commit).
 		c.Log.Info("trial already committed", "slot", booted.Bootname, "attempt", upd.Attempt)
