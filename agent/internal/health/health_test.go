@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -590,5 +591,21 @@ func TestTrialFramesWithAConnectorNameOnTwoCards(t *testing.T) {
 	out, _ := e.check.Run(context.Background(), false)
 	if out == nil || !out.NeedReboot || out.Report.Committed {
 		t.Fatalf("a screen without frames wasn't rolled back: %+v", out)
+	}
+}
+
+// The guard's rejection is final for the health check: it never marks the
+// slot good again in that boot (a restarted check neither), it stops.
+func TestGuardRejectionIsFinal(t *testing.T) {
+	e := newEnv(t)
+	e.trial("B")
+	e.check.RejectedPath = filepath.Join(e.root, "run/castmill-health/rejected")
+	write(t, e.check.RejectedPath, "")
+	out, err := e.check.Run(context.Background(), false)
+	if err != nil || out == nil || !out.NeedReboot || out.Report.Committed {
+		t.Fatalf("expected to stop for the guard's reboot: %+v %v", out, err)
+	}
+	if slices.Contains(e.rauc.marks, "good:booted") {
+		t.Fatalf("marked good after the guard's rejection: %v", e.rauc.marks)
 	}
 }

@@ -72,6 +72,10 @@ type Checker struct {
 	// held or /data stalled, then knows the commit is unfinished and that
 	// nothing can race its rejection; empty: none.
 	MarkedGoodPath string
+	// RejectedPath exists once castmill-trial-guard started rejecting the
+	// booted slot: final for this boot, nothing marks it good again (that
+	// would undo the rollback); empty: none.
+	RejectedPath string
 	// commitSaving, when set (tests), runs just before a commit's report is
 	// saved.
 	commitSaving func()
@@ -360,6 +364,12 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 		rep.Checks = c.Check(ctx)
 		rep.Time = c.now().UTC()
 		c.heartbeat()
+		if c.guardRejected() {
+			// The guard is rolling back and rebooting: stop here.
+			c.Log.Error("castmill-trial-guard rejected the slot; not deciding", "slot", booted.Bootname)
+			rep.Result = "fail"
+			return &Outcome{Report: rep, NeedReboot: true}, nil
+		}
 		if AllOK(rep.Checks) {
 			if c.commit(ctx, &rep, booted.Bootname) {
 				return &Outcome{Report: rep}, nil
@@ -443,6 +453,9 @@ const defaultTrialFor = 24 * time.Hour
 func (c *Checker) commit(ctx context.Context, rep *api.HealthReport, slot string) bool {
 	unlock := c.verdictLock()
 	defer unlock()
+	if c.guardRejected() {
+		return false // the guard's rollback is final
+	}
 	c.markedGood(false) // of an earlier attempt: RAUC may be asked again
 	if err := c.mark(ctx, "good", "booted"); err != nil {
 		c.Log.Error("mark-good failed", "err", err)
@@ -473,6 +486,15 @@ func (c *Checker) commit(ctx context.Context, rep *api.HealthReport, slot string
 	c.resetBootCount() // a new image: earlier boots of this slot don't count
 	c.Log.Info("slot committed", "slot", slot)
 	return true
+}
+
+// guardRejected: castmill-trial-guard started rejecting the booted slot.
+func (c *Checker) guardRejected() bool {
+	if c.RejectedPath == "" {
+		return false
+	}
+	_, err := os.Stat(c.RejectedPath)
+	return err == nil
 }
 
 // markedGood creates or removes MarkedGoodPath (in /run: it can't hang).
