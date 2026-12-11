@@ -32,11 +32,24 @@ exec /bin/mv -f "$1" "$2"
 SHIM
     chmod +x "$T/bin/mv"
 fi
-# flock as on the device (util-linux and BusyBox); macOS has none.
-if ! command -v flock > /dev/null; then
-    printf '#!/bin/sh\nshift\nexec "$@"\n' > "$T/bin/flock"
-    chmod +x "$T/bin/flock"
-fi
+# flock as util-linux's on the device: options, the lock, the command. With
+# FAKE_FLOCK_TIMEOUT set it times out (-E code) instead (macOS has none).
+cat > "$T/bin/flock" <<'SHIM'
+#!/bin/sh
+code=1
+while :; do
+    case "$1" in
+        -E) code=$2; shift 2 ;;
+        -w) shift 2 ;;
+        -*) shift ;;
+        *) break ;;
+    esac
+done
+shift
+[ -n "${FAKE_FLOCK_TIMEOUT:-}" ] && exit "$code"
+exec "$@"
+SHIM
+chmod +x "$T/bin/flock"
 PATH="$T/bin:$PATH"
 
 fail() { echo "FAIL: $*"; [ -f "$T/calls" ] && cat "$T/calls"; exit 1; }
@@ -106,6 +119,13 @@ setup idle B B 1300;       : > "$CASTMILL_TRIAL_GUARD_ROOT/proc/mounts"
 printf '#!/bin/sh\necho "systemctl $*" >> "%s/calls"\n[ "$1" = show ] && echo "%s"\nexit 0\n' "$T" "activating" > "$T/bin/systemctl"
 sh "$GUARD" >/dev/null; grep -q "systemctl reboot" "$T/calls" && fail "rebooted during the check of /data"
 printf '#!/bin/sh\necho "systemctl $*" >> "%s/calls"\n[ "$1" = show ] && echo "%s"\nexit 0\n' "$T" "active" > "$T/bin/systemctl"
+# A health check that holds its lock: reboot only, no mark-bad.
+setup activating B B 5000 4600
+FAKE_FLOCK_TIMEOUT=1 sh "$GUARD" >/dev/null
+grep -q "systemctl reboot" "$T/calls" || fail "no reboot when the lock couldn't be taken"
+grep -q "rauc" "$T/calls" && fail "marked the slot bad without the lock"
+setup activating B B 5000 4900
+FAKE_FLOCK_TIMEOUT=1 sh "$GUARD" >/dev/null; quiet || fail "rebooted without the lock on a fresh heartbeat"
 # A RAUC that never answers doesn't hold up the reboot.
 setup activating B B 1300
 # The guard's own sleep returns at once; RAUC's is real.

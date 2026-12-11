@@ -19,9 +19,16 @@ NOTE=$R/data/castmill/state/trial-guard
 # Decide under the health check's verdict lock: it can't commit the slot
 # while this rejects it, and this sees its commit (ADR-0014).
 LOCK=$R/run/castmill-health
+NOLOCK=false
 if [ -z "${CASTMILL_TRIAL_GUARD_LOCKED:-}" ]; then
     mkdir -p "$LOCK"
-    CASTMILL_TRIAL_GUARD_LOCKED=1 exec flock "$LOCK" sh "$0" "$@"
+    # 3 minutes at most, inside the service's 5: a health check that holds
+    # the lock that long hangs. Then decide without the lock, and only
+    # reboot: marking the slot bad could race a commit.
+    CASTMILL_TRIAL_GUARD_LOCKED=1 flock -E 75 -w 180 "$LOCK" sh "$0" "$@"
+    rc=$?
+    [ "$rc" = 75 ] || exit "$rc"
+    NOLOCK=true
 fi
 
 up=$(cut -d. -f1 "$R/proc/uptime")
@@ -74,6 +81,13 @@ elif [ "$up" -ge 1200 ]; then
 fi
 [ -n "$reason" ] || exit 0
 
+if $NOLOCK; then
+    echo "castmill-trial-guard: $reason, and the health check holds its lock; rebooting"
+    systemctl reboot
+    sleep 120
+    reboot -f
+    exit 0
+fi
 echo "castmill-trial-guard: $reason; rejecting slot $booted"
 # At most a minute for RAUC, so the reboot below always comes well inside
 # the service's timeout.

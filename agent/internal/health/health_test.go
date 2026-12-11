@@ -487,3 +487,27 @@ func TestTrialCountsScreensPerConnector(t *testing.T) {
 	e.uptime(time.Hour)
 	e.waits(t) // one of the two screens is gone: wait, don't commit
 }
+
+// A commit whose report can't be saved isn't over: the check keeps trying
+// and commits once the report is written.
+func TestTrialCommitNeedsTheReport(t *testing.T) {
+	e := newEnv(t)
+	e.trial("B")
+	logDir := filepath.Dir(e.cfg.HealthReportPath())
+	os.RemoveAll(logDir)
+	os.WriteFile(logDir, nil, 0o644) // a file where the directory should be
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if out, err := e.check.Run(ctx, false); err == nil || out != nil {
+		t.Fatalf("committed without a report: %+v %v", out, err)
+	}
+	os.Remove(logDir)
+	out, err := e.check.Run(context.Background(), false)
+	if err != nil || !out.Report.Committed {
+		t.Fatalf("%+v %v", out, err)
+	}
+	var saved api.HealthReport
+	if err := config.ReadJSON(e.cfg.HealthReportPath(), &saved); err != nil || !saved.Committed {
+		t.Fatalf("report %+v %v", saved, err)
+	}
+}

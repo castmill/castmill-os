@@ -427,8 +427,8 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 const defaultTrialFor = 24 * time.Hour
 
 // commit marks the booted slot good and saves the report, under the verdict
-// lock; false when RAUC refused (retried at the next attempt: committing is
-// essential).
+// lock; false when RAUC refused or the report couldn't be saved (retried at
+// the next attempt: committing is essential).
 func (c *Checker) commit(ctx context.Context, rep *api.HealthReport, slot string) bool {
 	unlock := c.verdictLock()
 	defer unlock()
@@ -437,11 +437,16 @@ func (c *Checker) commit(ctx context.Context, rep *api.HealthReport, slot string
 		return false
 	}
 	rep.Result, rep.Committed = "pass", true
+	if err := c.save(*rep, false); err != nil {
+		// The agent and castmill-trial-guard learn of the commit from the
+		// report: without it the trial isn't over. Retried at the next
+		// attempt (marking good again is harmless).
+		c.Log.Error("saving the commit report", "err", err)
+		rep.Result, rep.Committed = "pending", false
+		return false
+	}
 	c.resetBootCount() // a new image: earlier boots of this slot don't count
 	c.Log.Info("slot committed", "slot", slot)
-	if err := c.save(*rep, false); err != nil {
-		c.Log.Error("saving health report", "err", err)
-	}
 	return true
 }
 
