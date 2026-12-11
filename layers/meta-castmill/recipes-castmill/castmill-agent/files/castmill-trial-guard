@@ -14,8 +14,10 @@ R=${CASTMILL_TRIAL_GUARD_ROOT:-}
 UPDATE=$R/data/castmill/state/update.json
 HEALTH=$R/data/log/castmill/health.json
 ALIVE=$R/run/castmill-health/alive
-# Left by the health check once RAUC marked the slot good, until its report
-# is saved: an unfinished commit, which can't commit anything any more.
+# Left by the health check from the moment it asks RAUC to mark the slot
+# good until its commit report is saved: the slot may be good in the
+# bootloader (a reset no longer falls back), so a reboot alone may keep it.
+# A rejection is safe then: the check re-checks REJECTED after mark-good.
 MARKED=$R/run/castmill-health/marked-good
 # The uptime at which /data first didn't answer a read, while it doesn't.
 STALLED=$R/run/castmill-health/data-stalled
@@ -109,19 +111,26 @@ bounded 30 snapshot
 rc=$?
 if [ "$rc" != 0 ]; then
     # /data stalls or gives read errors: whether this is a trial can't be
-    # read. A commit hung after RAUC
-    # marked the slot good (marked-good): rebooting alone would keep the
-    # slot, so reject it first (no note: /data is what stalls).
+    # read. A health check deciding one left its heartbeat (in /run). While
+    # it is fresh the check still gets through, a slow read is no reason to
+    # act: a real stall stops it within 5 minutes (it writes /data).
+    hb=$(cat "$ALIVE" 2>/dev/null)
+    case "$hb" in '' | *[!0-9]*) hb="" ;; esac
+    if [ -n "$hb" ] && [ $((up - hb)) -le 300 ]; then
+        exit 0
+    fi
+    # A commit that may have marked the slot good (marked-good): rebooting
+    # alone could keep the slot, so reject it first (no note: /data is
+    # what stalls).
     if [ -f "$MARKED" ]; then
         echo "castmill-trial-guard: /data doesn't answer and the health check hung committing the slot; rejecting slot"
         reject_slot
         reboot_now
         exit 0
     fi
-    # A health check deciding a trial in this boot left its heartbeat:
-    # then only reboot (GRUB counts the boot; on the Pi a reset of a trial
-    # boots the previous slot).
-    if [ -f "$ALIVE" ]; then
+    # A trial whose health check went silent: only reboot (GRUB counts the
+    # boot; on the Pi a reset of a trial boots the previous slot).
+    if [ -n "$hb" ]; then
         echo "castmill-trial-guard: /data doesn't answer during a trial; rebooting"
         reboot_now
         exit 0
@@ -173,16 +182,16 @@ fi
 
 if $NOLOCK; then
     if [ ! -f "$MARKED" ]; then
-        # The check may be committing the slot: marking it bad could race
-        # that, so only reboot (GRUB counts the boot; on the Pi a reset of a
-        # trial boots the previous slot).
+        # The check hasn't asked RAUC to mark the slot good, so a reset
+        # still falls back: only reboot (GRUB counts the boot; on the Pi a
+        # reset of a trial boots the previous slot).
         echo "castmill-trial-guard: $reason, and the health check holds its lock; rebooting"
         reboot_now
         exit 0
     fi
-    # RAUC already marked the slot good and the check hangs saving its
-    # report: a reboot alone would keep the slot. Nothing can commit it any
-    # more, so reject it.
+    # The check may have marked the slot good and hangs before saving its
+    # report: a reboot alone could keep the slot. Reject it (the check
+    # re-checks REJECTED after mark-good, so the rejection wins).
     reason="$reason (the health check hung committing it)"
 fi
 

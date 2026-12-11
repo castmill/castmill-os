@@ -67,14 +67,16 @@ type Checker struct {
 	// in this boot, so a restart of the health check doesn't reset the 10
 	// minutes of ADR-0014, rule 3 (it lives in /run); empty: in memory.
 	FailingPath string
-	// MarkedGoodPath exists only while a commit has marked the slot good
-	// and not yet saved its report: castmill-trial-guard, finding the lock
-	// held or /data stalled, then knows the commit is unfinished and that
-	// nothing can race its rejection; empty: none.
+	// MarkedGoodPath exists from the moment a commit asks RAUC to mark the
+	// slot good until its report is saved: the slot may be good in the
+	// bootloader with nothing in /data saying so. castmill-trial-guard,
+	// finding the lock held or /data stalled, then rejects the slot rather
+	// than only rebooting (commit re-checks RejectedPath after mark-good,
+	// so the rejection wins); empty: none.
 	MarkedGoodPath string
-	// RejectedPath exists once castmill-trial-guard started rejecting the
-	// booted slot: final for this boot, nothing marks it good again (that
-	// would undo the rollback); empty: none.
+	// RejectedPath exists once the booted slot was rejected in this boot,
+	// by castmill-trial-guard or by this check: final, nothing marks it
+	// good again (that would undo the rollback); empty: none.
 	RejectedPath string
 	// commitSaving, when set (tests), runs just before a commit's report is
 	// saved.
@@ -285,6 +287,12 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 	if trial {
 		rep.Attempt = upd.Attempt
 	}
+	if trial && c.committedEarlier(booted.Bootname, upd) {
+		// Committed in an earlier boot, and power was cut before the agent
+		// recorded it: not a new trial (its report must stay a commit).
+		c.Log.Info("trial already committed", "slot", booted.Bootname, "attempt", upd.Attempt)
+		trial, rep.Trial = false, false
+	}
 
 	var markErr error
 	if reportOnly {
@@ -365,8 +373,13 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 		rep.Time = c.now().UTC()
 		c.heartbeat()
 		if c.guardRejected() {
-			// The guard is rolling back and rebooting: stop here.
-			c.Log.Error("castmill-trial-guard rejected the slot; not deciding", "slot", booted.Bootname)
+			// Rejected in this boot (by the guard, or by an earlier run of
+			// this check whose mark-bad or reboot failed): finish the
+			// rejection, don't decide again.
+			c.Log.Error("slot rejected in this boot; not deciding", "slot", booted.Bootname)
+			if err := c.mark(ctx, "bad", "booted"); err != nil {
+				c.Log.Warn("mark-bad failed", "err", err)
+			}
 			rep.Result = "fail"
 			return &Outcome{Report: rep, NeedReboot: true}, nil
 		}
@@ -434,6 +447,9 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 	c.Log.Error("health check failed; rejecting slot", "slot", booted.Bootname, "checks", failedNames(rep.Checks))
 	unlock := c.verdictLock()
 	defer unlock()
+	// Final for this boot: a restarted check (mark-bad or the reboot
+	// failed) mustn't commit the slot, nor the agent take a commit.
+	c.rejected()
 	if err := c.save(rep, false); err != nil {
 		c.Log.Error("saving health report", "err", err)
 	}
@@ -454,16 +470,25 @@ func (c *Checker) commit(ctx context.Context, rep *api.HealthReport, slot string
 	unlock := c.verdictLock()
 	defer unlock()
 	if c.guardRejected() {
-		return false // the guard's rollback is final
+		return false // a rejection in this boot is final
 	}
-	c.markedGood(false) // of an earlier attempt: RAUC may be asked again
+	// Before RAUC is asked, and kept until the commit report is saved: from
+	// here the slot may be good in the bootloader (a reset no longer falls
+	// back) without anything in /data saying so. castmill-trial-guard then
+	// rejects the slot instead of only rebooting.
+	c.markedGood(true)
 	if err := c.mark(ctx, "good", "booted"); err != nil {
 		c.Log.Error("mark-good failed", "err", err)
 		return false
 	}
-	// From here a hang saving the report (/data) would leave the slot good
-	// but the trial open: the guard may then reject it without the lock.
-	c.markedGood(true)
+	if c.guardRejected() {
+		// The guard (which doesn't wait for the lock forever) rejected the
+		// slot while RAUC marked it good: its rejection wins.
+		if err := c.mark(ctx, "bad", "booted"); err != nil {
+			c.Log.Warn("mark-bad failed", "err", err)
+		}
+		return false
+	}
 	rep.Result, rep.Committed = "pass", true
 	if c.commitSaving != nil {
 		c.commitSaving()
@@ -474,8 +499,7 @@ func (c *Checker) commit(ctx context.Context, rep *api.HealthReport, slot string
 		// attempt (marking good again is harmless).
 		c.Log.Error("saving the commit report", "err", err)
 		rep.Result, rep.Committed = "pending", false
-		c.markedGood(false)
-		return false
+		return false // marked-good stays: the slot is good in the bootloader
 	}
 	c.markedGood(false) // finished: the report says so now
 	if c.HeartbeatPath != "" {
@@ -488,7 +512,29 @@ func (c *Checker) commit(ctx context.Context, rep *api.HealthReport, slot string
 	return true
 }
 
-// guardRejected: castmill-trial-guard started rejecting the booted slot.
+// committedEarlier: the saved report commits this slot's trial (same
+// version and attempt), from an earlier boot.
+func (c *Checker) committedEarlier(slot string, upd state.Update) bool {
+	var r api.HealthReport
+	if err := config.ReadJSON(c.Cfg.HealthReportPath(), &r); err != nil || !r.Committed {
+		return false
+	}
+	return r.Slot == slot && state.VersionKey(r.Version) == state.VersionKey(upd.Version) &&
+		(r.Attempt == 0 || r.Attempt == upd.Attempt)
+}
+
+// rejected records RejectedPath: the booted slot is rejected in this boot.
+func (c *Checker) rejected() {
+	if c.RejectedPath == "" {
+		return
+	}
+	if err := config.WriteFileAtomic(c.RejectedPath, nil, 0o644); err != nil {
+		c.Log.Warn("rejected note", "err", err)
+	}
+}
+
+// guardRejected: the booted slot was rejected in this boot, by
+// castmill-trial-guard or by this check.
 func (c *Checker) guardRejected() bool {
 	if c.RejectedPath == "" {
 		return false

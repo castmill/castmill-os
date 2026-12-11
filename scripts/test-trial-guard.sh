@@ -174,6 +174,11 @@ sh "$GUARD" >/dev/null
 [ $(( $(date +%s) - start )) -lt 20 ] || fail "waited for a /data that stalls"
 grep -q "systemctl reboot" "$T/calls" || fail "no reboot when /data stalls during a trial"
 grep -q "rauc" "$T/calls" && fail "used RAUC while /data stalls"
+# ...but not while the health check's heartbeat is fresh: a slow read isn't
+# a stall the check is stuck in.
+setup activating B B 5000 4950
+: > "$CASTMILL_TRIAL_GUARD_ROOT/run/castmill-health/marked-good"
+sh "$GUARD" >/dev/null; quiet || fail "acted on a slow /data with a fresh heartbeat"
 setup idle B B 5000
 sh "$GUARD" >/dev/null; quiet || fail "rebooted on a stalled /data outside a trial"
 # ...until /data hasn't answered for 20 minutes: then it reboots anyway

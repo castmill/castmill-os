@@ -28,6 +28,8 @@ type fakeRAUC struct {
 	// statusErr: RAUC is down.
 	statusErr error
 	onStatus  func()
+	// onGood runs when mark-good is asked.
+	onGood func()
 }
 
 func (f *fakeRAUC) Status(ctx context.Context) (*rauc.Status, error) {
@@ -52,6 +54,9 @@ func (f *fakeRAUC) Mark(_ context.Context, st, slot string) error {
 	}
 	if f.markGoodErr != nil && st == "good" {
 		return f.markGoodErr
+	}
+	if st == "good" && f.onGood != nil {
+		f.onGood()
 	}
 	f.marks = append(f.marks, st+":"+slot)
 	return nil
@@ -535,7 +540,8 @@ func TestTrialCountsScreensPerConnector(t *testing.T) {
 
 // A commit whose report can't be saved isn't over: the check keeps trying
 // and commits once the report is written. The marked-good note for
-// castmill-trial-guard exists only while the report is being saved.
+// castmill-trial-guard exists from the mark-good until the report is saved
+// (the slot is good in the bootloader meanwhile), also when a save failed.
 func TestTrialCommitNeedsTheReport(t *testing.T) {
 	e := newEnv(t)
 	e.trial("B")
@@ -555,8 +561,8 @@ func TestTrialCommitNeedsTheReport(t *testing.T) {
 	if out, err := e.check.Run(ctx, false); err == nil || out != nil {
 		t.Fatalf("committed without a report: %+v %v", out, err)
 	}
-	if _, err := os.Stat(marked); !os.IsNotExist(err) {
-		t.Fatalf("marked-good note left after the report failed: %v", err)
+	if _, err := os.Stat(marked); err != nil {
+		t.Fatalf("no marked-good note after the report failed: %v", err)
 	}
 	os.Remove(logDir)
 	out, err := e.check.Run(context.Background(), false)
@@ -607,5 +613,65 @@ func TestGuardRejectionIsFinal(t *testing.T) {
 	}
 	if slices.Contains(e.rauc.marks, "good:booted") {
 		t.Fatalf("marked good after the guard's rejection: %v", e.rauc.marks)
+	}
+}
+
+// A rejection that comes while RAUC marks the slot good (the guard didn't
+// wait for the lock) wins: the commit marks it bad again and gives up.
+func TestRejectionDuringMarkGoodWins(t *testing.T) {
+	e := newEnv(t)
+	e.trial("B")
+	e.check.RejectedPath = filepath.Join(e.root, "run/castmill-health/rejected")
+	e.rauc.onGood = func() { write(t, e.check.RejectedPath, "") }
+	out, err := e.check.Run(context.Background(), false)
+	if err != nil || out == nil || !out.NeedReboot || out.Report.Committed {
+		t.Fatalf("expected the rejection to win: %+v %v", out, err)
+	}
+	if n := len(e.rauc.marks); n == 0 || e.rauc.marks[n-1] != "bad:booted" {
+		t.Fatalf("the slot wasn't left bad: %v", e.rauc.marks)
+	}
+}
+
+// The check's own rejection is final for the boot too: run again (its
+// mark-bad or reboot failed) it doesn't commit the slot, it finishes the
+// rejection.
+func TestOwnRejectionIsFinal(t *testing.T) {
+	e := newEnv(t)
+	e.trial("B")
+	e.check.RejectedPath = filepath.Join(e.root, "run/castmill-health/rejected")
+	e.runtime(func(r *state.Runtime) { r.Outputs = nil }) // no frames: rejected
+	if out, err := e.check.Run(context.Background(), false); err != nil || !out.NeedReboot {
+		t.Fatalf("%+v %v", out, err)
+	}
+	if _, err := os.Stat(e.check.RejectedPath); err != nil {
+		t.Fatalf("the rejection wasn't recorded: %v", err)
+	}
+	e.runtime(func(r *state.Runtime) {}) // the player recovers
+	e.rauc.marks = nil
+	out, err := e.check.Run(context.Background(), false)
+	if err != nil || !out.NeedReboot || out.Report.Committed || slices.Contains(e.rauc.marks, "good:booted") {
+		t.Fatalf("committed a slot rejected in this boot: %+v %v %v", out, err, e.rauc.marks)
+	}
+}
+
+// A trial committed in an earlier boot (power was cut before the agent
+// recorded it) isn't judged again: its commit report stays.
+func TestTrialCommittedInAnEarlierBoot(t *testing.T) {
+	e := newEnv(t)
+	e.trial("B")
+	if err := config.WriteJSONAtomic(e.cfg.HealthReportPath(), api.HealthReport{Slot: "B", Version: "0.2.0",
+		Trial: true, Committed: true, Result: "pass"}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.runtime(func(r *state.Runtime) { r.BackendOK = time.Time{}; r.BackendError = "no network yet" })
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second) // a trial would wait
+	defer cancel()
+	out, err := e.check.Run(ctx, false)
+	if err != nil || out == nil || out.NeedReboot || out.Report.Trial {
+		t.Fatalf("judged again: %+v %v", out, err)
+	}
+	var saved api.HealthReport
+	if err := config.ReadJSON(e.cfg.HealthReportPath(), &saved); err != nil || !saved.Committed {
+		t.Fatalf("the commit report was overwritten: %+v %v", saved, err)
 	}
 }
