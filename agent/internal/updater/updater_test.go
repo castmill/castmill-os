@@ -30,6 +30,7 @@ type fakeDevice struct {
 	reboots    int
 	marks      []string
 	bad        map[string]bool // bootname -> marked bad
+	markErr    error           // returned by Mark("active", "booted")
 }
 
 func (f *fakeDevice) other() string {
@@ -72,6 +73,12 @@ func (f *fakeDevice) Mark(_ context.Context, st, slot string) error {
 	if st == "active" && slot == "other" {
 		f.primary = f.other()
 	}
+	if st == "active" && slot == "booted" {
+		if f.markErr != nil {
+			return f.markErr
+		}
+		f.primary = f.booted
+	}
 	if st == "bad" && slot == "booted" {
 		if f.bad == nil {
 			f.bad = map[string]bool{}
@@ -92,6 +99,9 @@ type harness struct {
 	dev *fakeDevice
 	now time.Time
 	pol maintenance.Policy
+	// bootID is the kernel's boot ID: boot() starts a new one, restart()
+	// keeps it.
+	bootID int
 }
 
 func newHarness(t *testing.T) *harness {
@@ -101,11 +111,18 @@ func newHarness(t *testing.T) *harness {
 		pol: maintenance.Policy{Location: time.UTC, TimeTrusted: true}}
 }
 
-// boot creates a fresh Updater, as after a (re)boot of the agent.
+// boot creates a fresh Updater, as after a reboot of the device.
 func (h *harness) boot() *Updater {
+	h.bootID++
+	return h.restart()
+}
+
+// restart creates a fresh Updater in the same boot (the agent restarted).
+func (h *harness) restart() *Updater {
 	u := &Updater{RAUC: h.dev, Rebooter: h.dev, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		StatePath: filepath.Join(h.dir, "update.json"), HealthPath: filepath.Join(h.dir, "health.json"),
-		Policy: func() maintenance.Policy { return h.pol }, Now: func() time.Time { return h.now }}
+		Policy: func() maintenance.Policy { return h.pol }, Now: func() time.Time { return h.now },
+		BootID: func() string { return fmt.Sprintf("boot-%d", h.bootID) }}
 	if err := u.Resume(context.Background()); err != nil {
 		h.t.Fatal(err)
 	}
@@ -891,5 +908,65 @@ func TestBeforeInstallFailureKeepsTheTargetProtected(t *testing.T) {
 	step(t, u)
 	if h.dev.installs != 1 {
 		t.Fatalf("not retried: installs %d", h.dev.installs)
+	}
+}
+
+// An agent restart in the boot where the activation started (after RAUC
+// switched slots, before "activating" was saved, or with the reboot not
+// done): nothing was tried. The new slot is disarmed and the update
+// activated again later; not a failed trial.
+func TestActivationInterruptedInItsBoot(t *testing.T) {
+	for _, saved := range []string{api.UpdateInstalled, api.UpdateActivating} {
+		t.Run(saved, func(t *testing.T) {
+			h := newHarness(t)
+			h.pol.Windows = []api.Window{{Start: "00:00", End: "00:00"}}
+			u := h.boot()
+			u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u"})
+			step(t, u)
+			step(t, u) // activated: RAUC switched slots, the reboot was asked
+			if h.dev.primary != "B" {
+				t.Fatalf("not activated: primary %s", h.dev.primary)
+			}
+			u.set(func(s *state.Update) { s.State = saved })
+			u = h.restart() // the previous version still runs
+			st := state.LoadUpdate(u.StatePath)
+			if st.State != api.UpdateInstalled || st.Failures[state.VersionKey("v1")] != 0 || st.ActivationIntent != 0 {
+				t.Fatalf("an interrupted activation counted as a trial: %+v", st)
+			}
+			if h.dev.primary != "A" {
+				t.Fatal("the new slot is still armed")
+			}
+			step(t, u) // activated again
+			if h.dev.primary != "B" || h.dev.reboots != 2 {
+				t.Fatalf("not activated again: primary %s, reboots %d", h.dev.primary, h.dev.reboots)
+			}
+		})
+	}
+}
+
+// When RAUC refuses to disarm the new slot, it stays armed as "installed":
+// the next boot into it is a trial, never a version taken as committed, and
+// a fallback from it still counts as a failed trial.
+func TestInterruptedActivationThatCantBeDisarmed(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "00:00", End: "00:00"}}
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u"})
+	step(t, u)
+	step(t, u)
+	h.dev.markErr = errors.New("RAUC busy")
+	u = h.restart()
+	if st := state.LoadUpdate(u.StatePath); st.State != api.UpdateInstalled || st.ActivationIntent == 0 {
+		t.Fatalf("%+v", st)
+	}
+	u = h.restart() // again in the same boot: still not a failed trial
+	if st := state.LoadUpdate(u.StatePath); st.State != api.UpdateInstalled || st.Failures[state.VersionKey("v1")] != 0 {
+		t.Fatalf("%+v", st)
+	}
+	h.dev.markErr = nil
+	h.dev.versions["B"] = "v1"
+	u = h.boot() // rebooted, and the trial fell back to A without a report
+	if s := u.Status(); s.State != api.UpdateRolledBack {
+		t.Fatalf("a fallback after the interruption didn't count: %+v", s)
 	}
 }

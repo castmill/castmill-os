@@ -61,6 +61,9 @@ type Updater struct {
 	// Baseline measures what the device has, recorded just before an
 	// activation for the new version's trial (ADR-0014, rule 2). Nil: none.
 	Baseline func() state.Baseline
+	// BootID returns the kernel's boot ID, recorded with an activation so a
+	// restart in the same boot is told from a fallback. Nil: not told apart.
+	BootID func() string
 	// OnChange is called after every state change (to report to the backend).
 	OnChange func(api.UpdateStatus)
 	Now      func() time.Time
@@ -126,6 +129,8 @@ func (u *Updater) Resume(ctx context.Context) error {
 			// then): it's on trial, the health check treats it the same.
 			u.set(func(s *state.Update) { s.State, s.ActivatedAt = api.UpdateActivating, u.now().UTC() })
 			u.RefreshCommit(booted.Bootname)
+		} else if u.activatedThisBoot(u.get()) {
+			u.abandonActivation(ctx)
 		} else if reason, failed := u.trialFailure(u.get()); failed {
 			// Activated without it being recorded, and its trial failed (the
 			// health check or castmill-trial-guard rejected it).
@@ -146,6 +151,10 @@ func (u *Updater) Resume(ctx context.Context) error {
 				u.set(committed)
 			}
 			// Otherwise the health check is still running; WaitCommit picks it up.
+		} else if u.activatedThisBoot(cur) {
+			// The reboot into it didn't happen (it failed, or the agent
+			// restarted first): nothing was tried.
+			u.abandonActivation(ctx)
 		} else {
 			reason, failed := u.trialFailure(cur)
 			if !failed {
@@ -169,6 +178,45 @@ func (u *Updater) Resume(ctx context.Context) error {
 	u.resumed = true
 	u.mu.Unlock()
 	return nil
+}
+
+func (u *Updater) bootID() string {
+	if u.BootID == nil {
+		return ""
+	}
+	return u.BootID()
+}
+
+// activatedThisBoot: the activation of the current attempt started in this
+// boot, so the previous version still runs because the reboot hasn't
+// happened, not because the trial fell back.
+func (u *Updater) activatedThisBoot(cur state.Update) bool {
+	id := u.bootID()
+	return id != "" && cur.ActivationBoot == id && cur.ActivationIntent != 0 && cur.ActivationIntent == cur.Attempt
+}
+
+// abandonActivation undoes an activation interrupted in its own boot: the
+// update is installed again, to be activated later. The new slot is disarmed
+// when RAUC lets it; otherwise it stays armed, with the state "installed"
+// that the next boot into it treats as a trial (never as a committed
+// version), and the intent kept so a fallback from it still counts.
+func (u *Updater) abandonActivation(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, raucTimeout)
+	defer cancel()
+	err := u.RAUC.Mark(ctx, "active", "booted")
+	u.set(func(s *state.Update) {
+		s.State, s.ActivatedAt = api.UpdateInstalled, time.Time{}
+		if err == nil {
+			s.ActivationIntent, s.ActivationBoot = 0, ""
+		} else {
+			s.LastError = "activation interrupted, the new slot stays armed: " + err.Error()
+		}
+	})
+	if err != nil {
+		u.Log.Warn("activation interrupted; the new slot stays armed", "err", err)
+		return
+	}
+	u.Log.Info("activation interrupted before the reboot; activating again later")
 }
 
 // maxTrial bounds a trial's length, below castmill-trial-guard's 36 hours.
@@ -543,6 +591,7 @@ func (u *Updater) maybeActivate(ctx context.Context) error {
 	next := u.get()
 	next.Baseline, next.TrialSeconds = base, int64(trialFor/time.Second)
 	next.ActivationIntent = next.Attempt
+	next.ActivationBoot = u.bootID()
 	if err := state.SaveUpdate(u.StatePath, next); err != nil {
 		return fmt.Errorf("saving the trial's baseline: %w", err)
 	}

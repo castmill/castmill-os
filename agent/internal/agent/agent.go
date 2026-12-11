@@ -170,6 +170,10 @@ func (a *Agent) Run(ctx context.Context) error {
 			Policy:     a.policy,
 			Reachable:  a.reachable,
 			Baseline:   func() state.Baseline { return health.MeasureBaseline(a.SysRoot) },
+			BootID: func() string {
+				b, _ := os.ReadFile(filepath.Join(a.SysRoot, "proc/sys/kernel/random/boot_id"))
+				return strings.TrimSpace(string(b))
+			},
 			BeforeInstall: func(ctx context.Context) error {
 				ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 				defer cancel()

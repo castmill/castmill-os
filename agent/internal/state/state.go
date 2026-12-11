@@ -116,6 +116,10 @@ type Update struct {
 	// before RAUC switches slots, so a trial whose start wasn't recorded is
 	// still known after a power cut.
 	ActivationIntent int `json:"activation_intent,omitempty"`
+	// ActivationBoot is the kernel's boot ID when the activation started:
+	// an agent restart in that boot (the previous version still running)
+	// isn't mistaken for a trial that fell back.
+	ActivationBoot string `json:"activation_boot,omitempty"`
 }
 
 // Baseline is what the running version had just before it activated an
