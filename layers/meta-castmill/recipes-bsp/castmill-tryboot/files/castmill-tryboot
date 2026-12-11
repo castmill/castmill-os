@@ -18,7 +18,9 @@ CONF="${CASTMILL_TRYBOOT_CONF:-/usr/lib/castmill/tryboot.conf}"
 . "$CONF"
 AUTOBOOT="${AUTOBOOT:-/boot/autoboot.txt}"
 REBOOT_PARAM="${REBOOT_PARAM:-/run/systemd/reboot-param}"
-BAD_FILE="${BAD_FILE:-/data/rauc/tryboot-bad}"
+# Next to autoboot.txt, not on /data: marking a slot bad must still switch
+# the boot selection when /data stalls or is read-only.
+BAD_FILE="${BAD_FILE:-$(dirname "$AUTOBOOT")/castmill-tryboot-bad}"
 PROC_CMDLINE="${PROC_CMDLINE:-/proc/cmdline}"
 
 die() {
