@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/castmill/castmill-os/agent/internal/api"
@@ -379,24 +380,36 @@ func (a *Agent) probeLoop(ctx context.Context) {
 	}
 }
 
+// answerSeen records whether any request got a response.
+type answerSeen struct {
+	rt   http.RoundTripper
+	seen atomic.Bool
+}
+
+func (t *answerSeen) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := t.rt.RoundTrip(r)
+	if err == nil {
+		t.seen.Store(true)
+	}
+	return resp, err
+}
+
 func (a *Agent) probe(ctx context.Context) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, a.PlayerURL(), nil)
 	if err != nil {
 		return err
 	}
-	// A redirect is an answer too (ADR-0014, rule 1): an unreachable target
-	// mustn't hide that Castmill answered.
+	// Any response is an answer (ADR-0014, rule 1): a redirect that fails
+	// (its target unreachable, its Location unusable) mustn't hide that
+	// Castmill answered. Seen at the transport, before redirects are parsed.
 	client := *a.http
-	redirected := false
-	client.CheckRedirect = func(_ *http.Request, via []*http.Request) error {
-		redirected = true
-		if len(via) >= 10 {
-			return errors.New("stopped after 10 redirects")
-		}
-		return nil
+	tr := &answerSeen{rt: client.Transport}
+	if tr.rt == nil {
+		tr.rt = http.DefaultTransport
 	}
+	client.Transport = tr
 	resp, err := client.Do(req)
-	if err != nil && redirected {
+	if err != nil && tr.seen.Load() {
 		return &backendAnswerError{err: err}
 	}
 	if err != nil {

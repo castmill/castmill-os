@@ -489,10 +489,13 @@ func TestTrialCountsScreensPerConnector(t *testing.T) {
 }
 
 // A commit whose report can't be saved isn't over: the check keeps trying
-// and commits once the report is written.
+// and commits once the report is written. Meanwhile no marked-good note is
+// left for castmill-trial-guard.
 func TestTrialCommitNeedsTheReport(t *testing.T) {
 	e := newEnv(t)
 	e.trial("B")
+	marked := filepath.Join(e.root, "run/castmill-health/marked-good")
+	e.check.MarkedGoodPath = marked
 	logDir := filepath.Dir(e.cfg.HealthReportPath())
 	os.RemoveAll(logDir)
 	os.WriteFile(logDir, nil, 0o644) // a file where the directory should be
@@ -501,10 +504,16 @@ func TestTrialCommitNeedsTheReport(t *testing.T) {
 	if out, err := e.check.Run(ctx, false); err == nil || out != nil {
 		t.Fatalf("committed without a report: %+v %v", out, err)
 	}
+	if _, err := os.Stat(marked); !os.IsNotExist(err) {
+		t.Fatalf("marked-good note left after the report failed: %v", err)
+	}
 	os.Remove(logDir)
 	out, err := e.check.Run(context.Background(), false)
 	if err != nil || !out.Report.Committed {
 		t.Fatalf("%+v %v", out, err)
+	}
+	if _, err := os.Stat(marked); err != nil {
+		t.Fatalf("no marked-good note after mark-good: %v", err)
 	}
 	var saved api.HealthReport
 	if err := config.ReadJSON(e.cfg.HealthReportPath(), &saved); err != nil || !saved.Committed {

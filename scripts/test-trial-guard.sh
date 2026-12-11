@@ -126,6 +126,13 @@ grep -q "systemctl reboot" "$T/calls" || fail "no reboot when the lock couldn't 
 grep -q "rauc" "$T/calls" && fail "marked the slot bad without the lock"
 setup activating B B 5000 4900
 FAKE_FLOCK_TIMEOUT=1 sh "$GUARD" >/dev/null; quiet || fail "rebooted without the lock on a fresh heartbeat"
+# ...unless RAUC already marked the slot good and the check hangs saving
+# its report: nothing can commit any more, so the slot is rejected.
+setup activating B B 5000 4600
+printf '#!/bin/sh\necho "rauc $*" >> "%s/calls"\n' "$T" > "$T/bin/rauc"
+: > "$CASTMILL_TRIAL_GUARD_ROOT/run/castmill-health/marked-good"
+FAKE_FLOCK_TIMEOUT=1 sh "$GUARD" >/dev/null; acted || fail "kept a slot marked good whose commit hung"
+grep -q "hung committing" "$CASTMILL_TRIAL_GUARD_ROOT/data/castmill/state/trial-guard" || fail "no note after a hung commit"
 # A RAUC that never answers doesn't hold up the reboot.
 setup activating B B 1300
 # The guard's own sleep returns at once; RAUC's is real.
@@ -143,4 +150,13 @@ start=$(date +%s)
 sh "$GUARD" >/dev/null
 [ $(( $(date +%s) - start )) -lt 20 ] || fail "waited for a RAUC that ignores SIGTERM"
 grep -q "systemctl reboot" "$T/calls" || fail "no reboot after RAUC ignored SIGTERM"
+# A /data that hangs writing the note doesn't hold up the reboot.
+setup activating B B 1300
+printf '#!/bin/sh\necho "rauc $*" >> "%s/calls"\n' "$T" > "$T/bin/rauc"
+printf '#!/bin/sh\nexec %s 30\n' "$REAL_SLEEP" > "$T/bin/sync"
+start=$(date +%s)
+sh "$GUARD" >/dev/null
+[ $(( $(date +%s) - start )) -lt 20 ] || fail "waited for a note that hangs"
+acted || fail "no rollback after the note hung"
+rm -f "$T/bin/sync"
 echo "castmill-trial-guard: all tests passed"

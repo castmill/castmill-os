@@ -67,6 +67,10 @@ type Checker struct {
 	// in this boot, so a restart of the health check doesn't reset the 10
 	// minutes of ADR-0014, rule 3 (it lives in /run); empty: in memory.
 	FailingPath string
+	// MarkedGoodPath exists while a commit has marked the slot good but not
+	// yet saved its report: castmill-trial-guard, finding the lock held,
+	// then knows no commit can race its rejection; empty: none.
+	MarkedGoodPath string
 }
 
 // Checks that prove the new version is at fault when they keep failing,
@@ -432,10 +436,14 @@ const defaultTrialFor = 24 * time.Hour
 func (c *Checker) commit(ctx context.Context, rep *api.HealthReport, slot string) bool {
 	unlock := c.verdictLock()
 	defer unlock()
+	c.markedGood(false) // of an earlier attempt: RAUC may be asked again
 	if err := c.mark(ctx, "good", "booted"); err != nil {
 		c.Log.Error("mark-good failed", "err", err)
 		return false
 	}
+	// From here a hang saving the report (/data) would leave the slot good
+	// but the trial open: the guard may then reject it without the lock.
+	c.markedGood(true)
 	rep.Result, rep.Committed = "pass", true
 	if err := c.save(*rep, false); err != nil {
 		// The agent and castmill-trial-guard learn of the commit from the
@@ -443,11 +451,26 @@ func (c *Checker) commit(ctx context.Context, rep *api.HealthReport, slot string
 		// attempt (marking good again is harmless).
 		c.Log.Error("saving the commit report", "err", err)
 		rep.Result, rep.Committed = "pending", false
+		c.markedGood(false)
 		return false
 	}
 	c.resetBootCount() // a new image: earlier boots of this slot don't count
 	c.Log.Info("slot committed", "slot", slot)
 	return true
+}
+
+// markedGood creates or removes MarkedGoodPath (in /run: it can't hang).
+func (c *Checker) markedGood(on bool) {
+	if c.MarkedGoodPath == "" {
+		return
+	}
+	if on {
+		if err := config.WriteFileAtomic(c.MarkedGoodPath, nil, 0o644); err != nil {
+			c.Log.Warn("marked-good note", "err", err)
+		}
+		return
+	}
+	_ = os.Remove(c.MarkedGoodPath)
 }
 
 // verdictLock takes the verdict lock (VerdictLockPath); it returns the unlock.

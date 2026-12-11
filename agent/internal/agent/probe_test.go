@@ -47,6 +47,10 @@ func TestProbeAnswers(t *testing.T) {
 	if err := a.probe(ctx); !errors.As(err, &answered) {
 		t.Fatalf("a redirect to somewhere unreachable must count as an answer: %v", err)
 	}
+	redirect = "http://127.0.0.1:1/%zz" // a Location Go can't parse
+	if err := a.probe(ctx); !errors.As(err, &answered) {
+		t.Fatalf("a redirect with a bad Location must count as an answer: %v", err)
+	}
 	srv.Close()
 	if err := a.probe(ctx); err == nil || errors.As(err, &answered) {
 		t.Fatalf("no server: %v", err)
