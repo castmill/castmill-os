@@ -108,6 +108,8 @@ SYSTEMD_SERVICE:${PN} = "castmill-agent.service castmill-health.service castmill
 FILES:${PN} += "${systemd_system_unitdir} ${nonarch_base_libdir}/udev/rules.d ${nonarch_libdir}/modules-load.d \
     ${sysconfdir}/NetworkManager/dispatcher.d"
 
-RDEPENDS:${PN} = "castmill-base"
+# castmill-trial-guard takes the health check's lock with util-linux flock
+# (-w, -E); BusyBox's has neither.
+RDEPENDS:${PN} = "castmill-base util-linux-flock"
 # DDC/CI needs i2c-dev; built into the linux-yocto kernels (castmill.cfg).
 RRECOMMENDS:${PN} = "kernel-module-i2c-dev"

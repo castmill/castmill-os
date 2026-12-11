@@ -353,6 +353,9 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 	if c.FailingPath != "" {
 		_ = config.ReadJSON(c.FailingPath, &failingSince)
 	}
+	// Before the first sample too: castmill-trial-guard tells a trial by the
+	// heartbeat when /data stalls, and the first Check can be what stalls.
+	c.heartbeat()
 	for {
 		rep.Checks = c.Check(ctx)
 		rep.Time = c.now().UTC()

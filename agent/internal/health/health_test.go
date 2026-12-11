@@ -386,6 +386,40 @@ func TestTrialWritesAHeartbeat(t *testing.T) {
 	}
 }
 
+// The heartbeat comes before the first sample: castmill-trial-guard tells a
+// trial by it when /data stalls, and the first Check may be what stalls.
+func TestTrialHeartbeatBeforeTheFirstCheck(t *testing.T) {
+	e := newEnv(t)
+	e.trial("B")
+	e.uptime(90 * time.Second)
+	e.check.HeartbeatPath = filepath.Join(e.root, "run/castmill-health/alive")
+	sd := &heartbeatSeen{fakeSystemd: e.sd, path: e.check.HeartbeatPath}
+	e.check.Systemd = sd
+	if _, err := e.check.Run(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	if sd.first != 1 {
+		t.Fatal("no heartbeat when the first check ran")
+	}
+}
+
+// heartbeatSeen records whether the heartbeat existed at the first unit check.
+type heartbeatSeen struct {
+	*fakeSystemd
+	path  string
+	first int // 0: no check yet, 1: heartbeat there, -1: missing
+}
+
+func (h *heartbeatSeen) UnitActive(ctx context.Context, u string) (string, error) {
+	if h.first == 0 {
+		h.first = -1
+		if _, err := os.Stat(h.path); err == nil {
+			h.first = 1
+		}
+	}
+	return h.fakeSystemd.UnitActive(ctx, u)
+}
+
 func failed(cs []api.HealthCheck, name string) bool {
 	for _, c := range cs {
 		if c.Name == name {
