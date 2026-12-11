@@ -176,10 +176,21 @@ grep -q "systemctl reboot" "$T/calls" || fail "no reboot when /data stalls durin
 grep -q "rauc" "$T/calls" && fail "used RAUC while /data stalls"
 setup idle B B 5000
 sh "$GUARD" >/dev/null; quiet || fail "rebooted on a stalled /data outside a trial"
+# ...until /data hasn't answered for 20 minutes: then it reboots anyway
+# (the health check may be stuck before its first heartbeat).
+[ "$(cat "$CASTMILL_TRIAL_GUARD_ROOT/run/castmill-health/data-stalled")" = 5000 ] || fail "the stall's start wasn't recorded"
+echo "6300.00 1.00" > "$CASTMILL_TRIAL_GUARD_ROOT/proc/uptime"
+sh "$GUARD" >/dev/null; grep -q "systemctl reboot" "$T/calls" || fail "no reboot after /data stalled for 20 minutes"
+grep -q "rauc" "$T/calls" && fail "used RAUC while /data stalls outside a trial"
 # ...and a commit that hung after mark-good is rejected, not just rebooted.
 setup activating B B 5000 4600
 : > "$CASTMILL_TRIAL_GUARD_ROOT/run/castmill-health/marked-good"
 sh "$GUARD" >/dev/null; acted || fail "a hung commit on a stalled /data was only rebooted"
 rm -f "$T/bin/cat"
+# A read that works again forgets the stall.
+setup idle B B 5000
+echo 4000 > "$CASTMILL_TRIAL_GUARD_ROOT/run/castmill-health/data-stalled"
+sh "$GUARD" >/dev/null; quiet || fail "acted once /data answered again"
+[ ! -e "$CASTMILL_TRIAL_GUARD_ROOT/run/castmill-health/data-stalled" ] || fail "the stall wasn't forgotten"
 [ -z "$(find "$CASTMILL_TRIAL_GUARD_ROOT/run" -name 'castmill-trial-guard.*')" ] || fail "left its copies in /run"
 echo "castmill-trial-guard: all tests passed"
