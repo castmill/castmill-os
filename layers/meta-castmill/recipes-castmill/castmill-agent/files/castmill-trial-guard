@@ -39,6 +39,18 @@ bounded() {
     wait "$pid"
 }
 
+# reboot_now: an orderly reboot, and when that hasn't happened within a
+# minute (shutdown hangs, on a stalled /data say) a forced one. The forced
+# one syncs for 10 seconds at most and then reboots without syncing: a sync
+# on a stalled file system never returns. (The service has no
+# DefaultDependencies, so the shutdown doesn't stop it before then.)
+reboot_now() {
+    systemctl reboot
+    sleep 60
+    bounded 10 sync
+    reboot -n -f
+}
+
 # Decide under the health check's verdict lock: it can't commit the slot
 # while this rejects it, and this sees its commit (ADR-0014).
 LOCK=$R/run/castmill-health
@@ -48,7 +60,7 @@ if [ -z "${CASTMILL_TRIAL_GUARD_LOCKED:-}" ]; then
     # A minute at most: a health check that holds the lock that long hangs.
     # Then decide without the lock (see NOLOCK below). The whole run (the
     # lock, reading /data's half minute, RAUC's minute, the note's half
-    # minute, the reboot's minute) stays inside the service's 5 minutes.
+    # minute, the reboot's 70 seconds) stays inside the service's 5 minutes.
     CASTMILL_TRIAL_GUARD_LOCKED=1 flock -E 75 -w 60 "$LOCK" sh "$0" "$@"
     rc=$?
     [ "$rc" = 75 ] || exit "$rc"
@@ -68,9 +80,7 @@ if ! grep -q '^[^ ]* /data ' "$R/proc/mounts"; then
     if [ "$up" -ge 1200 ] &&
         [ "$(systemctl show -p ActiveState --value castmill-data-setup.service)" != activating ]; then
         echo "castmill-trial-guard: /data not mounted 20 minutes after boot; rebooting"
-        systemctl reboot
-        sleep 60
-        reboot -f
+        reboot_now
     fi
     exit 0
 fi
@@ -92,9 +102,7 @@ if [ "$rc" = 124 ]; then
     # boot; on the Pi a reset of a trial boots the previous slot).
     if [ -f "$ALIVE" ]; then
         echo "castmill-trial-guard: /data doesn't answer during a trial; rebooting"
-        systemctl reboot
-        sleep 60
-        reboot -f
+        reboot_now
     fi
     exit 0
 fi
@@ -138,9 +146,7 @@ if $NOLOCK; then
         # that, so only reboot (GRUB counts the boot; on the Pi a reset of a
         # trial boots the previous slot).
         echo "castmill-trial-guard: $reason, and the health check holds its lock; rebooting"
-        systemctl reboot
-        sleep 60
-        reboot -f
+        reboot_now
         exit 0
     fi
     # RAUC already marked the slot good and the check hangs saving its
@@ -169,6 +175,4 @@ echo "castmill-trial-guard: $reason; rejecting slot $booted"
 if bounded 60 rauc status mark-bad booted; then
     bounded 30 note
 fi
-systemctl reboot
-sleep 60
-reboot -f
+reboot_now

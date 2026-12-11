@@ -2,6 +2,11 @@
 Description=Castmill OS: roll back a trial boot that isn't being decided
 Documentation=https://github.com/castmill/castmill-os/blob/main/docs/adr/0014-trial-boot-verdicts.md
 # Not RequiresMountsFor=/data: it must also run when /data never mounts.
+# No DefaultDependencies: a shutdown doesn't stop it, so the forced reboot
+# it falls back to still comes when the shutdown hangs (on a stalled /data
+# say). Started by its timer, long after sysinit.
+DefaultDependencies=no
+After=sysinit.target
 
 [Service]
 Type=oneshot

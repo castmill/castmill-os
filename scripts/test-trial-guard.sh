@@ -83,6 +83,8 @@ setup activating B B 1300;           sh "$GUARD" >/dev/null; acted || fail "no h
 grep -q "not running 20 minutes" "$CASTMILL_TRIAL_GUARD_ROOT/data/castmill/state/trial-guard" || fail "no note"
 [ "$(head -n 1 "$CASTMILL_TRIAL_GUARD_ROOT/data/castmill/state/trial-guard")" = "attempt 4" ] || fail "the note doesn't name the attempt"
 [ -n "$(find "$CASTMILL_TRIAL_GUARD_ROOT/data/castmill/state/trial-guard" -perm -044)" ] || fail "the agent can't read the note"
+# The forced fallback doesn't sync (a stalled file system never returns).
+grep -q "^reboot -n -f$" "$T/calls" || fail "the forced reboot isn't -n -f"
 setup activating B B 5000 4900;      sh "$GUARD" >/dev/null; quiet || fail "acted on a fresh heartbeat"
 setup activating B B 5000 4600;      sh "$GUARD" >/dev/null; acted || fail "a silent health check was kept"
 setup activating B B 5000 garbage;   sh "$GUARD" >/dev/null; acted || fail "a damaged heartbeat was trusted"
