@@ -191,7 +191,7 @@ func (c *Checker) Check(ctx context.Context) []api.HealthCheck {
 		if rt.BackendOK.After(seen) {
 			seen = rt.BackendOK
 		}
-		if c.now().Sub(seen) <= backendMaxAge {
+		if state.AnsweredWithin(rt, c.uptime().Seconds(), c.now(), backendMaxAge) {
 			reached = true
 			add("backend", true, "reached at %s", seen.Format(time.RFC3339))
 		}

@@ -367,11 +367,13 @@ func (a *Agent) probeLoop(ctx context.Context) {
 		if err == nil {
 			a.rt.BackendOK, a.rt.BackendError = time.Now().UTC(), ""
 			a.rt.BackendSeen = a.rt.BackendOK
+			a.rt.BackendSeenUptime = telemetry.Uptime(a.SysRoot)
 		} else {
 			a.rt.BackendError = err.Error()
 			if errors.As(err, &answered) {
 				// Reached, with an error: the device's path to Castmill works.
 				a.rt.BackendSeen = time.Now().UTC()
+				a.rt.BackendSeenUptime = telemetry.Uptime(a.SysRoot)
 			}
 		}
 		a.mu.Unlock()
@@ -478,7 +480,7 @@ func (e *backendAnswerError) Error() string {
 func (a *Agent) reachable() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return time.Since(a.rt.BackendSeen) <= 10*time.Minute
+	return state.AnsweredWithin(&a.rt, telemetry.Uptime(a.SysRoot), time.Now(), 10*time.Minute)
 }
 
 // backendTime gets the time from the backend's Date header when the clock

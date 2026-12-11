@@ -70,10 +70,14 @@ type Runtime struct {
 	// BackendSeen is the last time the backend sent any HTTP answer over a
 	// verified TLS connection, a server error included: the device reached
 	// Castmill, whatever state Castmill was in (ADR-0014).
-	BackendSeen  time.Time              `json:"backend_seen,omitzero"`
-	BackendError string                 `json:"backend_error,omitempty"`
-	TimeTrusted  bool                   `json:"time_trusted"`
-	Outputs      map[string]OutputState `json:"outputs,omitempty"`
+	BackendSeen time.Time `json:"backend_seen,omitzero"`
+	// BackendSeenUptime is BackendSeen as seconds since boot: how long ago
+	// Castmill answered, which a clock correction can't change (this state
+	// lives in /run, one boot). 0: unknown (judged by the wall clock).
+	BackendSeenUptime float64                `json:"backend_seen_uptime,omitempty"`
+	BackendError      string                 `json:"backend_error,omitempty"`
+	TimeTrusted       bool                   `json:"time_trusted"`
+	Outputs           map[string]OutputState `json:"outputs,omitempty"`
 	// Display is the scheduled display power per output (device schedule).
 	Display map[string]DisplayState `json:"display,omitempty"`
 	Update  api.UpdateStatus        `json:"update"`
@@ -120,6 +124,26 @@ type Update struct {
 	// an agent restart in that boot (the previous version still running)
 	// isn't mistaken for a trial that fell back.
 	ActivationBoot string `json:"activation_boot,omitempty"`
+}
+
+// AnsweredWithin reports whether Castmill answered (any answer) within max
+// before now, measured in uptime (up, seconds since boot) when the answer's
+// uptime is known, so a clock correction can't stretch it; otherwise by the
+// wall clock, never counting an answer from the future.
+func AnsweredWithin(rt *Runtime, up float64, now time.Time, max time.Duration) bool {
+	if rt == nil {
+		return false
+	}
+	if rt.BackendSeenUptime > 0 {
+		age := up - rt.BackendSeenUptime
+		return up > 0 && age >= 0 && age <= max.Seconds()
+	}
+	seen := rt.BackendSeen
+	if rt.BackendOK.After(seen) {
+		seen = rt.BackendOK
+	}
+	age := now.Sub(seen)
+	return !seen.IsZero() && age >= 0 && age <= max
 }
 
 // Baseline is what the running version had just before it activated an

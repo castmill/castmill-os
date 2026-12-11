@@ -718,3 +718,21 @@ func TestCommittedBootClearsLeftTrialNotes(t *testing.T) {
 		t.Fatalf("marked a slot rejected in this boot good: %+v %v %v", out, err, e.rauc.marks)
 	}
 }
+
+// Castmill's last answer is judged in uptime: after the clock was corrected
+// back, an answer from an hour ago doesn't pass for a recent one.
+func TestBackendAgeSurvivesAClockCorrection(t *testing.T) {
+	e := newEnv(t)
+	e.uptime(2 * time.Hour)
+	e.runtime(func(r *state.Runtime) {
+		r.BackendOK, r.BackendSeen = e.now, e.now // "just now" by the corrected clock
+		r.BackendSeenUptime = time.Hour.Seconds() // an hour ago by uptime
+	})
+	if !failed(e.check.Check(context.Background()), "backend") {
+		t.Fatal("an answer from an hour ago passed after a clock correction")
+	}
+	e.runtime(func(r *state.Runtime) { r.BackendSeenUptime = (2*time.Hour - time.Minute).Seconds() })
+	if failed(e.check.Check(context.Background()), "backend") {
+		t.Fatal("a recent answer failed")
+	}
+}
