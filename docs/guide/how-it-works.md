@@ -73,7 +73,7 @@ Castmill OS recovers from problems in layers, from the cheapest fix to the most 
 | Problem | Recovery |
 |---|---|
 | A screen stops rendering frames for 30 seconds | The agent reloads the page, then restarts that screen's player. |
-| A player keeps crashing | systemd restarts it; a crash loop restarts the display session. |
+| A player keeps crashing | systemd restarts it; a crash loop restarts the display session, then reboots the device, 3 times in a row at most. |
 | The display session keeps crashing | The device reboots. |
 | The agent or the kernel hangs | The systemd and hardware watchdogs reset the device. |
 | An update doesn't boot or fails its health check | The bootloader goes back to the previous slot after 3 attempts, or `castmill-health` rolls back. |

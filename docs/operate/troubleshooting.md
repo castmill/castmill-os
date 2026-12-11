@@ -28,6 +28,10 @@ journalctl -b -u 'castmill-player@*'        # the kiosk shells, one per output
 - Raspberry Pi: use the official power supply. Undervoltage makes the Pi throttle or reset.
 - If the console banner shows and then nothing else, the display session isn't starting: check `castmill-session` in the journal.
 
+### The device restarts a few times, then shows a message about the display
+
+"Castmill OS: the display can't start on this device" on a text screen means the display session failed again after 3 restarts in a row. Castmill OS stops restarting so the device stays reachable, and Castmill shows the failed session in the device's health report. The usual cause is a graphics chip the image has no driver for: Castmill OS drives Intel graphics on x86-64 PCs, not AMD or NVIDIA ([Hardware support](../specs/09-hardware-support.md)). After a fix, a restart of the device tries again.
+
 ### The status page says Castmill isn't reachable
 
 - **Ethernet:** check the cable and that the network gives out addresses with DHCP.

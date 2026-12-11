@@ -1,0 +1,8 @@
+[Unit]
+Description=Castmill OS: the display session failed (reboot, but not forever)
+Documentation=https://github.com/castmill/castmill-os/blob/main/docs/specs/05-reliability.md
+RequiresMountsFor=/data
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/castmill/castmill-session-failed

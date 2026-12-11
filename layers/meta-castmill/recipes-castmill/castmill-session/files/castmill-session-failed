@@ -1,0 +1,55 @@
+#!/bin/sh
+# castmill-session-failed: the display session failed (castmill-session.service
+# hit its start limit, spec 05 recovery layer 3). A reboot recovers a hung
+# GPU, so reboot, but not forever: after 3 such reboots in a row soon after
+# boot on the same slot the session can't start on this hardware at all (no
+# GPU driver for it, for example). Then stop rebooting, say so on the
+# console, and leave the agent running so Castmill sees the failed session.
+set -u
+
+# ROOT: an alternative file system root, for scripts/test-session-failed.sh.
+R=${CASTMILL_SESSION_FAILED_ROOT:-}
+STATE=$R/data/castmill/state/session-reboots
+CONSOLE=${CASTMILL_SESSION_FAILED_CONSOLE:-/dev/tty1}
+MAX=3
+# A failure this long after boot comes after a session that ran: start over.
+SETTLED=1800
+
+up=$(cut -d. -f1 "$R/proc/uptime")
+slot=$(sed -n 's/.*rauc\.slot=\([A-Za-z0-9]*\).*/\1/p' "$R/proc/cmdline")
+count=0
+if [ -f "$STATE" ] && [ ! -L "$STATE" ] && [ "$up" -lt "$SETTLED" ]; then
+    read -r last n < "$STATE" || true
+    case "${n:-}" in '' | *[!0-9]*) n=0 ;; esac
+    [ "${last:-}" = "$slot" ] && count=$n
+fi
+count=$((count + 1))
+
+# The agent can write that directory: the file is made in /data (root's)
+# and renamed into place without following a link or entering a directory
+# left there (mv -T). Only a saved count allows a reboot: otherwise every
+# boot would read the old count, and the device would reboot forever.
+saved=0
+if tmp=$(mktemp "$R/data/.castmill-session-reboots.XXXXXX"); then
+    if echo "$slot $count" > "$tmp" && mv -T -f "$tmp" "$STATE" && sync; then
+        saved=1
+    else
+        rm -f "$tmp"
+    fi
+fi
+
+if [ "$saved" = 1 ] && [ "$count" -le "$MAX" ]; then
+    echo "castmill-session-failed: display session failed; rebooting ($count of $MAX)"
+    systemctl reboot
+    exit 0
+fi
+if [ "$saved" = 1 ]; then
+    msg="Castmill OS: the display can't start on this device (it failed after $MAX reboots). Its status is reported to Castmill."
+else
+    msg="Castmill OS: the display can't start, and the device can't record it (is the data partition full?). Not rebooting."
+fi
+echo "castmill-session-failed: $msg"
+printf '\n%s\n' "$msg" > "$CONSOLE" 2>/dev/null || true
+# The session switched the screen to VT7; show the console with the message.
+[ "$CONSOLE" = /dev/tty1 ] && chvt 1 2>/dev/null
+exit 0
