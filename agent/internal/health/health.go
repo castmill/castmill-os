@@ -312,10 +312,20 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 		if !reportOnly {
 			// Not committed is an error in the end (the checks are still
 			// reported): systemd runs the check again, which retries.
-			if err := c.mark(ctx, "good", "booted"); err != nil {
+			// Under the verdict lock: a slot rejected in this boot is never
+			// marked good again, and a commit that died before clearing
+			// its trial's notes (marked-good, the heartbeat) leaves none
+			// for castmill-trial-guard to take for a hung commit.
+			unlock := c.verdictLock()
+			if c.guardRejected() {
+				markErr = errors.New("the booted slot was rejected in this boot")
+			} else if err := c.mark(ctx, "good", "booted"); err != nil {
 				c.Log.Error("mark-good failed", "err", err)
 				markErr = fmt.Errorf("mark-good: %w", err)
+			} else {
+				c.clearTrialNotes()
 			}
+			unlock()
 			rep.Committed = markErr == nil
 			if markErr == nil {
 				c.releaseUpdates() // of a rejection that wasn't completed
@@ -501,15 +511,21 @@ func (c *Checker) commit(ctx context.Context, rep *api.HealthReport, slot string
 		rep.Result, rep.Committed = "pending", false
 		return false // marked-good stays: the slot is good in the bootloader
 	}
-	c.markedGood(false) // finished: the report says so now
-	if c.HeartbeatPath != "" {
-		// No trial any more: castmill-trial-guard mustn't take a later
-		// stall of /data in this boot for one.
-		_ = os.Remove(c.HeartbeatPath)
-	}
+	// Finished: the report says so now, and no trial any more for
+	// castmill-trial-guard (a later stall of /data isn't one).
+	c.clearTrialNotes()
 	c.resetBootCount() // a new image: earlier boots of this slot don't count
 	c.Log.Info("slot committed", "slot", slot)
 	return true
+}
+
+// clearTrialNotes removes what a trial leaves for castmill-trial-guard in
+// /run (marked-good, the heartbeat) once the slot is committed.
+func (c *Checker) clearTrialNotes() {
+	c.markedGood(false)
+	if c.HeartbeatPath != "" {
+		_ = os.Remove(c.HeartbeatPath)
+	}
 }
 
 // committedEarlier: the saved report commits this slot's trial (same

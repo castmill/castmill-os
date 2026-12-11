@@ -692,3 +692,29 @@ func TestEarlierCommitDoesntOverrideARejection(t *testing.T) {
 		t.Fatalf("a late commit report overrode the rejection: %+v %v %v", out, err, e.rauc.marks)
 	}
 }
+
+// A commit that died after saving its report, before clearing its trial's
+// notes: the next run (not a trial any more) clears them, so a later stall
+// of /data isn't taken for a hung commit. Not when the slot was rejected in
+// this boot: then it isn't marked good.
+func TestCommittedBootClearsLeftTrialNotes(t *testing.T) {
+	e := newEnv(t)
+	e.check.MarkedGoodPath = filepath.Join(e.root, "run/castmill-health/marked-good")
+	e.check.HeartbeatPath = filepath.Join(e.root, "run/castmill-health/alive")
+	e.check.RejectedPath = filepath.Join(e.root, "run/castmill-health/rejected")
+	write(t, e.check.MarkedGoodPath, "")
+	write(t, e.check.HeartbeatPath, "100\n")
+	if out, err := e.check.Run(context.Background(), false); err != nil || !out.Report.Committed {
+		t.Fatalf("%+v %v", out, err)
+	}
+	for _, p := range []string{e.check.MarkedGoodPath, e.check.HeartbeatPath} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("%s left after the commit: %v", p, err)
+		}
+	}
+	write(t, e.check.RejectedPath, "")
+	e.rauc.marks = nil
+	if out, err := e.check.Run(context.Background(), false); err == nil || out.Report.Committed || len(e.rauc.marks) != 0 {
+		t.Fatalf("marked a slot rejected in this boot good: %+v %v %v", out, err, e.rauc.marks)
+	}
+}

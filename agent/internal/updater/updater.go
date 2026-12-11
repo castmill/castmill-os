@@ -465,6 +465,15 @@ func (u *Updater) Step(ctx context.Context) error {
 		if d == nil || d.Version == cur.Version {
 			return u.maybeActivate(ctx)
 		}
+		if cur.ActivationIntent != 0 {
+			// Its activation started and the slot may still be armed (the
+			// disarm failed): installing another version over it could
+			// leave that slot to boot outside any trial. Disarm first.
+			u.abandonActivation(ctx)
+			if u.get().ActivationIntent != 0 {
+				return nil
+			}
+		}
 		// Superseded before activation: the desired version is installed
 		// over it below. Until that starts the state stays, so the slot
 		// still counts as holding an untried update.

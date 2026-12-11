@@ -1110,3 +1110,26 @@ func TestMarkActiveErrorIsNotAFallback(t *testing.T) {
 		t.Fatalf("a refused activation counted as a failed trial: %+v", st)
 	}
 }
+
+// An installed attempt whose slot may still be armed (its disarm failed) is
+// not installed over until the disarm works.
+func TestNoInstallOverAnArmedSlot(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "00:00", End: "00:00"}}
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u"})
+	step(t, u)
+	step(t, u) // activated, reboot asked
+	h.dev.markErr = errors.New("RAUC busy")
+	u = h.restart() // interrupted in its boot; the disarm fails
+	u.SetDesired(&api.Desired{Version: "v2", BundleURL: "u2"})
+	step(t, u)
+	if h.dev.installs != 1 {
+		t.Fatalf("installed over a slot that may be armed: %d installs", h.dev.installs)
+	}
+	h.dev.markErr = nil
+	step(t, u)
+	if h.dev.installs != 2 || h.dev.primary != "A" {
+		t.Fatalf("not installed once disarmed: installs %d, primary %s", h.dev.installs, h.dev.primary)
+	}
+}
