@@ -94,9 +94,9 @@ func (u *Updater) Resume(ctx context.Context) error {
 		u.st = state.LoadUpdate(u.StatePath)
 		// State saved before the list existed. A failed trial waiting for
 		// its retry (ADR-0014, rule 5) has a retry time instead.
-		if u.st.State == api.UpdateRolledBack && !slices.Contains(u.st.Rejected, u.st.Version) &&
-			u.st.Failures[u.st.Version] == 0 {
-			u.st.Rejected = append(u.st.Rejected, u.st.Version)
+		if k := state.VersionKey(u.st.Version); u.st.State == api.UpdateRolledBack &&
+			!slices.Contains(u.st.Rejected, k) && u.st.Failures[k] == 0 {
+			u.st.Rejected = append(u.st.Rejected, k)
 		}
 	}
 	u.mu.Unlock()
@@ -271,8 +271,8 @@ func (u *Updater) RefreshCommit(bootedSlot string) {
 // longer count (ADR-0014, rule 5).
 func committed(s *state.Update) {
 	s.State, s.LastError, s.Reported = api.UpdateRunning, "", false
-	delete(s.Failures, s.Version)
-	delete(s.Retry, s.Version)
+	delete(s.Failures, state.VersionKey(s.Version))
+	delete(s.Retry, state.VersionKey(s.Version))
 }
 
 // SetDesired records the backend's desired version.
@@ -417,10 +417,10 @@ func (u *Updater) Step(ctx context.Context) error {
 		// it's kept.
 		return nil
 	}
-	if slices.Contains(cur.Rejected, d.Version) {
+	if slices.Contains(cur.Rejected, state.VersionKey(d.Version)) {
 		return nil // rolled back before; the backend must offer a different version
 	}
-	if retry, failed := cur.Retry[d.Version]; failed {
+	if retry, failed := cur.Retry[state.VersionKey(d.Version)]; failed {
 		// Its trial failed: tried again from the next window, "Update now"
 		// too, whatever was tried since. The time is computed on a trusted
 		// clock: if it wasn't when the trial failed, or it is more than 8
@@ -431,7 +431,7 @@ func (u *Updater) Step(ctx context.Context) error {
 		}
 		if retry.IsZero() || retry.Sub(now) > 8*24*time.Hour {
 			retry = u.nextRetry()
-			u.set(func(s *state.Update) { s.Retry[d.Version] = retry })
+			u.set(func(s *state.Update) { s.Retry[state.VersionKey(d.Version)] = retry })
 		}
 		if now.Before(retry) {
 			return nil

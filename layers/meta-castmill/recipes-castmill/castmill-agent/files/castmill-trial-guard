@@ -22,10 +22,11 @@ LOCK=$R/run/castmill-health
 NOLOCK=false
 if [ -z "${CASTMILL_TRIAL_GUARD_LOCKED:-}" ]; then
     mkdir -p "$LOCK"
-    # 3 minutes at most, inside the service's 5: a health check that holds
-    # the lock that long hangs. Then decide without the lock, and only
-    # reboot: marking the slot bad could race a commit.
-    CASTMILL_TRIAL_GUARD_LOCKED=1 flock -E 75 -w 180 "$LOCK" sh "$0" "$@"
+    # A minute at most: a health check that holds the lock that long hangs.
+    # Then decide without the lock, and only reboot: marking the slot bad
+    # could race a commit. The whole run (the lock, RAUC's minute, the
+    # reboot's) stays well inside the service's 5 minutes.
+    CASTMILL_TRIAL_GUARD_LOCKED=1 flock -E 75 -w 60 "$LOCK" sh "$0" "$@"
     rc=$?
     [ "$rc" = 75 ] || exit "$rc"
     NOLOCK=true
@@ -45,7 +46,7 @@ if ! grep -q '^[^ ]* /data ' "$R/proc/mounts"; then
         [ "$(systemctl show -p ActiveState --value castmill-data-setup.service)" != activating ]; then
         echo "castmill-trial-guard: /data not mounted 20 minutes after boot; rebooting"
         systemctl reboot
-        sleep 120
+        sleep 60
         reboot -f
     fi
     exit 0
@@ -84,7 +85,7 @@ fi
 if $NOLOCK; then
     echo "castmill-trial-guard: $reason, and the health check holds its lock; rebooting"
     systemctl reboot
-    sleep 120
+    sleep 60
     reboot -f
     exit 0
 fi
@@ -120,5 +121,5 @@ if $marked; then
     sync
 fi
 systemctl reboot
-sleep 120
+sleep 60
 reboot -f

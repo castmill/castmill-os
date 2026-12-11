@@ -349,7 +349,7 @@ func TestSupersededPendingUpdateKeepsItsState(t *testing.T) {
 	u := h.boot()
 	u.SetDesired(&api.Desired{Version: "v-from-url1", BundleURL: "url1"})
 	step(t, u)
-	u.set(func(s *state.Update) { s.Rejected = []string{"v-bad"} })
+	u.set(func(s *state.Update) { s.Rejected = []string{state.VersionKey("v-bad")} })
 	u.SetDesired(&api.Desired{Version: "v-bad", BundleURL: "bad"})
 	step(t, u)
 	if s := u.Status(); s.State != api.UpdateInstalled || s.Version != "v-from-url1" || h.dev.installs != 1 {
@@ -624,13 +624,13 @@ func TestRetryNeedsATrustedClock(t *testing.T) {
 	}
 	// A retry time a year ahead: ignored once the clock is trusted.
 	h.pol.TimeTrusted = true
-	u.set(func(s *state.Update) { s.Retry["v-bad"] = h.now.Add(365 * 24 * time.Hour) })
+	u.set(func(s *state.Update) { s.Retry[state.VersionKey("v-bad")] = h.now.Add(365 * 24 * time.Hour) })
 	step(t, u)
 	if h.dev.installs != 1 {
 		t.Fatal("a retry time from a wrong clock let the version through at once")
 	}
-	if st := state.LoadUpdate(u.StatePath); st.Retry["v-bad"].Sub(h.now) > 24*time.Hour {
-		t.Fatalf("retry time not recomputed: %s", st.Retry["v-bad"])
+	if st := state.LoadUpdate(u.StatePath); st.Retry[state.VersionKey("v-bad")].Sub(h.now) > 24*time.Hour {
+		t.Fatalf("retry time not recomputed: %s", st.Retry[state.VersionKey("v-bad")])
 	}
 }
 
@@ -656,7 +656,7 @@ func TestCommitPickedUpWhileRunning(t *testing.T) {
 	if s := u.Status(); s.State != api.UpdateRunning {
 		t.Fatalf("commit not picked up: %+v", s)
 	}
-	if st := state.LoadUpdate(u.StatePath); st.Failures["v1"] != 0 || len(st.Retry) != 0 {
+	if st := state.LoadUpdate(u.StatePath); st.Failures[state.VersionKey("v1")] != 0 || len(st.Retry) != 0 {
 		t.Fatalf("failures not cleared: %+v", st)
 	}
 }
@@ -717,8 +717,8 @@ func TestRetryTimeSurvivesClockAndOtherVersions(t *testing.T) {
 	h.pol.TimeTrusted = false
 	h.health("B", false, "fail")
 	u = h.boot()
-	if st := state.LoadUpdate(u.StatePath); !st.Retry["v-bad"].IsZero() {
-		t.Fatalf("retry time from an untrusted clock: %s", st.Retry["v-bad"])
+	if st := state.LoadUpdate(u.StatePath); !st.Retry[state.VersionKey("v-bad")].IsZero() {
+		t.Fatalf("retry time from an untrusted clock: %s", st.Retry[state.VersionKey("v-bad")])
 	}
 	h.pol.TimeTrusted = true
 	u.SetDesired(&api.Desired{Version: "v-bad", BundleURL: "bad", ActivatePolicy: api.ActivateNow})
@@ -783,13 +783,13 @@ func TestOutcomesMatchTheirAttempt(t *testing.T) {
 	}
 	h.dev.versions["B"] = "v1" // the slot holds the new installation
 	u = h.boot()               // restart: attempt 1's failure must not count against attempt 2
-	if st := state.LoadUpdate(u.StatePath); st.State != api.UpdateInstalled || st.Failures["v1"] != 1 {
+	if st := state.LoadUpdate(u.StatePath); st.State != api.UpdateInstalled || st.Failures[state.VersionKey("v1")] != 1 {
 		t.Fatalf("an old report failed the new installation: %+v", st)
 	}
 	// A guard note of attempt 1 doesn't count either.
 	os.WriteFile(filepath.Join(h.dir, "trial-guard"), []byte("attempt 1\nold\n"), 0o644)
 	u = h.boot()
-	if st := state.LoadUpdate(u.StatePath); st.State != api.UpdateInstalled || st.Failures["v1"] != 1 {
+	if st := state.LoadUpdate(u.StatePath); st.State != api.UpdateInstalled || st.Failures[state.VersionKey("v1")] != 1 {
 		t.Fatalf("an old note failed the new installation: %+v", st)
 	}
 }
@@ -832,5 +832,38 @@ func TestCommittedTargetWithALeadingV(t *testing.T) {
 	step(t, u)
 	if h.dev.installs != 1 {
 		t.Fatalf("the committed version was installed again: %d installs", h.dev.installs)
+	}
+}
+
+// Another spelling of a failed version is the same release: it waits for
+// its retry like the first, and its failures add up.
+func TestFailedVersionUnderAnotherSpelling(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "02:00", End: "05:00"}}
+	h.now = time.Date(2026, 11, 23, 3, 0, 0, 0, time.UTC)
+	u := h.failTrial(h.boot(), &api.Desired{Version: "v0.7.0", BundleURL: "u"})
+	u.SetDesired(&api.Desired{Version: "0.7.0", BundleURL: "u", ActivatePolicy: api.ActivateNow})
+	step(t, u)
+	if h.dev.installs != 1 {
+		t.Fatal("another spelling skipped the retry wait")
+	}
+	for i := 0; i < 2; i++ {
+		h.now = h.now.Add(24 * time.Hour)
+		u = h.failTrial(u, &api.Desired{Version: "0.7.0", BundleURL: "u"})
+	}
+	if st := state.LoadUpdate(u.StatePath); !slices.Contains(st.Rejected, "0.7.0") {
+		t.Fatalf("three failed trials under two spellings didn't reject it: %+v", st)
+	}
+}
+
+// Entries saved with a leading "v" are read under the canonical key.
+func TestSavedSpellingsAreCanonical(t *testing.T) {
+	h := newHarness(t)
+	p := filepath.Join(h.dir, "update.json")
+	state.SaveUpdate(p, state.Update{State: api.UpdateIdle, Rejected: []string{"v1.0.0"},
+		Failures: map[string]int{"v2.0.0": 2}, Retry: map[string]time.Time{"v2.0.0": h.now}})
+	st := state.LoadUpdate(p)
+	if !slices.Contains(st.Rejected, "1.0.0") || st.Failures[state.VersionKey("2.0.0")] != 2 || st.Retry[state.VersionKey("2.0.0")].IsZero() {
+		t.Fatalf("%+v", st)
 	}
 }

@@ -9,6 +9,7 @@ package state
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/castmill/castmill-os/agent/internal/api"
@@ -139,18 +140,19 @@ func (u *Update) Fail(reason string, retryAfter time.Time) (rejected bool) {
 	if u.Failures == nil {
 		u.Failures = map[string]int{}
 	}
-	u.Failures[u.Version]++
-	if u.Failures[u.Version] >= maxFailures {
-		u.Reject(fmt.Sprintf("%s (failed trial %d of %d)", reason, u.Failures[u.Version], maxFailures))
-		delete(u.Retry, u.Version)
+	k := VersionKey(u.Version)
+	u.Failures[k]++
+	if u.Failures[k] >= maxFailures {
+		u.Reject(fmt.Sprintf("%s (failed trial %d of %d)", reason, u.Failures[k], maxFailures))
+		delete(u.Retry, k)
 		return true
 	}
 	u.State, u.LastError, u.Reported = api.UpdateRolledBack, fmt.Sprintf("%s (failed trial %d of %d; tried again later)",
-		reason, u.Failures[u.Version], maxFailures), false
+		reason, u.Failures[k], maxFailures), false
 	if u.Retry == nil {
 		u.Retry = map[string]time.Time{}
 	}
-	u.Retry[u.Version] = retryAfter
+	u.Retry[k] = retryAfter
 	return false
 }
 
@@ -162,8 +164,8 @@ const maxRejected = 10
 // again automatically, even after other versions were tried.
 func (u *Update) Reject(reason string) {
 	u.State, u.LastError, u.Reported = api.UpdateRolledBack, reason, false
-	if !slices.Contains(u.Rejected, u.Version) {
-		u.Rejected = append(u.Rejected, u.Version)
+	if k := VersionKey(u.Version); !slices.Contains(u.Rejected, k) {
+		u.Rejected = append(u.Rejected, k)
 		if len(u.Rejected) > maxRejected {
 			u.Rejected = u.Rejected[len(u.Rejected)-maxRejected:]
 		}
@@ -176,7 +178,38 @@ func LoadUpdate(path string) Update {
 	if err := config.ReadJSON(path, &u); err != nil || u.State == "" {
 		return Update{State: api.UpdateIdle}
 	}
+	u.canonicalKeys()
 	return u
+}
+
+// VersionKey is how a version is kept in the per-version bookkeeping
+// (Rejected, Failures, Retry): "v0.7.0" and "0.7.0" are the same release.
+func VersionKey(v string) string { return strings.TrimPrefix(v, "v") }
+
+// canonicalKeys converts entries saved with another spelling.
+func (u *Update) canonicalKeys() {
+	for i, v := range u.Rejected {
+		u.Rejected[i] = VersionKey(v)
+	}
+	u.Rejected = slices.Compact(u.Rejected)
+	if len(u.Failures) > 0 {
+		m := map[string]int{}
+		for v, n := range u.Failures {
+			m[VersionKey(v)] = max(m[VersionKey(v)], n)
+		}
+		u.Failures = m
+	}
+	if len(u.Retry) > 0 {
+		m := map[string]time.Time{}
+		for v, t := range u.Retry {
+			if k := VersionKey(v); t.After(m[k]) {
+				m[k] = t
+			} else if _, ok := m[k]; !ok {
+				m[k] = t
+			}
+		}
+		u.Retry = m
+	}
 }
 
 // SaveUpdate writes the update state atomically.
