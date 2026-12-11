@@ -520,3 +520,22 @@ func TestTrialCommitNeedsTheReport(t *testing.T) {
 		t.Fatalf("report %+v %v", saved, err)
 	}
 }
+
+// A connector name on two cards, connected on one: its screen still needs
+// frames (a disconnected one of the same name doesn't hide it).
+func TestTrialFramesWithAConnectorNameOnTwoCards(t *testing.T) {
+	e := newEnv(t)
+	e.cfg.Health.Timeout = config.Duration{Duration: 10 * time.Minute}
+	e.check.FailingPath = filepath.Join(e.root, "run/castmill-health/failing.json")
+	write(t, filepath.Join(e.root, "sys/class/drm/card1-Virtual-1/status"), "disconnected\n")
+	e.trialWith("B", &state.Baseline{Wired: 1, WiredLink: 1, Cards: 2, Connected: 1}, 12*time.Hour)
+	write(t, filepath.Join(e.root, "sys/class/net/eth0/device/uevent"), "")
+	e.runtime(func(r *state.Runtime) { r.Outputs = nil }) // the player shows nothing
+	e.uptime(time.Hour)
+	e.waits(t)
+	e.uptime(time.Hour + 11*time.Minute) // no frames for the whole timeout
+	out, _ := e.check.Run(context.Background(), false)
+	if out == nil || !out.NeedReboot || out.Report.Committed {
+		t.Fatalf("a screen without frames wasn't rolled back: %+v", out)
+	}
+}

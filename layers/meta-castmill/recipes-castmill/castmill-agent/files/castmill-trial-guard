@@ -19,6 +19,26 @@ ALIVE=$R/run/castmill-health/alive
 MARKED=$R/run/castmill-health/marked-good
 NOTE=$R/data/castmill/state/trial-guard
 
+# bounded SECONDS COMMAND...: runs the command for at most SECONDS; its
+# status, or 124 when it was stopped. No wait for a stopped one: a process
+# that ignores the signal (or hangs on I/O) would make it endless.
+bounded() {
+    secs=$1
+    shift
+    "$@" &
+    pid=$!
+    n=0
+    while kill -0 "$pid" 2>/dev/null && [ "$n" -lt "$secs" ]; do
+        sleep 1
+        n=$((n + 1))
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+        kill -9 "$pid" 2>/dev/null
+        return 124
+    fi
+    wait "$pid"
+}
+
 # Decide under the health check's verdict lock: it can't commit the slot
 # while this rejects it, and this sees its commit (ADR-0014).
 LOCK=$R/run/castmill-health
@@ -27,8 +47,8 @@ if [ -z "${CASTMILL_TRIAL_GUARD_LOCKED:-}" ]; then
     mkdir -p "$LOCK"
     # A minute at most: a health check that holds the lock that long hangs.
     # Then decide without the lock (see NOLOCK below). The whole run (the
-    # lock, RAUC's minute, the note's half minute, the reboot's minute)
-    # stays inside the service's 5 minutes.
+    # lock, reading /data's half minute, RAUC's minute, the note's half
+    # minute, the reboot's minute) stays inside the service's 5 minutes.
     CASTMILL_TRIAL_GUARD_LOCKED=1 flock -E 75 -w 60 "$LOCK" sh "$0" "$@"
     rc=$?
     [ "$rc" = 75 ] || exit "$rc"
@@ -54,6 +74,33 @@ if ! grep -q '^[^ ]* /data ' "$R/proc/mounts"; then
     fi
     exit 0
 fi
+
+# The update state and the health report, copied to /run within half a
+# minute: a /data that stalls mustn't keep this from rebooting.
+SNAP=$(mktemp -d "$R/run/castmill-trial-guard.XXXXXX") || exit 1
+trap 'rm -rf "$SNAP"' EXIT
+snapshot() {
+    [ -f "$UPDATE" ] || return 0
+    cat "$UPDATE" > "$SNAP/update.json" || return 1
+    if [ -f "$HEALTH" ]; then cat "$HEALTH" > "$SNAP/health.json" || return 1; fi
+}
+bounded 30 snapshot
+rc=$?
+if [ "$rc" = 124 ]; then
+    # Whether this is a trial can't be read. A health check deciding one
+    # in this boot left its heartbeat: then only reboot (GRUB counts the
+    # boot; on the Pi a reset of a trial boots the previous slot).
+    if [ -f "$ALIVE" ]; then
+        echo "castmill-trial-guard: /data doesn't answer during a trial; rebooting"
+        systemctl reboot
+        sleep 60
+        reboot -f
+    fi
+    exit 0
+fi
+[ "$rc" = 0 ] || exit 0
+UPDATE=$SNAP/update.json
+HEALTH=$SNAP/health.json
 
 [ -f "$UPDATE" ] || exit 0
 grep -Eq '"state": *"(activating|installed)"' "$UPDATE" || exit 0
@@ -101,26 +148,6 @@ if $NOLOCK; then
     # more, so reject it.
     reason="$reason (the health check hung committing it)"
 fi
-
-# bounded SECONDS COMMAND...: runs the command for at most SECONDS; its
-# status, or 124 when it was stopped. No wait for a stopped one: a process
-# that ignores the signal (or hangs on I/O) would make it endless.
-bounded() {
-    secs=$1
-    shift
-    "$@" &
-    pid=$!
-    n=0
-    while kill -0 "$pid" 2>/dev/null && [ "$n" -lt "$secs" ]; do
-        sleep 1
-        n=$((n + 1))
-    done
-    if kill -0 "$pid" 2>/dev/null; then
-        kill -9 "$pid" 2>/dev/null
-        return 124
-    fi
-    wait "$pid"
-}
 
 # The reason, for the agent to report after the reboot. Written in /data
 # (root's), then renamed into the agent's directory: a link the agent left

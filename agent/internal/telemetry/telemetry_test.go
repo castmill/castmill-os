@@ -85,4 +85,8 @@ func TestConnectedOutputs(t *testing.T) {
 	if h := HostSummary(root, "x"); h != "2 of 4 outputs connected, x" {
 		t.Fatalf("HostSummary with two cards: %q", h)
 	}
+	// ...and the disconnected one doesn't hide the connected one.
+	if got := ConnectedOutputs(root); !got["HDMI-A-1"] {
+		t.Fatalf("a disconnected HDMI-A-1 on card1 hid card0's: %v", got)
+	}
 }

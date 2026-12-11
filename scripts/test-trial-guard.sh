@@ -73,7 +73,8 @@ setup() {
     fi
 }
 acted() { [ -f "$T/calls" ] && grep -q "rauc status mark-bad booted" "$T/calls" && grep -q "systemctl reboot" "$T/calls"; }
-quiet() { [ ! -f "$T/calls" ]; }
+# Nothing done: no call but sleep (the guard waits for its reads of /data).
+quiet() { ! grep -qv '^sleep ' "$T/calls" 2>/dev/null; }
 
 setup idle B B 5000;                 sh "$GUARD" >/dev/null; quiet || fail "acted without a trial"
 setup activating B A 5000;           sh "$GUARD" >/dev/null; quiet || fail "acted on the previous slot"
@@ -159,4 +160,20 @@ sh "$GUARD" >/dev/null
 [ $(( $(date +%s) - start )) -lt 20 ] || fail "waited for a note that hangs"
 acted || fail "no rollback after the note hung"
 rm -f "$T/bin/sync"
+# A /data that stalls while the guard reads the update state: a trial
+# (its health check left a heartbeat this boot) is rebooted, without RAUC;
+# otherwise nothing happens.
+REAL_CAT=$(PATH="/bin:/usr/bin" command -v cat)
+printf '#!/bin/sh\ncase "$1" in *update.json) exec %s 30 ;; esac\nexec %s "$@"\n' "$REAL_SLEEP" "$REAL_CAT" > "$T/bin/cat"
+chmod +x "$T/bin/cat"
+setup activating B B 5000 4600
+start=$(date +%s)
+sh "$GUARD" >/dev/null
+[ $(( $(date +%s) - start )) -lt 20 ] || fail "waited for a /data that stalls"
+grep -q "systemctl reboot" "$T/calls" || fail "no reboot when /data stalls during a trial"
+grep -q "rauc" "$T/calls" && fail "used RAUC while /data stalls"
+setup idle B B 5000
+sh "$GUARD" >/dev/null; quiet || fail "rebooted on a stalled /data outside a trial"
+rm -f "$T/bin/cat"
+[ -z "$(find "$CASTMILL_TRIAL_GUARD_ROOT/run" -name 'castmill-trial-guard.*')" ] || fail "left its copies in /run"
 echo "castmill-trial-guard: all tests passed"
