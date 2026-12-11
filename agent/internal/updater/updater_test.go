@@ -122,7 +122,8 @@ func (h *harness) restart() *Updater {
 	u := &Updater{RAUC: h.dev, Rebooter: h.dev, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		StatePath: filepath.Join(h.dir, "update.json"), HealthPath: filepath.Join(h.dir, "health.json"),
 		Policy: func() maintenance.Policy { return h.pol }, Now: func() time.Time { return h.now },
-		BootID: func() string { return fmt.Sprintf("boot-%d", h.bootID) }}
+		BootID:       func() string { return fmt.Sprintf("boot-%d", h.bootID) },
+		RejectedPath: filepath.Join(h.dir, "rejected")}
 	if err := u.Resume(context.Background()); err != nil {
 		h.t.Fatal(err)
 	}
@@ -968,5 +969,36 @@ func TestInterruptedActivationThatCantBeDisarmed(t *testing.T) {
 	u = h.boot() // rebooted, and the trial fell back to A without a report
 	if s := u.Status(); s.State != api.UpdateRolledBack {
 		t.Fatalf("a fallback after the interruption didn't count: %+v", s)
+	}
+}
+
+// A commit report saved after castmill-trial-guard began rejecting the slot
+// (a health check that hung saving it) isn't taken as a commit: the trial
+// fails, it doesn't become a committed version rejected later.
+func TestLateCommitAfterTheGuardRejected(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "00:00", End: "00:00"}}
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u"})
+	step(t, u)
+	step(t, u)
+	h.dev.booted, h.dev.versions["B"] = "B", "v1"
+	u = h.boot()
+	os.WriteFile(filepath.Join(h.dir, "rejected"), nil, 0o644)
+	h.health("B", true, "pass")
+	u.RefreshCommit("B")
+	if s := u.Status(); s.State != api.UpdateActivating {
+		t.Fatalf("a commit after the guard's rejection counted: %+v", s)
+	}
+	u = h.restart()
+	if s := u.Status(); s.State != api.UpdateActivating {
+		t.Fatalf("a commit after the guard's rejection counted on restart: %+v", s)
+	}
+	os.Remove(filepath.Join(h.dir, "rejected")) // /run is gone after the reboot
+	h.dev.booted = "A"                          // the guard's rollback
+	u = h.boot()
+	st := state.LoadUpdate(u.StatePath)
+	if st.State != api.UpdateRolledBack || st.Failures[state.VersionKey("v1")] != 1 || slices.Contains(st.Rejected, "1") {
+		t.Fatalf("expected a failed trial, not a ban: %+v", st)
 	}
 }

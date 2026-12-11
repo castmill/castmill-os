@@ -170,6 +170,8 @@ func (a *Agent) Run(ctx context.Context) error {
 			Policy:     a.policy,
 			Reachable:  a.reachable,
 			Baseline:   func() state.Baseline { return health.MeasureBaseline(a.SysRoot) },
+			// castmill-trial-guard's (castmill-health's runtime directory).
+			RejectedPath: "/run/castmill-health/rejected",
 			BootID: func() string {
 				b, _ := os.ReadFile(filepath.Join(a.SysRoot, "proc/sys/kernel/random/boot_id"))
 				return strings.TrimSpace(string(b))

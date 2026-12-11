@@ -61,6 +61,10 @@ type Updater struct {
 	// Baseline measures what the device has, recorded just before an
 	// activation for the new version's trial (ADR-0014, rule 2). Nil: none.
 	Baseline func() state.Baseline
+	// RejectedPath exists once castmill-trial-guard started rejecting the
+	// booted slot: a commit report saved after it (by a health check that
+	// hung saving it) doesn't count. Empty: none.
+	RejectedPath string
 	// BootID returns the kernel's boot ID, recorded with an activation so a
 	// restart in the same boot is told from a fallback. Nil: not told apart.
 	BootID func() string
@@ -147,7 +151,7 @@ func (u *Updater) Resume(ctx context.Context) error {
 		cur := u.get()
 		if booted.Bootname == cur.TargetSlot {
 			var rep api.HealthReport
-			if err := config.ReadJSON(u.HealthPath, &rep); err == nil && rep.Committed && reportOf(rep, cur, true) {
+			if err := config.ReadJSON(u.HealthPath, &rep); err == nil && rep.Committed && reportOf(rep, cur, true) && !u.guardRejected() {
 				u.set(committed)
 			}
 			// Otherwise the health check is still running; WaitCommit picks it up.
@@ -314,9 +318,20 @@ func (u *Updater) RefreshCommit(bootedSlot string) {
 		return
 	}
 	var rep api.HealthReport
-	if err := config.ReadJSON(u.HealthPath, &rep); err == nil && rep.Committed && rep.Slot == bootedSlot && reportOf(rep, cur, true) {
+	if err := config.ReadJSON(u.HealthPath, &rep); err == nil && rep.Committed && rep.Slot == bootedSlot && reportOf(rep, cur, true) &&
+		!u.guardRejected() {
 		u.set(committed)
 	}
+}
+
+// guardRejected: castmill-trial-guard is rejecting the booted slot (its
+// rejection wins over a commit report saved late).
+func (u *Updater) guardRejected() bool {
+	if u.RejectedPath == "" {
+		return false
+	}
+	_, err := os.Stat(u.RejectedPath)
+	return err == nil
 }
 
 // committed records a committed trial; its version's failed trials no

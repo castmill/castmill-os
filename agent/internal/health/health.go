@@ -465,7 +465,12 @@ func (c *Checker) commit(ctx context.Context, rep *api.HealthReport, slot string
 		return false
 	}
 	c.markedGood(false) // finished: the report says so now
-	c.resetBootCount()  // a new image: earlier boots of this slot don't count
+	if c.HeartbeatPath != "" {
+		// No trial any more: castmill-trial-guard mustn't take a later
+		// stall of /data in this boot for one.
+		_ = os.Remove(c.HeartbeatPath)
+	}
+	c.resetBootCount() // a new image: earlier boots of this slot don't count
 	c.Log.Info("slot committed", "slot", slot)
 	return true
 }

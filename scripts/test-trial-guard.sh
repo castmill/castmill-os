@@ -182,10 +182,19 @@ sh "$GUARD" >/dev/null; quiet || fail "rebooted on a stalled /data outside a tri
 echo "6300.00 1.00" > "$CASTMILL_TRIAL_GUARD_ROOT/proc/uptime"
 sh "$GUARD" >/dev/null; grep -q "systemctl reboot" "$T/calls" || fail "no reboot after /data stalled for 20 minutes"
 grep -q "rauc" "$T/calls" && fail "used RAUC while /data stalls outside a trial"
+# Read errors count as a stall too (a heartbeat: rebooted).
+printf '#!/bin/sh\ncase "$1" in *update.json) echo "cat: I/O error" >&2; exit 1 ;; esac\nexec %s "$@"\n' "$REAL_CAT" > "$T/bin/cat"
+setup activating B B 5000 4600
+sh "$GUARD" >/dev/null 2>&1; grep -q "systemctl reboot" "$T/calls" || fail "no reboot when /data gives read errors during a trial"
+setup idle B B 5000
+sh "$GUARD" >/dev/null 2>&1
+[ -f "$CASTMILL_TRIAL_GUARD_ROOT/run/castmill-health/data-stalled" ] || fail "read errors didn't count as a stall"
+printf '#!/bin/sh\ncase "$1" in *update.json) exec %s 30 ;; esac\nexec %s "$@"\n' "$REAL_SLEEP" "$REAL_CAT" > "$T/bin/cat"
 # ...and a commit that hung after mark-good is rejected, not just rebooted.
 setup activating B B 5000 4600
 : > "$CASTMILL_TRIAL_GUARD_ROOT/run/castmill-health/marked-good"
 sh "$GUARD" >/dev/null; acted || fail "a hung commit on a stalled /data was only rebooted"
+[ -e "$CASTMILL_TRIAL_GUARD_ROOT/run/castmill-health/rejected" ] || fail "no rejected marker for the agent"
 rm -f "$T/bin/cat"
 # A read that works again forgets the stall.
 setup idle B B 5000

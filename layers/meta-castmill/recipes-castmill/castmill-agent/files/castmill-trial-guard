@@ -19,6 +19,9 @@ ALIVE=$R/run/castmill-health/alive
 MARKED=$R/run/castmill-health/marked-good
 # The uptime at which /data first didn't answer a read, while it doesn't.
 STALLED=$R/run/castmill-health/data-stalled
+# Left before the guard marks the slot bad: a commit report that a hung
+# health check saves afterwards is then ignored by the agent.
+REJECTED=$R/run/castmill-health/rejected
 NOTE=$R/data/castmill/state/trial-guard
 
 # bounded SECONDS COMMAND...: runs the command for at most SECONDS; its
@@ -51,6 +54,12 @@ reboot_now() {
     sleep 60
     bounded 10 sync
     reboot -n -f
+}
+
+# reject_slot: marks the booted slot bad, within a minute; RAUC's status.
+reject_slot() {
+    : > "$REJECTED"
+    bounded 60 rauc status mark-bad booted
 }
 
 # Decide under the health check's verdict lock: it can't commit the slot
@@ -98,13 +107,14 @@ snapshot() {
 }
 bounded 30 snapshot
 rc=$?
-if [ "$rc" = 124 ]; then
-    # Whether this is a trial can't be read. A commit hung after RAUC
+if [ "$rc" != 0 ]; then
+    # /data stalls or gives read errors: whether this is a trial can't be
+    # read. A commit hung after RAUC
     # marked the slot good (marked-good): rebooting alone would keep the
     # slot, so reject it first (no note: /data is what stalls).
     if [ -f "$MARKED" ]; then
         echo "castmill-trial-guard: /data doesn't answer and the health check hung committing the slot; rejecting slot"
-        bounded 60 rauc status mark-bad booted
+        reject_slot
         reboot_now
         exit 0
     fi
@@ -128,7 +138,6 @@ if [ "$rc" = 124 ]; then
     exit 0
 fi
 rm -f "$STALLED"
-[ "$rc" = 0 ] || exit 0
 UPDATE=$SNAP/update.json
 HEALTH=$SNAP/health.json
 
@@ -194,7 +203,7 @@ echo "castmill-trial-guard: $reason; rejecting slot $booted"
 # At most a minute for RAUC and half a minute for the note (/data may be
 # what hangs), so the reboot below always comes inside the service's
 # timeout.
-if bounded 60 rauc status mark-bad booted; then
+if reject_slot; then
     bounded 30 note
 fi
 reboot_now

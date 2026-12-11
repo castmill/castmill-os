@@ -373,16 +373,26 @@ func TestTrialWithoutRequiredOutputs(t *testing.T) {
 	}
 }
 
+// The heartbeat (the uptime) is there while the trial is decided, and
+// gone once it is committed: no trial any more for castmill-trial-guard.
 func TestTrialWritesAHeartbeat(t *testing.T) {
 	e := newEnv(t)
 	e.trial("B")
 	e.uptime(90 * time.Second)
 	e.check.HeartbeatPath = filepath.Join(e.root, "run/castmill-health/alive")
+	var during string
+	e.check.commitSaving = func() {
+		b, _ := os.ReadFile(e.check.HeartbeatPath)
+		during = string(b)
+	}
 	if _, err := e.check.Run(context.Background(), false); err != nil {
 		t.Fatal(err)
 	}
-	if b, err := os.ReadFile(e.check.HeartbeatPath); err != nil || string(b) != "90\n" {
-		t.Fatalf("heartbeat %q %v", b, err)
+	if during != "90\n" {
+		t.Fatalf("heartbeat during the trial %q", during)
+	}
+	if _, err := os.Stat(e.check.HeartbeatPath); !os.IsNotExist(err) {
+		t.Fatalf("heartbeat left after the commit: %v", err)
 	}
 }
 
