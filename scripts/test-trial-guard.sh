@@ -156,11 +156,16 @@ grep -q "systemctl reboot" "$T/calls" || fail "no reboot after RAUC ignored SIGT
 # A /data that hangs writing the note doesn't hold up the reboot.
 setup activating B B 1300
 printf '#!/bin/sh\necho "rauc $*" >> "%s/calls"\n' "$T" > "$T/bin/rauc"
-printf '#!/bin/sh\nexec %s 30\n' "$REAL_SLEEP" > "$T/bin/sync"
+printf '#!/bin/sh\necho "sync $*" >> "%s/calls"\nexec %s 30\n' "$T" "$REAL_SLEEP" > "$T/bin/sync"
+chmod +x "$T/bin/sync" # not executable, the host's sync would run instead
+# A sleep that takes time again (the cases above made it instant), so the
+# note gets as far as its sync before its time is up.
+printf '#!/bin/sh\necho "sleep $*" >> "%s/calls"\nexec %s 0.05\n' "$T" "$REAL_SLEEP" > "$T/bin/sleep"
 start=$(date +%s)
 sh "$GUARD" >/dev/null
 [ $(( $(date +%s) - start )) -lt 20 ] || fail "waited for a note that hangs"
 acted || fail "no rollback after the note hung"
+grep -q "^sync" "$T/calls" || fail "the hanging sync wasn't used"
 rm -f "$T/bin/sync"
 # A /data that stalls while the guard reads the update state: a trial
 # (its health check left a heartbeat this boot) is rebooted, without RAUC;
