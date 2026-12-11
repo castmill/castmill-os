@@ -31,6 +31,8 @@ type fakeDevice struct {
 	marks      []string
 	bad        map[string]bool // bootname -> marked bad
 	markErr    error           // returned by Mark("active", "booted")
+	otherErr   error           // returned by Mark("active", "other")
+	rebootErr  error           // returned by Reboot
 }
 
 func (f *fakeDevice) other() string {
@@ -71,6 +73,9 @@ func (f *fakeDevice) Install(_ context.Context, src string, _ rauc.InstallOption
 func (f *fakeDevice) Mark(_ context.Context, st, slot string) error {
 	f.marks = append(f.marks, st+":"+slot)
 	if st == "active" && slot == "other" {
+		if f.otherErr != nil {
+			return f.otherErr
+		}
 		f.primary = f.other()
 	}
 	if st == "active" && slot == "booted" {
@@ -91,7 +96,7 @@ func (f *fakeDevice) Mark(_ context.Context, st, slot string) error {
 	return nil
 }
 
-func (f *fakeDevice) Reboot(context.Context) error { f.reboots++; return nil }
+func (f *fakeDevice) Reboot(context.Context) error { f.reboots++; return f.rebootErr }
 
 type harness struct {
 	t   *testing.T
@@ -1000,5 +1005,74 @@ func TestLateCommitAfterTheGuardRejected(t *testing.T) {
 	st := state.LoadUpdate(u.StatePath)
 	if st.State != api.UpdateRolledBack || st.Failures[state.VersionKey("v1")] != 1 || slices.Contains(st.Rejected, "1") {
 		t.Fatalf("expected a failed trial, not a ban: %+v", st)
+	}
+}
+
+// A reboot request that fails after the activation is asked again; when it
+// keeps failing the activation is undone (the slot disarmed), to be done
+// again later, instead of staying "activating" for good.
+func TestFailedRebootAfterActivation(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "00:00", End: "00:00"}}
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u"})
+	step(t, u)
+	h.dev.rebootErr = errors.New("logind: timeout")
+	if err := u.Step(context.Background()); err == nil || u.Status().State != api.UpdateActivating {
+		t.Fatalf("%v %+v", err, u.Status())
+	}
+	_ = u.Step(context.Background())
+	if h.dev.reboots != 2 {
+		t.Fatalf("reboot not asked again: %d", h.dev.reboots)
+	}
+	h.now = h.now.Add(11 * time.Minute)
+	step(t, u)
+	if s := u.Status(); s.State != api.UpdateInstalled || h.dev.primary != "A" {
+		t.Fatalf("activation not undone: %+v, primary %s", s, h.dev.primary)
+	}
+	h.dev.rebootErr = nil
+	step(t, u)
+	if u.Status().State != api.UpdateActivating || h.dev.primary != "B" {
+		t.Fatalf("not activated again: %+v", u.Status())
+	}
+}
+
+// Castmill clearing the target (version null, ADR-0010: no update) cancels
+// an update that is installed and not activated yet.
+func TestClearedTargetCancelsAnInstalledUpdate(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "02:00", End: "05:00"}}
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u"})
+	step(t, u) // installed, waiting for the window
+	if u.Status().State != api.UpdateInstalled {
+		t.Fatalf("%+v", u.Status())
+	}
+	u.SetDesired(&api.Desired{})
+	step(t, u)
+	h.now = time.Date(2026, 11, 24, 3, 0, 0, 0, time.UTC) // in the window
+	step(t, u)
+	if s := u.Status(); s.State != api.UpdateIdle || h.dev.reboots != 0 || h.dev.primary != "A" {
+		t.Fatalf("a cleared target was still activated: %+v, reboots %d", s, h.dev.reboots)
+	}
+}
+
+// RAUC refusing to switch slots isn't an activation: a later boot of the
+// old slot isn't counted as a failed trial.
+func TestMarkActiveErrorIsNotAFallback(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "00:00", End: "00:00"}}
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u"})
+	step(t, u)
+	h.dev.otherErr = errors.New("autoboot.txt: read-only file system")
+	if err := u.Step(context.Background()); err == nil {
+		t.Fatal("expected the activation to fail")
+	}
+	h.dev.versions["B"] = "v1"
+	u = h.boot() // rebooted for another reason
+	st := state.LoadUpdate(u.StatePath)
+	if st.State != api.UpdateInstalled || st.Failures[state.VersionKey("v1")] != 0 {
+		t.Fatalf("a refused activation counted as a failed trial: %+v", st)
 	}
 }

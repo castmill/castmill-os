@@ -446,6 +446,9 @@ func (u *Updater) Step(ctx context.Context) error {
 		cancel()
 		if err == nil {
 			if b := st.Booted(); b != nil {
+				if b.Bootname != cur.TargetSlot && u.activatedThisBoot(cur) {
+					return u.rebootAgain(ctx, cur)
+				}
 				u.RefreshCommit(b.Bootname)
 			}
 		}
@@ -453,7 +456,13 @@ func (u *Updater) Step(ctx context.Context) error {
 	case api.UpdateRunning:
 		// Committed: a newer desired version is installed as from idle.
 	case api.UpdateInstalled:
-		if d == nil || d.Version == "" || d.Version == cur.Version {
+		if d != nil && d.Version == "" {
+			// Castmill no longer targets any version (ADR-0010: "no
+			// update"): the installed one isn't activated.
+			u.cancelInstalled(ctx)
+			return nil
+		}
+		if d == nil || d.Version == cur.Version {
 			return u.maybeActivate(ctx)
 		}
 		// Superseded before activation: the desired version is installed
@@ -617,11 +626,63 @@ func (u *Updater) maybeActivate(ctx context.Context) error {
 	// No deadline: if RAUC switched slots but the answer was given up on,
 	// the state would say "installed" with the new slot about to boot.
 	if err := u.RAUC.Mark(ctx, "active", "other"); err != nil {
-		u.set(func(s *state.Update) { s.LastError = err.Error() })
+		u.set(func(s *state.Update) {
+			s.LastError = err.Error()
+			if ctx.Err() == nil {
+				// RAUC answered with an error: nothing was switched, so a
+				// later boot of this slot isn't a fallback.
+				s.ActivationIntent, s.ActivationBoot = 0, ""
+			}
+		})
 		return err
 	}
 	u.set(func(s *state.Update) { s.State, s.ActivatedAt = api.UpdateActivating, u.now().UTC() })
-	return u.Rebooter.Reboot(ctx)
+	rctx, cancel := context.WithTimeout(ctx, rebootTimeout)
+	defer cancel()
+	return u.Rebooter.Reboot(rctx)
+}
+
+// rebootTimeout bounds a reboot request; activationGiveUp is how long an
+// activation whose reboot doesn't happen is retried before it is undone
+// (activated again in a later window).
+const (
+	rebootTimeout    = 30 * time.Second
+	activationGiveUp = 10 * time.Minute
+)
+
+// rebootAgain retries the reboot of an activation whose reboot didn't
+// happen, and undoes the activation when that keeps failing.
+func (u *Updater) rebootAgain(ctx context.Context, cur state.Update) error {
+	if u.Rebooter == nil || u.now().Sub(cur.ActivatedAt) > activationGiveUp {
+		u.Log.Warn("the reboot into the new version didn't happen; undoing the activation")
+		u.abandonActivation(ctx)
+		return nil
+	}
+	rctx, cancel := context.WithTimeout(ctx, rebootTimeout)
+	defer cancel()
+	return u.Rebooter.Reboot(rctx)
+}
+
+// cancelInstalled drops an installed update that was never tried: the state
+// goes back to idle. A slot that may still be armed (an activation undone
+// without disarming it) is disarmed first; if RAUC refuses, it stays
+// "installed" (the next boot into it is a trial) and is tried again later.
+func (u *Updater) cancelInstalled(ctx context.Context) {
+	cur := u.get()
+	if cur.ActivationIntent != 0 {
+		mctx, cancel := context.WithTimeout(ctx, raucTimeout)
+		err := u.RAUC.Mark(mctx, "active", "booted")
+		cancel()
+		if err != nil {
+			u.Log.Warn("cancelling the installed update: the new slot stays armed", "err", err)
+			return
+		}
+	}
+	u.set(func(s *state.Update) {
+		s.State, s.ActivationIntent, s.ActivationBoot = api.UpdateIdle, 0, ""
+		s.LastError = "cancelled: Castmill no longer targets " + s.Version
+	})
+	u.Log.Info("installed update cancelled", "version", cur.Version)
 }
 
 func summarize(cs []api.HealthCheck) string {
