@@ -134,3 +134,44 @@ func TestNextStart(t *testing.T) {
 		t.Errorf("invalid windows: %s", got)
 	}
 }
+
+// A window with Start == End is the whole day for In, so NextStart has it
+// begin at midnight, not at the Start written: a retry or a trial's end
+// isn't put off to later in a day whose window is already open.
+func TestNextStartOfAWholeDayWindow(t *testing.T) {
+	ws := []api.Window{{Days: []string{"mon"}, Start: "15:00", End: "15:00"}}
+	sun := time.Date(2026, 11, 22, 20, 0, 0, 0, time.UTC) // a Sunday
+	got := NextStart(ws, time.UTC, sun)
+	if want := time.Date(2026, 11, 23, 0, 0, 0, 0, time.UTC); !got.Equal(want) {
+		t.Fatalf("got %s, want %s", got, want)
+	}
+	if !In(ws, got) || In(ws, got.Add(-time.Minute)) {
+		t.Fatal("NextStart and In disagree on where the window begins")
+	}
+	// Inside that window: the next one is a week later.
+	if got := NextStart(ws, time.UTC, got.Add(16*time.Hour)); !got.Equal(time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("next after the open window: %s", got)
+	}
+}
+
+// Wherever NextStart says a window begins, In says it is open.
+func TestNextStartIsInAWindow(t *testing.T) {
+	sets := [][]api.Window{
+		{{Start: "03:00", End: "05:00"}},
+		{{Start: "22:00", End: "02:00", Days: []string{"fri"}}},
+		{{Start: "24:00", End: "01:00", Days: []string{"sat"}}},
+		{{Start: "09:30", End: "09:30", Days: []string{"tue", "thu"}}},
+		{{Start: "00:00", End: "00:00"}},
+		{{Start: "24:00", End: "24:00", Days: []string{"sun"}}},
+	}
+	start := time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC)
+	for _, ws := range sets {
+		for h := 0; h < 24*8; h += 5 {
+			from := start.Add(time.Duration(h) * time.Hour)
+			n := NextStart(ws, time.UTC, from)
+			if n.IsZero() || n.Before(from) || !In(ws, n) {
+				t.Fatalf("%+v from %s: NextStart %s (In %v)", ws, from, n, In(ws, n))
+			}
+		}
+	}
+}

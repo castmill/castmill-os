@@ -139,6 +139,7 @@ func ShouldActivate(p Policy, now time.Time) Decision {
 
 // NextStart is the start of the first window that begins at or after t,
 // in device-local time (loc), looking 8 days ahead; zero when there is none.
+// It agrees with In: a whole-day window (Start == End) begins at midnight.
 // A trial that can't decide ends there (ADR-0014, rule 4).
 func NextStart(ws []api.Window, loc *time.Location, t time.Time) time.Time {
 	if len(ws) == 0 {
@@ -157,6 +158,11 @@ func NextStart(ws []api.Window, loc *time.Location, t time.Time) time.Time {
 			s, err := parseClock(w.Start)
 			if err != nil || !dayOK(w, d.Weekday()) {
 				continue
+			}
+			if e, err := parseClock(w.End); err != nil {
+				continue // In ignores it too
+			} else if e == s {
+				s = 0 // the whole day (In): it starts at midnight
 			}
 			st := time.Date(d.Year(), d.Month(), d.Day(), s/60, s%60, 0, 0, loc)
 			if st.Before(lt) {
