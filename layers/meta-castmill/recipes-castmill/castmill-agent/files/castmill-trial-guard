@@ -111,6 +111,13 @@ snapshot() {
 }
 bounded 30 snapshot
 rc=$?
+# No update state, though a trial left its notes in /run (a heartbeat or
+# marked-good, only written during a trial, which needs that state): its
+# lookup failed rather than the file being missing. Unreadable, then.
+if [ "$rc" = 0 ] && [ ! -f "$SNAP/update.json" ] && [ ! -f "$COMMITTED" ] &&
+    { [ -f "$ALIVE" ] || [ -f "$MARKED" ]; }; then
+    rc=1
+fi
 if [ "$rc" != 0 ]; then
     # /data stalls or gives read errors: whether this is a trial can't be
     # read. A health check deciding one left its heartbeat (in /run). While

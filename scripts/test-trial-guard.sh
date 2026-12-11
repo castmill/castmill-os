@@ -215,4 +215,13 @@ FAKE_FLOCK_TIMEOUT=1 sh "$GUARD" >/dev/null; quiet || fail "acted on a trial com
 setup activating B B 1300
 : > "$CASTMILL_TRIAL_GUARD_ROOT/run/castmill-health/committed"
 sh "$GUARD" >/dev/null; quiet || fail "rebooted a committed boot without a heartbeat"
+# update.json that can't be looked up (looks missing) while a trial's
+# heartbeat is stale: unreadable, so the trial is rebooted, not ignored.
+setup activating B B 5000 4600
+rm "$CASTMILL_TRIAL_GUARD_ROOT/data/castmill/state/update.json"
+sh "$GUARD" >/dev/null; grep -q "systemctl reboot" "$T/calls" || fail "a failed lookup of update.json hid a trial"
+# Missing for real, no trial notes: nothing to do.
+setup idle B B 5000
+rm "$CASTMILL_TRIAL_GUARD_ROOT/data/castmill/state/update.json"
+sh "$GUARD" >/dev/null; quiet || fail "acted without update.json and without a trial"
 echo "castmill-trial-guard: all tests passed"
