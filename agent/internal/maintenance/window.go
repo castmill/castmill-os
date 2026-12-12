@@ -136,3 +136,67 @@ func ShouldActivate(p Policy, now time.Time) Decision {
 	}
 	return Decision{false, "outside maintenance window"}
 }
+
+// NextStart is the start of the first window that begins at or after t,
+// in device-local time (loc), looking 8 days ahead; zero when there is none.
+// It agrees with In: a whole-day window (Start == End) begins at midnight.
+// A trial that can't decide ends there (ADR-0014, rule 4).
+func NextStart(ws []api.Window, loc *time.Location, t time.Time) time.Time {
+	if len(ws) == 0 {
+		ws = DefaultWindows
+	}
+	if loc == nil {
+		loc = time.UTC
+	}
+	lt := t.In(loc)
+	var best time.Time
+	// From the day before: a "24:00" start belongs to its own day (Days)
+	// but falls at midnight of the next.
+	for day := -1; day <= 8; day++ {
+		d := time.Date(lt.Year(), lt.Month(), lt.Day()+day, 12, 0, 0, 0, loc)
+		for _, w := range ws {
+			s, err := parseClock(w.Start)
+			if err != nil || !dayOK(w, d.Weekday()) {
+				continue
+			}
+			if e, err := parseClock(w.End); err != nil {
+				continue // In ignores it too
+			} else if e == s {
+				s = 0 // the whole day (In): it starts at midnight
+			}
+			st := time.Date(d.Year(), d.Month(), d.Day(), s/60, s%60, 0, 0, loc)
+			if st.Hour()*60+st.Minute() != s%1440 {
+				// The start falls in a clock change's skipped hour, and
+				// time.Date moved it out of the gap (forward or backward,
+				// depending on the zone). The window opens at the first
+				// minute after the gap, if it is still open then; otherwise
+				// it doesn't happen that day.
+				p, end := st.Add(-3*time.Hour), st.Add(3*time.Hour)
+				for p.Before(end) && !(p.Day() == d.Day() && p.Hour()*60+p.Minute() >= s) {
+					p = p.Add(time.Minute)
+				}
+				if !p.Before(end) || !In([]api.Window{w}, p) {
+					continue
+				}
+				st = p
+			} else {
+				// In a clock change's repeated hour the start happens
+				// twice, and time.Date may give the second: the window
+				// opens at the first.
+				for _, back := range []time.Duration{30 * time.Minute, time.Hour} {
+					if e := st.Add(-back); e.Day() == st.Day() && e.Hour() == st.Hour() && e.Minute() == st.Minute() {
+						st = e
+						break
+					}
+				}
+			}
+			if st.Before(lt) {
+				continue
+			}
+			if best.IsZero() || st.Before(best) {
+				best = st
+			}
+		}
+	}
+	return best
+}

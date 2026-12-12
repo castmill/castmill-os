@@ -17,6 +17,14 @@ export AUTOBOOT="$T/autoboot.txt"
 export REBOOT_PARAM="$T/run/reboot-param"
 export BAD_FILE="$T/data/tryboot-bad"
 export PROC_CMDLINE="$T/cmdline"
+# A global sync (no -f) would wait for every file system, a stalled /data
+# included: the backend must only flush the boot partition.
+REAL_SYNC=$(command -v sync)
+mkdir -p "$T/bin"
+# shellcheck disable=SC2016 # $1 and $@ belong to the fake sync
+printf '#!/bin/sh\n[ "$1" = -f ] && exec %s "$@"\necho global >> "%s/global-sync"\n' "$REAL_SYNC" "$T" > "$T/bin/sync"
+chmod +x "$T/bin/sync"
+PATH="$T/bin:$PATH"
 printf '[all]\ntryboot_a_b=1\nboot_partition=2\n[tryboot]\nboot_partition=3\n' >"$AUTOBOOT"
 
 fails=0
@@ -99,6 +107,8 @@ expect "A committed" A "$(rb get-primary)"
 # Errors.
 if rb set-primary C 2>/dev/null; then fails=$((fails + 1)) && echo "FAIL - unknown slot accepted"; else echo "ok   - unknown slot rejected"; fi
 if rb set-state A maybe 2>/dev/null; then fails=$((fails + 1)) && echo "FAIL - unknown state accepted"; else echo "ok   - unknown state rejected"; fi
+
+if [ -e "$T/global-sync" ]; then fails=$((fails + 1)) && echo "FAIL - a global sync (would wait for a stalled /data)"; else echo "ok   - only the boot partition is flushed"; fi
 
 [ "$fails" = 0 ] || { echo "$fails failed"; exit 1; }
 echo "all passed"

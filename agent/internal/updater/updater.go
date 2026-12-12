@@ -15,7 +15,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -52,6 +55,19 @@ type Updater struct {
 	// keeps the health check from deciding until release is called, once
 	// the installation shows in the saved state.
 	Hold func() (held bool, release func())
+	// Reachable reports whether Castmill answered recently: an update is
+	// activated only then (ADR-0014, rule 1). Nil: always.
+	Reachable func() bool
+	// Baseline measures what the device has, recorded just before an
+	// activation for the new version's trial (ADR-0014, rule 2). Nil: none.
+	Baseline func() state.Baseline
+	// RejectedPath exists once castmill-trial-guard started rejecting the
+	// booted slot: a commit report saved after it (by a health check that
+	// hung saving it) doesn't count. Empty: none.
+	RejectedPath string
+	// BootID returns the kernel's boot ID, recorded with an activation so a
+	// restart in the same boot is told from a fallback. Nil: not told apart.
+	BootID func() string
 	// OnChange is called after every state change (to report to the backend).
 	OnChange func(api.UpdateStatus)
 	Now      func() time.Time
@@ -87,8 +103,11 @@ func (u *Updater) Resume(ctx context.Context) error {
 	if !u.loaded {
 		u.loaded = true
 		u.st = state.LoadUpdate(u.StatePath)
-		if u.st.State == api.UpdateRolledBack && !slices.Contains(u.st.Rejected, u.st.Version) {
-			u.st.Rejected = append(u.st.Rejected, u.st.Version) // state saved before the list existed
+		// State saved before the list existed. A failed trial waiting for
+		// its retry (ADR-0014, rule 5) has a retry time instead.
+		if k := state.VersionKey(u.st.Version); u.st.State == api.UpdateRolledBack &&
+			!slices.Contains(u.st.Rejected, k) && u.st.Failures[k] == 0 {
+			u.st.Rejected = append(u.st.Rejected, k)
 		}
 	}
 	u.mu.Unlock()
@@ -114,24 +133,38 @@ func (u *Updater) Resume(ctx context.Context) error {
 			// then): it's on trial, the health check treats it the same.
 			u.set(func(s *state.Update) { s.State, s.ActivatedAt = api.UpdateActivating, u.now().UTC() })
 			u.RefreshCommit(booted.Bootname)
-		} else if o := st.Other(); o == nil || o.BundleVersion != u.get().Version {
+		} else if u.activatedThisBoot(u.get()) {
+			u.abandonActivation(ctx)
+		} else if reason, failed := u.trialFailure(u.get()); failed {
+			// Activated without it being recorded, and its trial failed (the
+			// health check or castmill-trial-guard rejected it).
+			u.failTrial(reason)
+		} else if cur := u.get(); cur.ActivationIntent != 0 && cur.ActivationIntent == cur.Attempt {
+			// Activation was started (saved before RAUC switched slots), and
+			// the previous version runs: the trial failed before anything
+			// recorded it (or power was cut before the switch: one retry).
+			u.failTrial("new version failed to boot (bootloader fallback)")
+		} else if o := st.Other(); o == nil || !sameVersion(o.BundleVersion, u.get().Version) {
 			u.set(func(s *state.Update) { s.State = api.UpdateIdle })
 		}
 	case api.UpdateActivating:
 		cur := u.get()
 		if booted.Bootname == cur.TargetSlot {
 			var rep api.HealthReport
-			if err := config.ReadJSON(u.HealthPath, &rep); err == nil && rep.Committed && rep.Slot == booted.Bootname {
-				u.set(func(s *state.Update) { s.State, s.LastError, s.Reported = api.UpdateRunning, "", false })
+			if err := config.ReadJSON(u.HealthPath, &rep); err == nil && rep.Committed && reportOf(rep, cur, true) && !u.guardRejected() {
+				u.set(committed)
 			}
 			// Otherwise the health check is still running; WaitCommit picks it up.
+		} else if u.activatedThisBoot(cur) {
+			// The reboot into it didn't happen (it failed, or the agent
+			// restarted first): nothing was tried.
+			u.abandonActivation(ctx)
 		} else {
-			reason := "new version failed to boot (bootloader fallback)"
-			var rep api.HealthReport
-			if err := config.ReadJSON(u.HealthPath, &rep); err == nil && rep.Slot == cur.TargetSlot && rep.Result == "fail" {
-				reason = "health check failed: " + summarize(rep.Checks)
+			reason, failed := u.trialFailure(cur)
+			if !failed {
+				reason = "new version failed to boot (bootloader fallback)"
 			}
-			u.rollBack(reason)
+			u.failTrial(reason)
 		}
 	case api.UpdateRunning, api.UpdateIdle:
 		// The update was committed, then its slot was rejected later (the
@@ -140,7 +173,7 @@ func (u *Updater) Resume(ctx context.Context) error {
 		cur := u.get()
 		o := st.Other()
 		if !cur.ActivatedAt.IsZero() && o != nil && o.Bootname == cur.TargetSlot && booted.Bootname != cur.TargetSlot &&
-			o.BootStatus == "bad" && o.BundleVersion == cur.Version {
+			o.BootStatus == "bad" && sameVersion(o.BundleVersion, cur.Version) {
 			reason := "rejected after it was committed (boot loop)"
 			u.rollBack(reason)
 		}
@@ -149,6 +182,124 @@ func (u *Updater) Resume(ctx context.Context) error {
 	u.resumed = true
 	u.mu.Unlock()
 	return nil
+}
+
+func (u *Updater) bootID() string {
+	if u.BootID == nil {
+		return ""
+	}
+	return u.BootID()
+}
+
+// activatedThisBoot: the activation of the current attempt started in this
+// boot, so the previous version still runs because the reboot hasn't
+// happened, not because the trial fell back.
+func (u *Updater) activatedThisBoot(cur state.Update) bool {
+	id := u.bootID()
+	return id != "" && cur.ActivationBoot == id && cur.ActivationIntent != 0 && cur.ActivationIntent == cur.Attempt
+}
+
+// abandonActivation undoes an activation interrupted in its own boot: the
+// update is installed again, to be activated later. The new slot is disarmed
+// when RAUC lets it; otherwise it stays armed, with the state "installed"
+// that the next boot into it treats as a trial (never as a committed
+// version), and the intent kept so a fallback from it still counts.
+func (u *Updater) abandonActivation(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, raucTimeout)
+	defer cancel()
+	err := u.RAUC.Mark(ctx, "active", "booted")
+	u.set(func(s *state.Update) {
+		s.State, s.ActivatedAt = api.UpdateInstalled, time.Time{}
+		if err == nil {
+			s.ActivationIntent, s.ActivationBoot = 0, ""
+		} else {
+			s.LastError = "activation interrupted, the new slot stays armed: " + err.Error()
+		}
+	})
+	if err != nil {
+		u.Log.Warn("activation interrupted; the new slot stays armed", "err", err)
+		return
+	}
+	u.Log.Info("activation interrupted before the reboot; activating again later")
+}
+
+// maxTrial bounds a trial's length, below castmill-trial-guard's 36 hours.
+const maxTrial = 30 * time.Hour
+
+// failTrial records a failed trial (ADR-0014, rule 5): the version is
+// installed again from the next maintenance window on, and rejected at its
+// third failure.
+func (u *Updater) failTrial(reason string) {
+	v := u.get().Version
+	retry := u.nextRetry() // zero on an untrusted clock: computed in Step
+	var rejected bool
+	u.set(func(s *state.Update) { rejected = s.Fail(reason, retry) })
+	if rejected {
+		u.Log.Error("update rolled back for the last time; version rejected", "version", v, "reason", reason)
+	} else {
+		u.Log.Error("update rolled back; trying it again later", "version", v, "reason", reason, "retry_after", retry)
+	}
+}
+
+// nextRetry is the start of the next maintenance window (24 hours without
+// one); zero while the clock isn't trusted.
+func (u *Updater) nextRetry() time.Time {
+	p := maintenance.Policy{}
+	if u.Policy != nil {
+		p = u.Policy()
+	}
+	if !p.TimeTrusted {
+		return time.Time{}
+	}
+	retry := maintenance.NextStart(p.Windows, p.Location, u.now())
+	if retry.IsZero() {
+		retry = u.now().Add(24 * time.Hour)
+	}
+	return retry.UTC()
+}
+
+// trialFailure tells whether the trial of the update cur was rejected by the
+// health check or castmill-trial-guard, and why. Both name the attempt they
+// are about (ADR-0014); a report or note of another attempt doesn't count.
+// The guard's note is consumed.
+func (u *Updater) trialFailure(cur state.Update) (string, bool) {
+	reason, failed := "", false
+	var rep api.HealthReport
+	if err := config.ReadJSON(u.HealthPath, &rep); err == nil && rep.Result == "fail" && reportOf(rep, cur, false) {
+		reason, failed = "health check failed: "+summarize(rep.Checks), true
+	}
+	guard := filepath.Join(filepath.Dir(u.StatePath), "trial-guard")
+	if fi, err := os.Lstat(guard); err == nil && fi.Mode().IsRegular() {
+		if b, err := os.ReadFile(guard); err == nil {
+			// "attempt N" on the first line, the reason on the second.
+			attempt, why, _ := strings.Cut(string(b), "\n")
+			if cur.Attempt != 0 && strings.TrimSpace(attempt) == fmt.Sprintf("attempt %d", cur.Attempt) {
+				reason, failed = "trial guard: "+strings.TrimSpace(why), true
+			}
+		}
+	}
+	_ = os.Remove(guard)
+	return reason, failed
+}
+
+// sameVersion compares versions as Castmill and RAUC write them, with or
+// without a leading "v".
+func sameVersion(a, b string) bool {
+	return strings.TrimPrefix(a, "v") == strings.TrimPrefix(b, "v")
+}
+
+// reportOf tells whether a health report is about the trial of cur: its
+// slot, its version and its attempt. A commit from a release that doesn't
+// number attempts (attempt 0) is taken by slot and version, so a downgrade
+// to one doesn't stay "activating"; a failure isn't.
+func reportOf(rep api.HealthReport, cur state.Update, commit bool) bool {
+	if rep.Slot != cur.TargetSlot || !sameVersion(rep.Version, cur.Version) {
+		return false
+	}
+	if rep.Attempt == 0 {
+		return commit
+	}
+	return rep.Attempt == cur.Attempt
 }
 
 // rollBack records that the current version rolled back: it's never
@@ -167,9 +318,28 @@ func (u *Updater) RefreshCommit(bootedSlot string) {
 		return
 	}
 	var rep api.HealthReport
-	if err := config.ReadJSON(u.HealthPath, &rep); err == nil && rep.Committed && rep.Slot == bootedSlot {
-		u.set(func(s *state.Update) { s.State, s.LastError, s.Reported = api.UpdateRunning, "", false })
+	if err := config.ReadJSON(u.HealthPath, &rep); err == nil && rep.Committed && rep.Slot == bootedSlot && reportOf(rep, cur, true) &&
+		!u.guardRejected() {
+		u.set(committed)
 	}
+}
+
+// guardRejected: castmill-trial-guard is rejecting the booted slot (its
+// rejection wins over a commit report saved late).
+func (u *Updater) guardRejected() bool {
+	if u.RejectedPath == "" {
+		return false
+	}
+	_, err := os.Stat(u.RejectedPath)
+	return err == nil
+}
+
+// committed records a committed trial; its version's failed trials no
+// longer count (ADR-0014, rule 5).
+func committed(s *state.Update) {
+	s.State, s.LastError, s.Reported = api.UpdateRunning, "", false
+	delete(s.Failures, state.VersionKey(s.Version))
+	delete(s.Retry, state.VersionKey(s.Version))
 }
 
 // SetDesired records the backend's desired version.
@@ -268,11 +438,41 @@ func (u *Updater) Step(ctx context.Context) error {
 	cur := u.get()
 
 	switch cur.State {
-	case api.UpdateActivating, api.UpdateRunning:
+	case api.UpdateActivating:
+		// The health check of this boot may have committed the trial since
+		// Resume (it starts after the agent).
+		sctx, cancel := context.WithTimeout(ctx, raucTimeout)
+		st, err := u.RAUC.Status(sctx)
+		cancel()
+		if err == nil {
+			if b := st.Booted(); b != nil {
+				if b.Bootname != cur.TargetSlot && u.activatedThisBoot(cur) {
+					return u.rebootAgain(ctx, cur)
+				}
+				u.RefreshCommit(b.Bootname)
+			}
+		}
 		return nil // waiting for the reboot / health check / report
+	case api.UpdateRunning:
+		// Committed: a newer desired version is installed as from idle.
 	case api.UpdateInstalled:
-		if d == nil || d.Version == "" || d.Version == cur.Version {
+		if d != nil && d.Version == "" {
+			// Castmill no longer targets any version (ADR-0010: "no
+			// update"): the installed one isn't activated.
+			u.cancelInstalled(ctx)
+			return nil
+		}
+		if d == nil || d.Version == cur.Version {
 			return u.maybeActivate(ctx)
+		}
+		if cur.ActivationIntent != 0 {
+			// Its activation started and the slot may still be armed (the
+			// disarm failed): installing another version over it could
+			// leave that slot to boot outside any trial. Disarm first.
+			u.abandonActivation(ctx)
+			if u.get().ActivationIntent != 0 {
+				return nil
+			}
 		}
 		// Superseded before activation: the desired version is installed
 		// over it below. Until that starts the state stays, so the slot
@@ -292,7 +492,7 @@ func (u *Updater) Step(ctx context.Context) error {
 	if booted == nil || other == nil {
 		return errors.New("A/B slots not found")
 	}
-	if d.Version == booted.BundleVersion {
+	if sameVersion(d.Version, booted.BundleVersion) {
 		return nil
 	}
 	if booted.BootStatus == "bad" {
@@ -302,8 +502,25 @@ func (u *Updater) Step(ctx context.Context) error {
 		// it's kept.
 		return nil
 	}
-	if slices.Contains(cur.Rejected, d.Version) {
+	if slices.Contains(cur.Rejected, state.VersionKey(d.Version)) {
 		return nil // rolled back before; the backend must offer a different version
+	}
+	if retry, failed := cur.Retry[state.VersionKey(d.Version)]; failed {
+		// Its trial failed: tried again from the next window, "Update now"
+		// too, whatever was tried since. The time is computed on a trusted
+		// clock: if it wasn't when the trial failed, or it is more than 8
+		// days ahead (a wrong clock), it's computed now.
+		now := u.now()
+		if u.nextRetry().IsZero() {
+			return nil // clock not trusted yet: it may be far ahead
+		}
+		if retry.IsZero() || retry.Sub(now) > 8*24*time.Hour {
+			retry = u.nextRetry()
+			u.set(func(s *state.Update) { s.Retry[state.VersionKey(d.Version)] = retry })
+		}
+		if now.Before(retry) {
+			return nil
+		}
 	}
 	if d.BundleURL == "" {
 		return errors.New("desired version without bundle URL")
@@ -329,7 +546,8 @@ func (u *Updater) Step(ctx context.Context) error {
 func (u *Updater) install(ctx context.Context, d *api.Desired, from, target string) error {
 	if ok, err := u.begin(state.Update{State: api.UpdateInstalling, Version: d.Version, BundleURL: d.BundleURL,
 		ActivatePolicy: d.ActivatePolicy, Security: d.Security, TargetSlot: target, FromVersion: from,
-		Rejected: u.get().Rejected}); !ok {
+		Rejected: u.get().Rejected, Failures: u.get().Failures, Retry: u.get().Retry,
+		Attempt: u.get().Attempt + 1}); !ok {
 		return err
 	}
 	u.Log.Info("installing update", "version", d.Version, "url", d.BundleURL, "slot", target)
@@ -383,15 +601,112 @@ func (u *Updater) maybeActivate(ctx context.Context) error {
 	if u.Rebooter == nil {
 		return errors.New("cannot activate: reboot not available")
 	}
-	u.Log.Info("activating update", "version", cur.Version, "reason", dec.Reason)
+	if u.Reachable != nil && !u.Reachable() {
+		// The new version is judged partly by reaching Castmill: start its
+		// trial only when the current one does (ADR-0014, rule 1).
+		u.Log.Info("not activating while Castmill isn't reached", "version", cur.Version)
+		return nil
+	}
+	// What the device has, and how long the trial may wait: the first
+	// window at least 12 hours from now, or 24 hours (ADR-0014, rule 4).
+	// At most 30 hours: castmill-trial-guard ends any trial at 36 hours of
+	// uptime, and the health check must decide before it does.
+	trialFor := 24 * time.Hour
+	if next := maintenance.NextStart(p.Windows, p.Location, u.now().Add(12*time.Hour)); !next.IsZero() {
+		trialFor = min(next.Sub(u.now()), maxTrial)
+	}
+	var base *state.Baseline
+	if u.Baseline != nil {
+		b := u.Baseline()
+		base = &b
+	}
+	// Saved before the activation: the new slot's trial needs them.
+	next := u.get()
+	next.Baseline, next.TrialSeconds = base, int64(trialFor/time.Second)
+	next.ActivationIntent = next.Attempt
+	next.ActivationBoot = u.bootID()
+	if err := state.SaveUpdate(u.StatePath, next); err != nil {
+		return fmt.Errorf("saving the trial's baseline: %w", err)
+	}
+	u.mu.Lock()
+	u.st = next
+	u.mu.Unlock()
+	u.Log.Info("activating update", "version", cur.Version, "reason", dec.Reason, "trial", trialFor)
 	// No deadline: if RAUC switched slots but the answer was given up on,
 	// the state would say "installed" with the new slot about to boot.
 	if err := u.RAUC.Mark(ctx, "active", "other"); err != nil {
-		u.set(func(s *state.Update) { s.LastError = err.Error() })
+		// An error doesn't prove nothing was switched (the reply may have
+		// been lost): disarm. Only a confirmed disarm clears the intent, so
+		// a later boot of the old slot isn't taken for a fallback.
+		u.abandonActivation(ctx)
+		u.set(func(s *state.Update) { s.LastError = "activation failed: " + err.Error() })
 		return err
 	}
 	u.set(func(s *state.Update) { s.State, s.ActivatedAt = api.UpdateActivating, u.now().UTC() })
-	return u.Rebooter.Reboot(ctx)
+	rctx, cancel := context.WithTimeout(ctx, rebootTimeout)
+	defer cancel()
+	return u.Rebooter.Reboot(rctx)
+}
+
+// rebootTimeout bounds a reboot request; activationGiveUp is how long an
+// activation whose reboot doesn't happen is retried before it is undone
+// (activated again in a later window).
+const (
+	rebootTimeout    = 30 * time.Second
+	activationGiveUp = 10 * time.Minute
+)
+
+// rebootAgain retries the reboot of an activation whose reboot didn't
+// happen, and undoes the activation when that keeps failing.
+func (u *Updater) rebootAgain(ctx context.Context, cur state.Update) error {
+	if u.Rebooter == nil || u.now().Sub(cur.ActivatedAt) > activationGiveUp {
+		u.Log.Warn("the reboot into the new version didn't happen; undoing the activation")
+		u.abandonActivation(ctx)
+		return nil
+	}
+	rctx, cancel := context.WithTimeout(ctx, rebootTimeout)
+	defer cancel()
+	return u.Rebooter.Reboot(rctx)
+}
+
+// cancelInstalled drops an installed update that was never tried: the state
+// goes back to idle. Its slot is marked bad first (and disarmed if it may
+// still be armed): idle no longer protects it, and a fallback into it (the
+// boot-loop guard) would take an untried image as good. If RAUC refuses,
+// it stays "installed" (the next boot into it is a trial) and is tried
+// again later.
+func (u *Updater) cancelInstalled(ctx context.Context) {
+	if u.Hold != nil {
+		// As for an installation: the health check's boot-loop guard reads
+		// the other slot and then this state, and mustn't see them change
+		// in between (it would reject the running slot too).
+		held, release := u.Hold()
+		defer release()
+		if held {
+			return
+		}
+	}
+	cur := u.get()
+	mark := func(state, slot string) error {
+		mctx, cancel := context.WithTimeout(ctx, raucTimeout)
+		defer cancel()
+		return u.RAUC.Mark(mctx, state, slot)
+	}
+	if cur.ActivationIntent != 0 {
+		if err := mark("active", "booted"); err != nil {
+			u.Log.Warn("cancelling the installed update: the new slot stays armed", "err", err)
+			return
+		}
+	}
+	if err := mark("bad", "other"); err != nil {
+		u.Log.Warn("cancelling the installed update: its slot can't be marked bad", "err", err)
+		return
+	}
+	u.set(func(s *state.Update) {
+		s.State, s.ActivationIntent, s.ActivationBoot = api.UpdateIdle, 0, ""
+		s.LastError = "cancelled: Castmill no longer targets " + s.Version
+	})
+	u.Log.Info("installed update cancelled", "version", cur.Version)
 }
 
 func summarize(cs []api.HealthCheck) string {

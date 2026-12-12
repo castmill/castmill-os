@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/castmill/castmill-os/agent/internal/api"
@@ -50,7 +51,45 @@ type Checker struct {
 	Now func() time.Time
 	// Interval between attempts during a trial boot.
 	Interval time.Duration
+	// Baseline is what the device had before the update was activated
+	// (ADR-0014); nil outside a trial and for an update activated by a
+	// version that didn't record one.
+	Baseline *state.Baseline
+	// HeartbeatPath gets the uptime at every attempt of a trial, for
+	// castmill-trial-guard; empty: none.
+	HeartbeatPath string
+	// VerdictLockPath is locked (flock) while the trial's verdict is given:
+	// mark-good or mark-bad and the report. castmill-trial-guard takes the
+	// same lock, so it can't reject a slot the check is committing; empty:
+	// no lock.
+	VerdictLockPath string
+	// FailingPath keeps, per check, the uptime at which it started failing
+	// in this boot, so a restart of the health check doesn't reset the 10
+	// minutes of ADR-0014, rule 3 (it lives in /run); empty: in memory.
+	FailingPath string
+	// MarkedGoodPath exists from the moment a commit asks RAUC to mark the
+	// slot good until its report is saved: the slot may be good in the
+	// bootloader with nothing in /data saying so. castmill-trial-guard,
+	// finding the lock held or /data stalled, then rejects the slot rather
+	// than only rebooting (commit re-checks RejectedPath after mark-good,
+	// so the rejection wins); empty: none.
+	MarkedGoodPath string
+	// CommittedPath is created once the booted slot is committed in this
+	// boot: castmill-trial-guard checks it last, so a commit that finished
+	// after it read the report isn't taken for a silent check; empty: none.
+	CommittedPath string
+	// RejectedPath exists once the booted slot was rejected in this boot,
+	// by castmill-trial-guard or by this check: final, nothing marks it
+	// good again (that would undo the rollback); empty: none.
+	RejectedPath string
+	// commitSaving, when set (tests), runs just before a commit's report is
+	// saved.
+	commitSaving func()
 }
+
+// Checks that prove the new version is at fault when they keep failing,
+// and checks that only make a trial wait (ADR-0014, rules 3 and 4).
+var waitChecks = map[string]bool{"backend": true, "outputs": true}
 
 func (c *Checker) now() time.Time {
 	if c.Now != nil {
@@ -108,17 +147,32 @@ func (c *Checker) Check(ctx context.Context) []api.HealthCheck {
 	sort.Strings(connected)
 	// A display the device schedule put in standby may have disconnected
 	// (TVs often drop the HDMI hotplug line), e.g. during a night-time update.
+	// Per connector: with two cards a name can be connected on one and in
+	// standby (disconnected) on the other, or in standby on both.
 	var standby []string
+	standbyScreens := 0
 	if rtErr == nil {
+		disconnected := disconnectedNames(c.SysRoot)
 		for name, d := range rt.Display {
-			if d.Power == state.PowerOff && !outs[name] {
-				standby = append(standby, name)
+			if d.Power != state.PowerOff {
+				continue
+			}
+			if _, known := outs[name]; !known {
+				standby, standbyScreens = append(standby, name), standbyScreens+1 // its connector is gone
+			} else if n := disconnected[name]; n > 0 {
+				standby, standbyScreens = append(standby, name), standbyScreens+n
 			}
 		}
 	}
 	sort.Strings(standby)
 	haveOutput := len(connected) > 0 || len(standby) > 0
-	if c.Cfg.Health.RequireOutput {
+	if b := c.Baseline; b != nil && c.Cfg.Health.RequireOutput {
+		// As many screens as before the update (a TV switched off at the
+		// wall since then makes the trial wait, not fail).
+		n := connectedScreens(c.SysRoot) + standbyScreens
+		add("outputs", n >= b.Connected, "connected: %s; in scheduled standby: %s; %d of %d before the update",
+			orNone(connected), orNone(standby), n, b.Connected)
+	} else if c.Cfg.Health.RequireOutput {
 		add("outputs", haveOutput, "connected: %s; in scheduled standby: %s", orNone(connected), orNone(standby))
 	}
 
@@ -139,24 +193,46 @@ func (c *Checker) Check(ctx context.Context) []api.HealthCheck {
 			stale = append(stale, o)
 		}
 	}
-	add("frames", len(stale) == 0 && (haveOutput || !c.Cfg.Health.RequireOutput),
-		"no recent frame on: %s", orNone(stale))
+	add("frames", len(stale) == 0, "no recent frame on: %s", orNone(stale))
 
-	// 5. Backend reached, or the network is down for reasons outside the device.
-	switch {
-	case rt != nil && rtErr == nil && c.now().Sub(rt.BackendOK) <= backendMaxAge:
-		add("backend", true, "reached at %s", rt.BackendOK.Format(time.RFC3339))
-	default:
-		down, why := NetworkDown(c.SysRoot)
+	// 5. Castmill answered (any HTTP answer, a server error included). Not
+	// reaching it makes a trial wait; whether the network is up is only
+	// detail: a version that breaks the network must not pass this way.
+	reached := false
+	if rt != nil && rtErr == nil {
+		seen := rt.BackendSeen
+		if rt.BackendOK.After(seen) {
+			seen = rt.BackendOK
+		}
+		if state.AnsweredWithin(rt, c.uptime().Seconds(), c.now(), backendMaxAge) {
+			reached = true
+			add("backend", true, "reached at %s", seen.Format(time.RFC3339))
+		}
+	}
+	if !reached {
+		_, why := NetworkDown(c.SysRoot)
 		detail := "backend not reached"
 		if rt != nil && rt.BackendError != "" {
 			detail += ": " + rt.BackendError
 		}
-		if down {
-			add("backend", true, "network down outside the device (%s); %s", why, detail)
-		} else {
-			add("backend", false, "%s (network is up: %s)", detail, why)
+		add("backend", false, "%s (%s)", detail, why)
+	}
+
+	// 6. Nothing missing that the device had before the update: a graphics
+	// card, or (while Castmill isn't reached) a network adapter.
+	if b := c.Baseline; b != nil {
+		now := MeasureBaseline(c.SysRoot)
+		var missing []string
+		if now.Cards < b.Cards {
+			missing = append(missing, fmt.Sprintf("graphics cards %d of %d", now.Cards, b.Cards))
 		}
+		if !reached && now.Wired < b.Wired {
+			missing = append(missing, fmt.Sprintf("wired adapters %d of %d", now.Wired, b.Wired))
+		}
+		if !reached && now.WiFi < b.WiFi {
+			missing = append(missing, fmt.Sprintf("Wi-Fi adapters %d of %d", now.WiFi, b.WiFi))
+		}
+		add("hardware", len(missing) == 0, "missing since the update: %s", orNone(missing))
 	}
 	return out
 }
@@ -221,6 +297,15 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 	fellBack := (upd.State == api.UpdateActivating || upd.State == api.UpdateRolledBack) &&
 		upd.TargetSlot != "" && upd.TargetSlot != booted.Bootname
 	rep := api.HealthReport{Slot: booted.Bootname, Version: booted.BundleVersion, Trial: trial}
+	if trial {
+		rep.Attempt = upd.Attempt
+	}
+	if trial && !c.guardRejected() && c.committedEarlier(booted.Bootname, upd) {
+		// Committed in an earlier boot, and power was cut before the agent
+		// recorded it: not a new trial (its report must stay a commit).
+		c.Log.Info("trial already committed", "slot", booted.Bootname, "attempt", upd.Attempt)
+		trial, rep.Trial = false, false
+	}
 
 	var markErr error
 	if reportOnly {
@@ -240,10 +325,20 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 		if !reportOnly {
 			// Not committed is an error in the end (the checks are still
 			// reported): systemd runs the check again, which retries.
-			if err := c.mark(ctx, "good", "booted"); err != nil {
+			// Under the verdict lock: a slot rejected in this boot is never
+			// marked good again, and a commit that died before clearing
+			// its trial's notes (marked-good, the heartbeat) leaves none
+			// for castmill-trial-guard to take for a hung commit.
+			unlock := c.verdictLock()
+			if c.guardRejected() {
+				markErr = errors.New("the booted slot was rejected in this boot")
+			} else if err := c.mark(ctx, "good", "booted"); err != nil {
 				c.Log.Error("mark-good failed", "err", err)
 				markErr = fmt.Errorf("mark-good: %w", err)
+			} else {
+				c.clearTrialNotes()
 			}
+			unlock()
 			rep.Committed = markErr == nil
 			if markErr == nil {
 				c.releaseUpdates() // of a rejection that wasn't completed
@@ -271,33 +366,100 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 		return &Outcome{Report: rep}, markErr
 	}
 
-	// Trial boot: wait for all checks to pass.
-	deadline := c.now().Add(c.Cfg.Health.Timeout.Duration)
+	// Trial boot (ADR-0014): commit as soon as every check passes; roll back
+	// when a check that proves a fault keeps failing for the timeout; when
+	// only Castmill or the screens are in doubt, wait until the trial's
+	// length (counted from boot, which a clock change can't move) and
+	// decide then.
+	c.Baseline = upd.Baseline
+	proofFor := c.Cfg.Health.Timeout.Duration
+	trialFor := time.Duration(upd.TrialSeconds) * time.Second
+	if trialFor <= 0 {
+		trialFor = defaultTrialFor // activated by a version without ADR-0014
+	}
 	interval := c.Interval
 	if interval == 0 {
 		interval = 10 * time.Second
 	}
 	c.Log.Info("trial boot: waiting for health checks", "slot", booted.Bootname, "version", booted.BundleVersion,
-		"timeout", c.Cfg.Health.Timeout.Duration)
+		"proof_timeout", proofFor, "trial", trialFor, "baseline", upd.Baseline != nil)
+	// Uptime (seconds) at which each check started failing in this boot.
+	failingSince := map[string]float64{}
+	if c.FailingPath != "" {
+		_ = config.ReadJSON(c.FailingPath, &failingSince)
+	}
+	// Before the first sample too: castmill-trial-guard tells a trial by the
+	// heartbeat when /data stalls, and the first Check can be what stalls.
+	c.heartbeat()
 	for {
 		rep.Checks = c.Check(ctx)
 		rep.Time = c.now().UTC()
+		c.heartbeat()
+		if c.guardRejected() {
+			// Rejected in this boot (by the guard, or by an earlier run of
+			// this check whose mark-bad or reboot failed): finish the
+			// rejection, don't decide again.
+			c.Log.Error("slot rejected in this boot; not deciding", "slot", booted.Bootname)
+			if err := c.mark(ctx, "bad", "booted"); err != nil {
+				c.Log.Warn("mark-bad failed", "err", err)
+			}
+			rep.Result = "fail"
+			return &Outcome{Report: rep, NeedReboot: true}, nil
+		}
 		if AllOK(rep.Checks) {
-			if err := c.mark(ctx, "good", "booted"); err != nil {
-				// Retry: committing is essential, the next attempt may work.
-				c.Log.Error("mark-good failed", "err", err)
-			} else {
-				rep.Result, rep.Committed = "pass", true
-				c.resetBootCount() // a new image: earlier boots of this slot don't count
-				c.Log.Info("slot committed", "slot", booted.Bootname)
-				return &Outcome{Report: rep}, c.save(rep, false)
+			if c.commit(ctx, &rep, booted.Bootname) {
+				return &Outcome{Report: rep}, nil
+			}
+		}
+		up := c.uptime().Seconds()
+		var proven, waiting, failing []string
+		changed := false
+		for _, ch := range rep.Checks {
+			if ch.OK {
+				if _, ok := failingSince[ch.Name]; ok {
+					delete(failingSince, ch.Name)
+					changed = true
+				}
+				continue
+			}
+			failing = append(failing, ch.Name)
+			if waitChecks[ch.Name] {
+				waiting = append(waiting, ch.Name)
+				continue
+			}
+			if _, ok := failingSince[ch.Name]; !ok {
+				failingSince[ch.Name] = up
+				changed = true
+			}
+			if time.Duration((up-failingSince[ch.Name])*float64(time.Second)) >= proofFor {
+				proven = append(proven, ch.Name)
+			}
+		}
+		if changed && c.FailingPath != "" {
+			_ = config.WriteJSONAtomic(c.FailingPath, failingSince, 0o644)
+		}
+		if len(proven) > 0 {
+			c.Log.Error("trial failed", "failing for the timeout", proven)
+			break
+		}
+		if c.uptime() >= trialFor {
+			if len(failing) == 1 && failing[0] == "outputs" {
+				// Castmill reached and nothing wrong on the device: only the
+				// screens weren't confirmed (off at the wall). Keep it.
+				c.Log.Warn("trial ended with screens not confirmed; keeping the slot", "slot", booted.Bootname)
+				if c.commit(ctx, &rep, booted.Bootname) {
+					return &Outcome{Report: rep}, nil
+				}
+			} else if len(failing) > 0 {
+				// Anything else still failing at the end: roll back
+				// (ADR-0014, rule 4), also a check that never failed for
+				// the whole timeout in a row.
+				c.Log.Error("trial ended undecided", "failing", failing)
+				break
 			}
 		}
 		rep.Result = "pending"
 		_ = c.save(rep, false)
-		if !c.now().Before(deadline) {
-			break
-		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
@@ -306,6 +468,11 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 	}
 	rep.Result = "fail"
 	c.Log.Error("health check failed; rejecting slot", "slot", booted.Bootname, "checks", failedNames(rep.Checks))
+	unlock := c.verdictLock()
+	defer unlock()
+	// Final for this boot: a restarted check (mark-bad or the reboot
+	// failed) mustn't commit the slot, nor the agent take a commit.
+	c.rejected()
 	if err := c.save(rep, false); err != nil {
 		c.Log.Error("saving health report", "err", err)
 	}
@@ -313,6 +480,147 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 		return &Outcome{Report: rep}, err
 	}
 	return &Outcome{Report: rep, NeedReboot: true}, nil
+}
+
+// defaultTrialFor is the trial length when the activating version recorded
+// none.
+const defaultTrialFor = 24 * time.Hour
+
+// commit marks the booted slot good and saves the report, under the verdict
+// lock; false when RAUC refused or the report couldn't be saved (retried at
+// the next attempt: committing is essential).
+func (c *Checker) commit(ctx context.Context, rep *api.HealthReport, slot string) bool {
+	unlock := c.verdictLock()
+	defer unlock()
+	if c.guardRejected() {
+		return false // a rejection in this boot is final
+	}
+	// Before RAUC is asked, and kept until the commit report is saved: from
+	// here the slot may be good in the bootloader (a reset no longer falls
+	// back) without anything in /data saying so. castmill-trial-guard then
+	// rejects the slot instead of only rebooting.
+	c.markedGood(true)
+	if err := c.mark(ctx, "good", "booted"); err != nil {
+		c.Log.Error("mark-good failed", "err", err)
+		return false
+	}
+	if c.guardRejected() {
+		// The guard (which doesn't wait for the lock forever) rejected the
+		// slot while RAUC marked it good: its rejection wins.
+		if err := c.mark(ctx, "bad", "booted"); err != nil {
+			c.Log.Warn("mark-bad failed", "err", err)
+		}
+		return false
+	}
+	rep.Result, rep.Committed = "pass", true
+	if c.commitSaving != nil {
+		c.commitSaving()
+	}
+	if err := c.save(*rep, false); err != nil {
+		// The agent and castmill-trial-guard learn of the commit from the
+		// report: without it the trial isn't over. Retried at the next
+		// attempt (marking good again is harmless).
+		c.Log.Error("saving the commit report", "err", err)
+		rep.Result, rep.Committed = "pending", false
+		return false // marked-good stays: the slot is good in the bootloader
+	}
+	// Finished: the report says so now, and no trial any more for
+	// castmill-trial-guard (a later stall of /data isn't one).
+	c.clearTrialNotes()
+	c.resetBootCount() // a new image: earlier boots of this slot don't count
+	c.Log.Info("slot committed", "slot", slot)
+	return true
+}
+
+// clearTrialNotes removes what a trial leaves for castmill-trial-guard in
+// /run (marked-good, the heartbeat) once the slot is committed.
+func (c *Checker) clearTrialNotes() {
+	if c.CommittedPath != "" {
+		// First: from here the guard leaves the boot alone.
+		if err := config.WriteFileAtomic(c.CommittedPath, nil, 0o644); err != nil {
+			c.Log.Warn("committed note", "err", err)
+		}
+	}
+	c.markedGood(false)
+	if c.HeartbeatPath != "" {
+		_ = os.Remove(c.HeartbeatPath)
+	}
+}
+
+// committedEarlier: the saved report commits this slot's trial (same
+// version and attempt), from an earlier boot.
+func (c *Checker) committedEarlier(slot string, upd state.Update) bool {
+	var r api.HealthReport
+	if err := config.ReadJSON(c.Cfg.HealthReportPath(), &r); err != nil || !r.Committed {
+		return false
+	}
+	return r.Slot == slot && state.VersionKey(r.Version) == state.VersionKey(upd.Version) &&
+		(r.Attempt == 0 || r.Attempt == upd.Attempt)
+}
+
+// rejected records RejectedPath: the booted slot is rejected in this boot.
+func (c *Checker) rejected() {
+	if c.RejectedPath == "" {
+		return
+	}
+	if err := config.WriteFileAtomic(c.RejectedPath, nil, 0o644); err != nil {
+		c.Log.Warn("rejected note", "err", err)
+	}
+}
+
+// guardRejected: the booted slot was rejected in this boot, by
+// castmill-trial-guard or by this check.
+func (c *Checker) guardRejected() bool {
+	if c.RejectedPath == "" {
+		return false
+	}
+	_, err := os.Stat(c.RejectedPath)
+	return err == nil
+}
+
+// markedGood creates or removes MarkedGoodPath (in /run: it can't hang).
+func (c *Checker) markedGood(on bool) {
+	if c.MarkedGoodPath == "" {
+		return
+	}
+	if on {
+		if err := config.WriteFileAtomic(c.MarkedGoodPath, nil, 0o644); err != nil {
+			c.Log.Warn("marked-good note", "err", err)
+		}
+		return
+	}
+	_ = os.Remove(c.MarkedGoodPath)
+}
+
+// verdictLock takes the verdict lock (VerdictLockPath); it returns the unlock.
+func (c *Checker) verdictLock() func() {
+	if c.VerdictLockPath == "" {
+		return func() {}
+	}
+	if err := os.MkdirAll(c.VerdictLockPath, 0o755); err != nil {
+		c.Log.Warn("verdict lock", "err", err)
+		return func() {}
+	}
+	d, err := os.Open(c.VerdictLockPath)
+	if err != nil {
+		c.Log.Warn("verdict lock", "err", err)
+		return func() {}
+	}
+	if err := syscall.Flock(int(d.Fd()), syscall.LOCK_EX); err != nil {
+		d.Close()
+		c.Log.Warn("verdict lock", "err", err)
+		return func() {}
+	}
+	return func() { d.Close() }
+}
+
+// heartbeat tells castmill-trial-guard that the trial is being decided: the
+// uptime in seconds, which the guard compares with its own.
+func (c *Checker) heartbeat() {
+	if c.HeartbeatPath == "" {
+		return
+	}
+	_ = config.WriteFileAtomic(c.HeartbeatPath, []byte(fmt.Sprintf("%d\n", int64(c.uptime().Seconds()))), 0o644)
 }
 
 // mark bounds RAUC's answer: an unanswered request is an error (during a

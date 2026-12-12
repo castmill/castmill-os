@@ -28,6 +28,9 @@ SRC_URI = " \
     file://castmill-firewall-onlink.service \
     file://castmill-firewall-onlink.timer \
     file://castmill-firewall-dispatcher \
+    file://castmill-trial-guard \
+    file://castmill-trial-guard.service \
+    file://castmill-trial-guard.timer \
     file://60-castmill-display.rules \
     file://castmill-display.conf \
     file://castmill-usb-provision@.service \
@@ -72,7 +75,8 @@ do_install() {
              castmill-health-report.timer castmill-provision.service castmill-usb-provision@.service \
              castmill-firewall-proxy.service castmill-firewall-proxy.path \
              castmill-proxy-env.service castmill-proxy-env.path \
-             castmill-firewall-onlink.service castmill-firewall-onlink.timer; do
+             castmill-firewall-onlink.service castmill-firewall-onlink.timer \
+             castmill-trial-guard.service castmill-trial-guard.timer; do
         install -m 0644 ${UNPACKDIR}/$u ${D}${systemd_system_unitdir}/
     done
 
@@ -82,6 +86,8 @@ do_install() {
     install -D -m 0644 ${UNPACKDIR}/castmill-display.conf \
         ${D}${nonarch_libdir}/modules-load.d/castmill-display.conf
 
+    # Deadline of a trial boot (ADR-0014).
+    install -D -m 0755 ${UNPACKDIR}/castmill-trial-guard ${D}${libexecdir}/castmill/castmill-trial-guard
     # NetworkManager tells the firewall when the attached networks change.
     install -D -m 0755 ${UNPACKDIR}/castmill-firewall-dispatcher \
         ${D}${sysconfdir}/NetworkManager/dispatcher.d/50-castmill-firewall
@@ -97,11 +103,13 @@ do_install[vardeps] += "CASTMILL_BACKEND_URL CASTMILL_BACKEND_CA CASTMILL_DEV_IM
 
 SYSTEMD_SERVICE:${PN} = "castmill-agent.service castmill-health.service castmill-health-report.timer castmill-provision.service \
     castmill-firewall-proxy.service castmill-firewall-proxy.path castmill-firewall-onlink.timer \
-    castmill-proxy-env.service castmill-proxy-env.path"
+    castmill-proxy-env.service castmill-proxy-env.path castmill-trial-guard.timer"
 # castmill-health-report.service is started by its timer, not enabled itself.
 FILES:${PN} += "${systemd_system_unitdir} ${nonarch_base_libdir}/udev/rules.d ${nonarch_libdir}/modules-load.d \
     ${sysconfdir}/NetworkManager/dispatcher.d"
 
-RDEPENDS:${PN} = "castmill-base"
+# castmill-trial-guard takes the health check's lock with util-linux flock
+# (-w, -E); BusyBox's has neither.
+RDEPENDS:${PN} = "castmill-base util-linux-flock"
 # DDC/CI needs i2c-dev; built into the linux-yocto kernels (castmill.cfg).
 RRECOMMENDS:${PN} = "kernel-module-i2c-dev"

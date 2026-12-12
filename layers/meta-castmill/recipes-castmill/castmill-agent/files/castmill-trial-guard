@@ -1,0 +1,240 @@
+#!/bin/sh
+# castmill-trial-guard (ADR-0014): the deadline of a trial boot that doesn't
+# depend on the agent. During a trial (the update state is "activating", or
+# "installed" when power was cut between the activation and saving it; its
+# target is the booted slot; nothing committed it), it
+# marks the booted slot bad and reboots into the previous version when the
+# health check hasn't reported for 5 minutes, hasn't started 20 minutes
+# after boot, or the system has been up for 36 hours. Uptime only: the wall
+# clock can be corrected from Castmill. Run by castmill-trial-guard.timer.
+set -u
+
+# ROOT: an alternative file system root, for scripts/test-trial-guard.sh.
+R=${CASTMILL_TRIAL_GUARD_ROOT:-}
+UPDATE=$R/data/castmill/state/update.json
+HEALTH=$R/data/log/castmill/health.json
+ALIVE=$R/run/castmill-health/alive
+# Left by the health check from the moment it asks RAUC to mark the slot
+# good until its commit report is saved: the slot may be good in the
+# bootloader (a reset no longer falls back), so a reboot alone may keep it.
+# A rejection is safe then: the check re-checks REJECTED after mark-good.
+MARKED=$R/run/castmill-health/marked-good
+# The uptime at which /data first didn't answer a read, while it doesn't.
+STALLED=$R/run/castmill-health/data-stalled
+# Left before the guard marks the slot bad: a commit report that a hung
+# health check saves afterwards is then ignored by the agent.
+REJECTED=$R/run/castmill-health/rejected
+# Created by the health check once it committed the slot in this boot.
+COMMITTED=$R/run/castmill-health/committed
+NOTE=$R/data/castmill/state/trial-guard
+
+# bounded SECONDS COMMAND...: runs the command for at most SECONDS; its
+# status, or 124 when it was stopped. No wait for a stopped one: a process
+# that ignores the signal (or hangs on I/O) would make it endless.
+bounded() {
+    secs=$1
+    shift
+    "$@" &
+    pid=$!
+    n=0
+    while kill -0 "$pid" 2>/dev/null && [ "$n" -lt "$secs" ]; do
+        sleep 1
+        n=$((n + 1))
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+        kill -9 "$pid" 2>/dev/null
+        return 124
+    fi
+    wait "$pid"
+}
+
+# reboot_now: an orderly reboot, and when that hasn't happened within a
+# minute (shutdown hangs, on a stalled /data say) a forced one. The forced
+# one syncs for 10 seconds at most and then reboots without syncing: a sync
+# on a stalled file system never returns. (The service has no
+# DefaultDependencies, so the shutdown doesn't stop it before then.)
+reboot_now() {
+    systemctl reboot
+    sleep 60
+    bounded 10 sync
+    reboot -n -f
+}
+
+# reject_slot: marks the booted slot bad, within a minute; RAUC's status.
+reject_slot() {
+    : > "$REJECTED"
+    bounded 60 rauc status mark-bad booted
+}
+
+# Decide under the health check's verdict lock: it can't commit the slot
+# while this rejects it, and this sees its commit (ADR-0014).
+LOCK=$R/run/castmill-health
+NOLOCK=false
+if [ -z "${CASTMILL_TRIAL_GUARD_LOCKED:-}" ]; then
+    mkdir -p "$LOCK"
+    # A minute at most: a health check that holds the lock that long hangs.
+    # Then decide without the lock (see NOLOCK below). The whole run (the
+    # lock, reading /data's half minute, RAUC's minute, the note's half
+    # minute, the reboot's 70 seconds) stays inside the service's 5 minutes.
+    CASTMILL_TRIAL_GUARD_LOCKED=1 flock -E 75 -w 60 "$LOCK" sh "$0" "$@"
+    rc=$?
+    [ "$rc" = 75 ] || exit "$rc"
+    NOLOCK=true
+fi
+
+up=$(cut -d. -f1 "$R/proc/uptime")
+
+# Without /data there is no update state, RAUC or health check, so nothing
+# can be decided: a release that can't mount it is restarted. GRUB counts
+# each of these boots, and nothing marks them good, so after 3 it boots
+# the other slot (on the Pi any reset of a trial does).
+if ! grep -q '^[^ ]* /data ' "$R/proc/mounts"; then
+    # Not while /data is being checked or repaired (a large disk can take
+    # a while).
+    # (It stays "active" once done: RemainAfterExit.)
+    if [ "$up" -ge 1200 ] &&
+        [ "$(systemctl show -p ActiveState --value castmill-data-setup.service)" != activating ]; then
+        echo "castmill-trial-guard: /data not mounted 20 minutes after boot; rebooting"
+        reboot_now
+    fi
+    exit 0
+fi
+
+# The update state and the health report, copied to /run within half a
+# minute: a /data that stalls mustn't keep this from rebooting.
+SNAP=$(mktemp -d "$R/run/castmill-trial-guard.XXXXXX") || exit 1
+trap 'rm -rf "$SNAP"' EXIT
+snapshot() {
+    [ -f "$UPDATE" ] || return 0
+    cat "$UPDATE" > "$SNAP/update.json" || return 1
+    if [ -f "$HEALTH" ]; then cat "$HEALTH" > "$SNAP/health.json" || return 1; fi
+}
+bounded 30 snapshot
+rc=$?
+# No update state, though a trial left its notes in /run (a heartbeat or
+# marked-good, only written during a trial, which needs that state): its
+# lookup failed rather than the file being missing. Unreadable, then.
+if [ "$rc" = 0 ] && [ ! -f "$SNAP/update.json" ] && [ ! -f "$COMMITTED" ] &&
+    { [ -f "$ALIVE" ] || [ -f "$MARKED" ]; }; then
+    rc=1
+fi
+if [ "$rc" != 0 ]; then
+    # /data stalls or gives read errors: whether this is a trial can't be
+    # read. A health check deciding one left its heartbeat (in /run). While
+    # it is fresh the check still gets through, a slow read is no reason to
+    # act: a real stall stops it within 5 minutes (it writes /data).
+    hb=$(cat "$ALIVE" 2>/dev/null)
+    case "$hb" in '' | *[!0-9]*) hb="" ;; esac
+    # The 36 hours hold first: a check that keeps reporting without
+    # deciding mustn't stretch the trial while /data reads fail. (mark-bad
+    # doesn't need /data: GRUB's state is on the ESP, the Pi's on /boot.)
+    if [ ! -f "$COMMITTED" ] && { [ -n "$hb" ] || [ -f "$MARKED" ]; } && [ "$up" -ge 129600 ]; then
+        echo "castmill-trial-guard: trial still undecided after 36 hours and /data doesn't answer; rejecting slot"
+        reject_slot
+        reboot_now
+        exit 0
+    fi
+    if [ -n "$hb" ] && [ $((up - hb)) -le 300 ]; then
+        exit 0
+    fi
+    # Committed in this boot: no trial any more, only the 20 minutes below.
+    # A commit that may have marked the slot good (marked-good): rebooting
+    # alone could keep the slot, so reject it first (no note: /data is
+    # what stalls).
+    if [ ! -f "$COMMITTED" ] && [ -f "$MARKED" ]; then
+        echo "castmill-trial-guard: /data doesn't answer and the health check hung committing the slot; rejecting slot"
+        reject_slot
+        reboot_now
+        exit 0
+    fi
+    # A trial whose health check went silent: only reboot (GRUB counts the
+    # boot; on the Pi a reset of a trial boots the previous slot).
+    if [ ! -f "$COMMITTED" ] && [ -n "$hb" ]; then
+        echo "castmill-trial-guard: /data doesn't answer during a trial; rebooting"
+        reboot_now
+        exit 0
+    fi
+    # No sign of a trial yet (the health check may be stuck reading /data
+    # before its first heartbeat): reboot once /data hasn't answered for 20
+    # minutes, whatever the state, as when it doesn't mount.
+    since=$(cat "$STALLED" 2>/dev/null)
+    case "$since" in '' | *[!0-9]*) since=$up; echo "$up" > "$STALLED" ;; esac
+    if [ $((up - since)) -ge 1200 ]; then
+        echo "castmill-trial-guard: /data hasn't answered for 20 minutes; rebooting"
+        reboot_now
+    fi
+    exit 0
+fi
+rm -f "$STALLED"
+UPDATE=$SNAP/update.json
+HEALTH=$SNAP/health.json
+
+[ -f "$UPDATE" ] || exit 0
+grep -Eq '"state": *"(activating|installed)"' "$UPDATE" || exit 0
+target=$(sed -n 's/.*"target_slot": *"\([A-Za-z0-9]*\)".*/\1/p' "$UPDATE")
+booted=$(sed -n 's/.*rauc\.slot=\([A-Za-z0-9]*\).*/\1/p' "$R/proc/cmdline")
+[ -n "$target" ] && [ "$target" = "$booted" ] || exit 0
+# Committed by the health check: the report names this slot, this version
+# and this attempt (a report of an older trial on the same slot doesn't
+# count; a release without attempts writes none).
+version() { sed -n 's/^ *"version": *"v\{0,1\}\([^"]*\)".*/\1/p' "$1" | head -n 1; }
+attempt() { sed -n 's/^ *"attempt": *\([0-9]*\).*/\1/p' "$1" | head -n 1; }
+trial=$(attempt "$UPDATE")
+if [ -f "$HEALTH" ] && grep -q '"committed": *true' "$HEALTH" &&
+    grep -q "\"slot\": *\"$booted\"" "$HEALTH" &&
+    [ "$(version "$HEALTH")" = "$(version "$UPDATE")" ] &&
+    { [ -z "$(attempt "$HEALTH")" ] || [ "$(attempt "$HEALTH")" = "$trial" ]; }; then
+    exit 0
+fi
+
+reason=""
+if [ "$up" -ge 129600 ]; then
+    reason="trial still undecided after 36 hours"
+elif [ -f "$ALIVE" ]; then
+    last=$(cat "$ALIVE" 2>/dev/null)
+    case "$last" in '' | *[!0-9]*) last=0 ;; esac
+    [ $((up - last)) -gt 300 ] && reason="health check silent for 5 minutes"
+elif [ "$up" -ge 1200 ]; then
+    reason="health check not running 20 minutes after boot"
+fi
+[ -n "$reason" ] || exit 0
+# Checked last: a commit that finished after the report was read (the
+# guard may not hold the lock) ends the trial too.
+[ -f "$COMMITTED" ] && exit 0
+
+if $NOLOCK; then
+    if [ ! -f "$MARKED" ]; then
+        # The check hasn't asked RAUC to mark the slot good, so a reset
+        # still falls back: only reboot (GRUB counts the boot; on the Pi a
+        # reset of a trial boots the previous slot).
+        echo "castmill-trial-guard: $reason, and the health check holds its lock; rebooting"
+        reboot_now
+        exit 0
+    fi
+    # The check may have marked the slot good and hangs before saving its
+    # report: a reboot alone could keep the slot. Reject it (the check
+    # re-checks REJECTED after mark-good, so the rejection wins).
+    reason="$reason (the health check hung committing it)"
+fi
+
+# The reason, for the agent to report after the reboot. Written in /data
+# (root's), then renamed into the agent's directory: a link the agent left
+# at either name isn't followed.
+note() {
+    tmp=$(mktemp "$R/data/.castmill-trial-guard.XXXXXX") || return 1
+    # Readable by the agent (mktemp makes it 0600).
+    # mv -T: a link to a directory at the note's name isn't entered.
+    # The attempt first, so the agent matches the note to this trial.
+    if printf 'attempt %s\n%s\n' "${trial:-0}" "$reason" > "$tmp" && chmod 644 "$tmp" &&
+        mv -T -f "$tmp" "$NOTE"; then :; else rm -f "$tmp"; fi
+    sync
+}
+
+echo "castmill-trial-guard: $reason; rejecting slot $booted"
+# At most a minute for RAUC and half a minute for the note (/data may be
+# what hangs), so the reboot below always comes inside the service's
+# timeout.
+if reject_slot; then
+    bounded 30 note
+fi
+reboot_now

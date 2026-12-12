@@ -1,0 +1,19 @@
+[Unit]
+Description=Castmill OS: roll back a trial boot that isn't being decided
+Documentation=https://github.com/castmill/castmill-os/blob/main/docs/adr/0014-trial-boot-verdicts.md
+# Not RequiresMountsFor=/data: it must also run when /data never mounts.
+# No DefaultDependencies, so:
+# - nothing at boot holds it back: not even sysinit.target, which a hang
+#   on /data (castmill-data-layout) can keep from completing; the script
+#   leaves alone a /data that is being checked or repaired;
+# - a shutdown doesn't stop it, so the forced reboot it falls back to
+#   still comes when the shutdown hangs (on a stalled /data say).
+# SurviveFinalKillSignal: nor does the final kill of a shutdown, for
+# devices whose hardware watchdog (RebootWatchdogSec) can't take over.
+DefaultDependencies=no
+SurviveFinalKillSignal=yes
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/castmill/castmill-trial-guard
+TimeoutStartSec=5min

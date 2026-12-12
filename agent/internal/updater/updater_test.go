@@ -3,10 +3,13 @@ package updater
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,6 +30,11 @@ type fakeDevice struct {
 	reboots    int
 	marks      []string
 	bad        map[string]bool // bootname -> marked bad
+	markErr    error           // returned by Mark("active", "booted")
+	otherErr   error           // returned by Mark("active", "other")
+	otherLost  bool            // Mark("active", "other") switches, then errs (lost reply)
+	badErr     error           // returned by Mark("bad", "other")
+	rebootErr  error           // returned by Reboot
 }
 
 func (f *fakeDevice) other() string {
@@ -67,7 +75,28 @@ func (f *fakeDevice) Install(_ context.Context, src string, _ rauc.InstallOption
 func (f *fakeDevice) Mark(_ context.Context, st, slot string) error {
 	f.marks = append(f.marks, st+":"+slot)
 	if st == "active" && slot == "other" {
+		if f.otherErr != nil {
+			return f.otherErr
+		}
 		f.primary = f.other()
+		if f.otherLost {
+			return errors.New("dbus: reply lost")
+		}
+	}
+	if st == "active" && slot == "booted" {
+		if f.markErr != nil {
+			return f.markErr
+		}
+		f.primary = f.booted
+	}
+	if st == "bad" && slot == "other" {
+		if f.badErr != nil {
+			return f.badErr
+		}
+		if f.bad == nil {
+			f.bad = map[string]bool{}
+		}
+		f.bad[f.other()] = true
 	}
 	if st == "bad" && slot == "booted" {
 		if f.bad == nil {
@@ -81,7 +110,7 @@ func (f *fakeDevice) Mark(_ context.Context, st, slot string) error {
 	return nil
 }
 
-func (f *fakeDevice) Reboot(context.Context) error { f.reboots++; return nil }
+func (f *fakeDevice) Reboot(context.Context) error { f.reboots++; return f.rebootErr }
 
 type harness struct {
 	t   *testing.T
@@ -89,6 +118,9 @@ type harness struct {
 	dev *fakeDevice
 	now time.Time
 	pol maintenance.Policy
+	// bootID is the kernel's boot ID: boot() starts a new one, restart()
+	// keeps it.
+	bootID int
 }
 
 func newHarness(t *testing.T) *harness {
@@ -98,20 +130,40 @@ func newHarness(t *testing.T) *harness {
 		pol: maintenance.Policy{Location: time.UTC, TimeTrusted: true}}
 }
 
-// boot creates a fresh Updater, as after a (re)boot of the agent.
+// boot creates a fresh Updater, as after a reboot of the device.
 func (h *harness) boot() *Updater {
+	h.bootID++
+	return h.restart()
+}
+
+// restart creates a fresh Updater in the same boot (the agent restarted).
+func (h *harness) restart() *Updater {
 	u := &Updater{RAUC: h.dev, Rebooter: h.dev, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		StatePath: filepath.Join(h.dir, "update.json"), HealthPath: filepath.Join(h.dir, "health.json"),
-		Policy: func() maintenance.Policy { return h.pol }, Now: func() time.Time { return h.now }}
+		Policy: func() maintenance.Policy { return h.pol }, Now: func() time.Time { return h.now },
+		BootID:       func() string { return fmt.Sprintf("boot-%d", h.bootID) },
+		RejectedPath: filepath.Join(h.dir, "rejected")}
 	if err := u.Resume(context.Background()); err != nil {
 		h.t.Fatal(err)
 	}
 	return u
 }
 
+// health writes the health check's report on the trial of the saved update,
+// as castmill-health does (slot, version and attempt).
 func (h *harness) health(slot string, committed bool, result string) {
+	cur := state.LoadUpdate(filepath.Join(h.dir, "update.json"))
 	if err := config.WriteJSONAtomic(filepath.Join(h.dir, "health.json"), api.HealthReport{Slot: slot,
+		Version: cur.Version, Attempt: cur.Attempt, Trial: true,
 		Committed: committed, Result: result, Checks: []api.HealthCheck{{Name: "frames", OK: result == "pass", Detail: "x"}}}, 0o644); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// guardNote writes castmill-trial-guard's note on the saved update's trial.
+func (h *harness) guardNote(reason string) {
+	cur := state.LoadUpdate(filepath.Join(h.dir, "update.json"))
+	if err := os.WriteFile(filepath.Join(h.dir, "trial-guard"), []byte(fmt.Sprintf("attempt %d\n%s\n", cur.Attempt, reason)), 0o644); err != nil {
 		h.t.Fatal(err)
 	}
 }
@@ -201,32 +253,110 @@ func TestRollbackNotRetried(t *testing.T) {
 	}
 }
 
-// A rolled-back version stays rejected after other versions were installed
-// and the agent restarted.
-func TestRejectedVersionRemembered(t *testing.T) {
-	h := newHarness(t)
-	h.pol.Windows = []api.Window{{Start: "00:00", End: "00:00"}} // always
-	u := h.boot()
-	bad := &api.Desired{Version: "v-from-bad", BundleURL: "bad"}
-	u.SetDesired(bad)
-	step(t, u)
-	step(t, u)
-	h.health("B", false, "fail")
+// failTrial installs and activates the desired version, then makes its
+// trial fail (the health check rejects B, the bootloader boots A).
+func (h *harness) failTrial(u *Updater, d *api.Desired) *Updater {
+	h.t.Helper()
 	h.dev.booted = "A"
-	u = h.boot()
-	// Another version installs (and waits for activation), then the backend
-	// offers the bad one again.
-	u.SetDesired(&api.Desired{Version: "v-from-other", BundleURL: "other"})
-	h.pol.Windows = nil
+	u.SetDesired(d)
+	step(h.t, u)
+	step(h.t, u)
+	if u.Status().State != api.UpdateActivating {
+		h.t.Fatalf("not activated: %+v", u.Status())
+	}
+	h.health("B", false, "fail")
+	return h.boot()
+}
+
+// ADR-0014, rule 5: a failed trial is retried from the next window; the
+// third failure rejects the version, and that is remembered after other
+// versions and restarts.
+func TestFailedTrialRetriedThenRejected(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "02:00", End: "05:00"}}
+	h.now = time.Date(2026, 11, 23, 3, 0, 0, 0, time.UTC)
+	bad := &api.Desired{Version: "v-bad", BundleURL: "bad"}
+	u := h.failTrial(h.boot(), bad)
+	if s := u.Status(); s.State != api.UpdateRolledBack || !strings.Contains(s.LastError, "1 of 3") {
+		t.Fatalf("first failure: %+v", s)
+	}
+	// Not again before the next window, "Update now" included.
+	u.SetDesired(&api.Desired{Version: "v-bad", BundleURL: "bad", ActivatePolicy: api.ActivateNow})
+	step(t, u)
+	if h.dev.installs != 1 {
+		t.Fatalf("retried before the next window: %d installs", h.dev.installs)
+	}
+	for i := 2; i <= 3; i++ {
+		h.now = h.now.Add(24 * time.Hour)
+		u = h.failTrial(u, bad)
+	}
+	if s := u.Status(); s.State != api.UpdateRolledBack || !strings.Contains(s.LastError, "3 of 3") {
+		t.Fatalf("third failure: %+v", s)
+	}
+	// Rejected for good: another version installs, the bad one doesn't.
+	h.now = h.now.Add(24 * time.Hour)
+	u.SetDesired(&api.Desired{Version: "v-other", BundleURL: "other"})
 	step(t, u)
 	if u.Status().State != api.UpdateInstalled {
 		t.Fatalf("other version: %+v", u.Status())
 	}
 	u = h.boot()
+	n := h.dev.installs
 	u.SetDesired(bad)
 	step(t, u)
-	if h.dev.installs != 2 {
-		t.Fatalf("a rejected version was installed again (%d installs)", h.dev.installs)
+	if h.dev.installs != n {
+		t.Fatalf("a rejected version was installed again")
+	}
+}
+
+// ADR-0014, rule 1: no activation while Castmill isn't reached; rule 2 and
+// 4: the activation records the baseline and the trial's length.
+func TestActivationNeedsCastmillAndRecordsTheBaseline(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "02:00", End: "05:00"}}
+	h.now = time.Date(2026, 11, 23, 3, 10, 0, 0, time.UTC)
+	reachable := false
+	u := h.boot()
+	u.Reachable = func() bool { return reachable }
+	u.Baseline = func() state.Baseline { return state.Baseline{Wired: 1, WiredLink: 1, Cards: 1, Connected: 2} }
+	u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u"})
+	step(t, u)
+	step(t, u)
+	if s := u.Status(); s.State != api.UpdateInstalled || h.dev.reboots != 0 {
+		t.Fatalf("activated without Castmill: %+v", s)
+	}
+	reachable = true
+	step(t, u)
+	if h.dev.reboots != 1 {
+		t.Fatalf("not activated once reached")
+	}
+	st := state.LoadUpdate(u.StatePath)
+	if st.Baseline == nil || st.Baseline.Connected != 2 {
+		t.Fatalf("baseline %+v", st.Baseline)
+	}
+	// Activated at 03:10: the trial lasts until 02:00 the night after next
+	// (the first window start at least 12 h later): 22 h 50 min.
+	if got := time.Duration(st.TrialSeconds) * time.Second; got != 22*time.Hour+50*time.Minute {
+		t.Fatalf("trial for %s", got)
+	}
+}
+
+// A rollback by castmill-trial-guard is reported with the guard's reason.
+func TestTrialGuardReason(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "00:00", End: "00:00"}}
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u"})
+	step(t, u)
+	step(t, u)
+	h.guardNote("health check silent for 5 minutes")
+	h.dev.booted = "A"
+	u = h.boot()
+	if s := u.Status(); !strings.Contains(s.LastError, "trial guard: health check silent") {
+		t.Fatalf("%+v", s)
+	}
+	if _, err := os.Stat(filepath.Join(h.dir, "trial-guard")); err == nil {
+		t.Fatal("the guard's note was kept")
 	}
 }
 
@@ -256,7 +386,7 @@ func TestSupersededPendingUpdateKeepsItsState(t *testing.T) {
 	u := h.boot()
 	u.SetDesired(&api.Desired{Version: "v-from-url1", BundleURL: "url1"})
 	step(t, u)
-	u.set(func(s *state.Update) { s.Rejected = []string{"v-bad"} })
+	u.set(func(s *state.Update) { s.Rejected = []string{state.VersionKey("v-bad")} })
 	u.SetDesired(&api.Desired{Version: "v-bad", BundleURL: "bad"})
 	step(t, u)
 	if s := u.Status(); s.State != api.UpdateInstalled || s.Version != "v-from-url1" || h.dev.installs != 1 {
@@ -482,6 +612,299 @@ func TestInstallingIsSavedUnderTheHoldLock(t *testing.T) {
 	}
 }
 
+// A failed trial waiting for its retry is not turned into a rejection when
+// the agent restarts (the migration of old states must leave it alone).
+func TestFailedTrialSurvivesAgentRestart(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "02:00", End: "05:00"}}
+	h.now = time.Date(2026, 11, 23, 3, 0, 0, 0, time.UTC)
+	bad := &api.Desired{Version: "v-bad", BundleURL: "bad"}
+	u := h.failTrial(h.boot(), bad)
+	u = h.boot() // the agent restarts before the retry
+	h.now = h.now.Add(24 * time.Hour)
+	u.SetDesired(bad)
+	step(t, u)
+	if h.dev.installs != 2 {
+		t.Fatalf("not retried after an agent restart: %+v, installs %d", u.Status(), h.dev.installs)
+	}
+}
+
+// The trial never outlasts castmill-trial-guard's 36 hours: 30 hours at most.
+func TestTrialLengthIsCapped(t *testing.T) {
+	h := newHarness(t)
+	// Only on Sundays (2026-11-22 is one): the next start is a week away.
+	h.pol.Windows = []api.Window{{Days: []string{"sun"}, Start: "02:00", End: "05:00"}}
+	h.now = time.Date(2026, 11, 22, 3, 0, 0, 0, time.UTC)
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u"})
+	step(t, u)
+	step(t, u)
+	if st := state.LoadUpdate(u.StatePath); time.Duration(st.TrialSeconds)*time.Second != 30*time.Hour {
+		t.Fatalf("trial for %ds", st.TrialSeconds)
+	}
+}
+
+// A retry waits for a trusted clock, and a retry time far ahead (a wrong
+// clock when it was computed) doesn't block the version for good.
+func TestRetryNeedsATrustedClock(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "02:00", End: "05:00"}}
+	h.now = time.Date(2026, 11, 23, 3, 0, 0, 0, time.UTC)
+	bad := &api.Desired{Version: "v-bad", BundleURL: "bad"}
+	u := h.failTrial(h.boot(), bad)
+	h.now = h.now.Add(24 * time.Hour)
+	h.pol.TimeTrusted = false
+	u.SetDesired(bad)
+	step(t, u)
+	if h.dev.installs != 1 {
+		t.Fatal("retried on an untrusted clock")
+	}
+	// A retry time a year ahead: ignored once the clock is trusted.
+	h.pol.TimeTrusted = true
+	u.set(func(s *state.Update) { s.Retry[state.VersionKey("v-bad")] = h.now.Add(365 * 24 * time.Hour) })
+	step(t, u)
+	if h.dev.installs != 1 {
+		t.Fatal("a retry time from a wrong clock let the version through at once")
+	}
+	if st := state.LoadUpdate(u.StatePath); st.Retry[state.VersionKey("v-bad")].Sub(h.now) > 24*time.Hour {
+		t.Fatalf("retry time not recomputed: %s", st.Retry[state.VersionKey("v-bad")])
+	}
+}
+
+// A commit while the agent keeps running is picked up, and clears the
+// version's failed trials.
+func TestCommitPickedUpWhileRunning(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "02:00", End: "05:00"}}
+	h.now = time.Date(2026, 11, 23, 3, 0, 0, 0, time.UTC)
+	d := &api.Desired{Version: "v1", BundleURL: "u"}
+	u := h.failTrial(h.boot(), d) // one failure
+	h.now = h.now.Add(24 * time.Hour)
+	u.SetDesired(d)
+	step(t, u)
+	step(t, u)
+	if u.Status().State != api.UpdateActivating {
+		t.Fatalf("%+v", u.Status())
+	}
+	h.dev.booted = "B" // the reboot into the new slot; the agent restarts
+	u = h.boot()
+	h.health("B", true, "pass") // castmill-health commits after the agent started
+	step(t, u)
+	if s := u.Status(); s.State != api.UpdateRunning {
+		t.Fatalf("commit not picked up: %+v", s)
+	}
+	if st := state.LoadUpdate(u.StatePath); st.Failures[state.VersionKey("v1")] != 0 || len(st.Retry) != 0 {
+		t.Fatalf("failures not cleared: %+v", st)
+	}
+}
+
+// After a committed update the next version is installed, without anything
+// acknowledging the first one (nothing calls MarkReported on a device).
+func TestNextVersionAfterACommittedOne(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "00:00", End: "00:00"}}
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u1"})
+	step(t, u)
+	step(t, u)
+	h.dev.booted, h.dev.versions["B"] = "B", "v1"
+	h.health("B", true, "pass")
+	u = h.boot()
+	if s := u.Status(); s.State != api.UpdateRunning {
+		t.Fatalf("%+v", s)
+	}
+	u.SetDesired(&api.Desired{Version: "v2", BundleURL: "u2"})
+	step(t, u)
+	if h.dev.installs != 2 || u.Status().State != api.UpdateInstalled {
+		t.Fatalf("second version not installed: %+v, installs %d", u.Status(), h.dev.installs)
+	}
+}
+
+// A trial recorded as "installed" (power cut right after the activation)
+// that castmill-trial-guard rolled back counts as a failed trial.
+func TestGuardRollbackOfAnInstalledTrial(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "02:00", End: "05:00"}}
+	h.now = time.Date(2026, 11, 23, 3, 0, 0, 0, time.UTC)
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u"})
+	step(t, u) // installed; the activation isn't recorded
+	h.guardNote("health check silent for 5 minutes")
+	u = h.boot() // booted A again after the guard's rollback
+	if s := u.Status(); s.State != api.UpdateRolledBack || !strings.Contains(s.LastError, "trial guard") {
+		t.Fatalf("%+v", s)
+	}
+	step(t, u)
+	if h.dev.reboots != 0 {
+		t.Fatal("activated again at once")
+	}
+}
+
+// A trial that fails on an untrusted clock gets its retry time once the
+// clock is trusted; another version installed in between doesn't erase it.
+func TestRetryTimeSurvivesClockAndOtherVersions(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "02:00", End: "05:00"}}
+	h.now = time.Date(2026, 11, 23, 3, 0, 0, 0, time.UTC)
+	bad := &api.Desired{Version: "v-bad", BundleURL: "bad"}
+	u := h.boot()
+	u.SetDesired(bad)
+	step(t, u)
+	step(t, u)
+	h.pol.TimeTrusted = false
+	h.health("B", false, "fail")
+	u = h.boot()
+	if st := state.LoadUpdate(u.StatePath); !st.Retry[state.VersionKey("v-bad")].IsZero() {
+		t.Fatalf("retry time from an untrusted clock: %s", st.Retry[state.VersionKey("v-bad")])
+	}
+	h.pol.TimeTrusted = true
+	u.SetDesired(&api.Desired{Version: "v-bad", BundleURL: "bad", ActivatePolicy: api.ActivateNow})
+	step(t, u)
+	if h.dev.installs != 1 {
+		t.Fatal("retried in the same window")
+	}
+	// Another version starts installing (and fails), then v-bad is offered again.
+	h.dev.installErr = errors.New("download failed")
+	u.SetDesired(&api.Desired{Version: "v-other", BundleURL: "other"})
+	_ = u.Step(context.Background())
+	h.dev.installErr = nil
+	u.SetDesired(&api.Desired{Version: "v-bad", BundleURL: "bad", ActivatePolicy: api.ActivateNow})
+	h.now = h.now.Add(10 * time.Minute)
+	step(t, u)
+	if h.dev.installs != 2 { // v-other's attempt only
+		t.Fatalf("v-bad retried before its window: installs %d", h.dev.installs)
+	}
+	h.now = h.now.Add(24 * time.Hour)
+	step(t, u)
+	if h.dev.installs != 3 {
+		t.Fatalf("v-bad not retried in the next window: installs %d", h.dev.installs)
+	}
+}
+
+// The baseline must be saved before the slot is activated: without it the
+// new slot's trial would run without its rules.
+func TestNoActivationWithoutSavingTheBaseline(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "00:00", End: "00:00"}}
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u"})
+	step(t, u)
+	if u.Status().State != api.UpdateInstalled {
+		t.Fatalf("%+v", u.Status())
+	}
+	blocked := filepath.Join(h.dir, "blocked")
+	os.WriteFile(blocked, nil, 0o644) // a file where the directory should be
+	u.StatePath = filepath.Join(blocked, "update.json")
+	if err := u.Step(context.Background()); err == nil {
+		t.Fatal("activated without saving the baseline")
+	}
+	if h.dev.reboots != 0 || slices.Contains(h.dev.marks, "active:other") {
+		t.Fatalf("activated: marks %v, reboots %d", h.dev.marks, h.dev.reboots)
+	}
+}
+
+// Reports and notes of another attempt don't count: an old failure of the
+// same version on the same slot neither fails a new installation nor an old
+// commit ends a new trial.
+func TestOutcomesMatchTheirAttempt(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "02:00", End: "05:00"}}
+	h.now = time.Date(2026, 11, 23, 3, 0, 0, 0, time.UTC)
+	d := &api.Desired{Version: "v1", BundleURL: "u"}
+	u := h.failTrial(h.boot(), d) // attempt 1 failed; its report stays
+	h.now = h.now.Add(24 * time.Hour)
+	u.SetDesired(d)
+	step(t, u) // attempt 2 installed, not activated yet
+	if st := state.LoadUpdate(u.StatePath); st.Attempt != 2 || st.State != api.UpdateInstalled {
+		t.Fatalf("%+v", st)
+	}
+	h.dev.versions["B"] = "v1" // the slot holds the new installation
+	u = h.boot()               // restart: attempt 1's failure must not count against attempt 2
+	if st := state.LoadUpdate(u.StatePath); st.State != api.UpdateInstalled || st.Failures[state.VersionKey("v1")] != 1 {
+		t.Fatalf("an old report failed the new installation: %+v", st)
+	}
+	// A guard note of attempt 1 doesn't count either.
+	os.WriteFile(filepath.Join(h.dir, "trial-guard"), []byte("attempt 1\nold\n"), 0o644)
+	u = h.boot()
+	if st := state.LoadUpdate(u.StatePath); st.State != api.UpdateInstalled || st.Failures[state.VersionKey("v1")] != 1 {
+		t.Fatalf("an old note failed the new installation: %+v", st)
+	}
+}
+
+// Power cut after the activation started and before it was recorded, then
+// the trial failed before anything wrote an outcome: still a failed trial.
+func TestUnrecordedActivationThatFailed(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "02:00", End: "05:00"}}
+	h.now = time.Date(2026, 11, 23, 3, 0, 0, 0, time.UTC)
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u"})
+	step(t, u)
+	h.dev.versions["B"] = "v1"
+	// What the activation saves before RAUC switches slots, without the
+	// "activating" that follows it.
+	u.set(func(s *state.Update) { s.ActivationIntent = s.Attempt })
+	u = h.boot() // A again, no report, no note
+	if s := u.Status(); s.State != api.UpdateRolledBack {
+		t.Fatalf("%+v", s)
+	}
+	step(t, u)
+	if h.dev.reboots != 0 {
+		t.Fatal("activated again at once")
+	}
+}
+
+// A target written with a leading "v" is the committed version, not a new one.
+func TestCommittedTargetWithALeadingV(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "00:00", End: "00:00"}}
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v0.7.0", BundleURL: "u"})
+	step(t, u)
+	step(t, u)
+	h.dev.booted, h.dev.versions["B"] = "B", "0.7.0"
+	h.health("B", true, "pass")
+	u = h.boot()
+	u.SetDesired(&api.Desired{Version: "v0.7.0", BundleURL: "u"})
+	step(t, u)
+	if h.dev.installs != 1 {
+		t.Fatalf("the committed version was installed again: %d installs", h.dev.installs)
+	}
+}
+
+// Another spelling of a failed version is the same release: it waits for
+// its retry like the first, and its failures add up.
+func TestFailedVersionUnderAnotherSpelling(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "02:00", End: "05:00"}}
+	h.now = time.Date(2026, 11, 23, 3, 0, 0, 0, time.UTC)
+	u := h.failTrial(h.boot(), &api.Desired{Version: "v0.7.0", BundleURL: "u"})
+	u.SetDesired(&api.Desired{Version: "0.7.0", BundleURL: "u", ActivatePolicy: api.ActivateNow})
+	step(t, u)
+	if h.dev.installs != 1 {
+		t.Fatal("another spelling skipped the retry wait")
+	}
+	for i := 0; i < 2; i++ {
+		h.now = h.now.Add(24 * time.Hour)
+		u = h.failTrial(u, &api.Desired{Version: "0.7.0", BundleURL: "u"})
+	}
+	if st := state.LoadUpdate(u.StatePath); !slices.Contains(st.Rejected, "0.7.0") {
+		t.Fatalf("three failed trials under two spellings didn't reject it: %+v", st)
+	}
+}
+
+// Entries saved with a leading "v" are read under the canonical key.
+func TestSavedSpellingsAreCanonical(t *testing.T) {
+	h := newHarness(t)
+	p := filepath.Join(h.dir, "update.json")
+	state.SaveUpdate(p, state.Update{State: api.UpdateIdle, Rejected: []string{"v1.0.0"},
+		Failures: map[string]int{"v2.0.0": 2}, Retry: map[string]time.Time{"v2.0.0": h.now}})
+	st := state.LoadUpdate(p)
+	if !slices.Contains(st.Rejected, "1.0.0") || st.Failures[state.VersionKey("2.0.0")] != 2 || st.Retry[state.VersionKey("2.0.0")].IsZero() {
+		t.Fatalf("%+v", st)
+	}
+}
+
 func TestBeforeInstallFailureKeepsTheTargetProtected(t *testing.T) {
 	h := newHarness(t)
 	u := h.boot()
@@ -505,5 +928,266 @@ func TestBeforeInstallFailureKeepsTheTargetProtected(t *testing.T) {
 	step(t, u)
 	if h.dev.installs != 1 {
 		t.Fatalf("not retried: installs %d", h.dev.installs)
+	}
+}
+
+// An agent restart in the boot where the activation started (after RAUC
+// switched slots, before "activating" was saved, or with the reboot not
+// done): nothing was tried. The new slot is disarmed and the update
+// activated again later; not a failed trial.
+func TestActivationInterruptedInItsBoot(t *testing.T) {
+	for _, saved := range []string{api.UpdateInstalled, api.UpdateActivating} {
+		t.Run(saved, func(t *testing.T) {
+			h := newHarness(t)
+			h.pol.Windows = []api.Window{{Start: "00:00", End: "00:00"}}
+			u := h.boot()
+			u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u"})
+			step(t, u)
+			step(t, u) // activated: RAUC switched slots, the reboot was asked
+			if h.dev.primary != "B" {
+				t.Fatalf("not activated: primary %s", h.dev.primary)
+			}
+			u.set(func(s *state.Update) { s.State = saved })
+			u = h.restart() // the previous version still runs
+			st := state.LoadUpdate(u.StatePath)
+			if st.State != api.UpdateInstalled || st.Failures[state.VersionKey("v1")] != 0 || st.ActivationIntent != 0 {
+				t.Fatalf("an interrupted activation counted as a trial: %+v", st)
+			}
+			if h.dev.primary != "A" {
+				t.Fatal("the new slot is still armed")
+			}
+			step(t, u) // activated again
+			if h.dev.primary != "B" || h.dev.reboots != 2 {
+				t.Fatalf("not activated again: primary %s, reboots %d", h.dev.primary, h.dev.reboots)
+			}
+		})
+	}
+}
+
+// When RAUC refuses to disarm the new slot, it stays armed as "installed":
+// the next boot into it is a trial, never a version taken as committed, and
+// a fallback from it still counts as a failed trial.
+func TestInterruptedActivationThatCantBeDisarmed(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "00:00", End: "00:00"}}
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u"})
+	step(t, u)
+	step(t, u)
+	h.dev.markErr = errors.New("RAUC busy")
+	u = h.restart()
+	if st := state.LoadUpdate(u.StatePath); st.State != api.UpdateInstalled || st.ActivationIntent == 0 {
+		t.Fatalf("%+v", st)
+	}
+	u = h.restart() // again in the same boot: still not a failed trial
+	if st := state.LoadUpdate(u.StatePath); st.State != api.UpdateInstalled || st.Failures[state.VersionKey("v1")] != 0 {
+		t.Fatalf("%+v", st)
+	}
+	h.dev.markErr = nil
+	h.dev.versions["B"] = "v1"
+	u = h.boot() // rebooted, and the trial fell back to A without a report
+	if s := u.Status(); s.State != api.UpdateRolledBack {
+		t.Fatalf("a fallback after the interruption didn't count: %+v", s)
+	}
+}
+
+// A commit report saved after castmill-trial-guard began rejecting the slot
+// (a health check that hung saving it) isn't taken as a commit: the trial
+// fails, it doesn't become a committed version rejected later.
+func TestLateCommitAfterTheGuardRejected(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "00:00", End: "00:00"}}
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u"})
+	step(t, u)
+	step(t, u)
+	h.dev.booted, h.dev.versions["B"] = "B", "v1"
+	u = h.boot()
+	os.WriteFile(filepath.Join(h.dir, "rejected"), nil, 0o644)
+	h.health("B", true, "pass")
+	u.RefreshCommit("B")
+	if s := u.Status(); s.State != api.UpdateActivating {
+		t.Fatalf("a commit after the guard's rejection counted: %+v", s)
+	}
+	u = h.restart()
+	if s := u.Status(); s.State != api.UpdateActivating {
+		t.Fatalf("a commit after the guard's rejection counted on restart: %+v", s)
+	}
+	os.Remove(filepath.Join(h.dir, "rejected")) // /run is gone after the reboot
+	h.dev.booted = "A"                          // the guard's rollback
+	u = h.boot()
+	st := state.LoadUpdate(u.StatePath)
+	if st.State != api.UpdateRolledBack || st.Failures[state.VersionKey("v1")] != 1 || slices.Contains(st.Rejected, "1") {
+		t.Fatalf("expected a failed trial, not a ban: %+v", st)
+	}
+}
+
+// A reboot request that fails after the activation is asked again; when it
+// keeps failing the activation is undone (the slot disarmed), to be done
+// again later, instead of staying "activating" for good.
+func TestFailedRebootAfterActivation(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "00:00", End: "00:00"}}
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u"})
+	step(t, u)
+	h.dev.rebootErr = errors.New("logind: timeout")
+	if err := u.Step(context.Background()); err == nil || u.Status().State != api.UpdateActivating {
+		t.Fatalf("%v %+v", err, u.Status())
+	}
+	_ = u.Step(context.Background())
+	if h.dev.reboots != 2 {
+		t.Fatalf("reboot not asked again: %d", h.dev.reboots)
+	}
+	h.now = h.now.Add(11 * time.Minute)
+	step(t, u)
+	if s := u.Status(); s.State != api.UpdateInstalled || h.dev.primary != "A" {
+		t.Fatalf("activation not undone: %+v, primary %s", s, h.dev.primary)
+	}
+	h.dev.rebootErr = nil
+	step(t, u)
+	if u.Status().State != api.UpdateActivating || h.dev.primary != "B" {
+		t.Fatalf("not activated again: %+v", u.Status())
+	}
+}
+
+// Castmill clearing the target (version null, ADR-0010: no update) cancels
+// an update that is installed and not activated yet.
+func TestClearedTargetCancelsAnInstalledUpdate(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "02:00", End: "05:00"}}
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u"})
+	step(t, u) // installed, waiting for the window
+	if u.Status().State != api.UpdateInstalled {
+		t.Fatalf("%+v", u.Status())
+	}
+	u.SetDesired(&api.Desired{})
+	step(t, u)
+	h.now = time.Date(2026, 11, 24, 3, 0, 0, 0, time.UTC) // in the window
+	step(t, u)
+	if s := u.Status(); s.State != api.UpdateIdle || h.dev.reboots != 0 || h.dev.primary != "A" {
+		t.Fatalf("a cleared target was still activated: %+v, reboots %d", s, h.dev.reboots)
+	}
+	if !h.dev.bad["B"] {
+		t.Fatal("the cancelled image's slot isn't marked bad: a fallback would take it as good")
+	}
+}
+
+// When its slot can't be marked bad, the cancelled update stays installed
+// (protected: the next boot into it is a trial).
+func TestCancelKeepsTheUpdateWhenItsSlotCantBeMarkedBad(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "02:00", End: "05:00"}}
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u"})
+	step(t, u)
+	h.dev.badErr = errors.New("RAUC busy")
+	u.SetDesired(&api.Desired{})
+	step(t, u)
+	if s := u.Status(); s.State != api.UpdateInstalled {
+		t.Fatalf("cancelled without protecting the slot: %+v", s)
+	}
+	h.dev.badErr = nil
+	step(t, u)
+	if s := u.Status(); s.State != api.UpdateIdle || !h.dev.bad["B"] {
+		t.Fatalf("not cancelled once RAUC answered: %+v", s)
+	}
+}
+
+// RAUC refusing to switch slots isn't an activation: a later boot of the
+// old slot isn't counted as a failed trial.
+func TestMarkActiveErrorIsNotAFallback(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "00:00", End: "00:00"}}
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u"})
+	step(t, u)
+	h.dev.otherErr = errors.New("autoboot.txt: read-only file system")
+	if err := u.Step(context.Background()); err == nil {
+		t.Fatal("expected the activation to fail")
+	}
+	h.dev.versions["B"] = "v1"
+	u = h.boot() // rebooted for another reason
+	st := state.LoadUpdate(u.StatePath)
+	if st.State != api.UpdateInstalled || st.Failures[state.VersionKey("v1")] != 0 {
+		t.Fatalf("a refused activation counted as a failed trial: %+v", st)
+	}
+}
+
+// An installed attempt whose slot may still be armed (its disarm failed) is
+// not installed over until the disarm works.
+func TestNoInstallOverAnArmedSlot(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "00:00", End: "00:00"}}
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u"})
+	step(t, u)
+	step(t, u) // activated, reboot asked
+	h.dev.markErr = errors.New("RAUC busy")
+	u = h.restart() // interrupted in its boot; the disarm fails
+	u.SetDesired(&api.Desired{Version: "v2", BundleURL: "u2"})
+	step(t, u)
+	if h.dev.installs != 1 {
+		t.Fatalf("installed over a slot that may be armed: %d installs", h.dev.installs)
+	}
+	h.dev.markErr = nil
+	step(t, u)
+	if h.dev.installs != 2 || h.dev.primary != "A" {
+		t.Fatalf("not installed once disarmed: installs %d, primary %s", h.dev.installs, h.dev.primary)
+	}
+}
+
+// RAUC switched slots but its reply was lost: the slot is disarmed before
+// the intent is cleared; if the disarm fails too, the intent stays (a
+// later boot of the old slot is a fallback, and nothing is installed over
+// the armed slot).
+func TestLostActivationReply(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "00:00", End: "00:00"}}
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u"})
+	step(t, u)
+	h.dev.otherLost = true
+	if err := u.Step(context.Background()); err == nil {
+		t.Fatal("expected the activation to fail")
+	}
+	if st := state.LoadUpdate(u.StatePath); h.dev.primary != "A" || st.ActivationIntent != 0 {
+		t.Fatalf("not disarmed: primary %s, %+v", h.dev.primary, st)
+	}
+	h.dev.markErr = errors.New("RAUC busy") // the disarm fails as well
+	if err := u.Step(context.Background()); err == nil {
+		t.Fatal("expected the activation to fail")
+	}
+	if st := state.LoadUpdate(u.StatePath); h.dev.primary != "B" || st.ActivationIntent == 0 {
+		t.Fatalf("intent cleared with the slot still armed: primary %s, %+v", h.dev.primary, st)
+	}
+	u.SetDesired(&api.Desired{Version: "v2", BundleURL: "u2"})
+	step(t, u)
+	if h.dev.installs != 1 {
+		t.Fatal("installed over a slot that may be armed")
+	}
+}
+
+// While updates are held (the health check is deciding whether to reject
+// the booted slot) a cancel waits: it would mark the other slot bad and
+// change the state the check reads.
+func TestCancelWaitsWhileHeld(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "02:00", End: "05:00"}}
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u"})
+	step(t, u)
+	held := true
+	u.Hold = func() (bool, func()) { return held, func() {} }
+	u.SetDesired(&api.Desired{})
+	step(t, u)
+	if s := u.Status(); s.State != api.UpdateInstalled || h.dev.bad["B"] {
+		t.Fatalf("cancelled while held: %+v", s)
+	}
+	held = false
+	step(t, u)
+	if s := u.Status(); s.State != api.UpdateIdle || !h.dev.bad["B"] {
+		t.Fatalf("not cancelled once released: %+v", s)
 	}
 }

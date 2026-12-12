@@ -45,7 +45,7 @@ The `[all]` section is the committed slot. The `[tryboot]` section is used once,
 |---|---|
 | `set-primary X` (`mark-active`) | `[tryboot] boot_partition` = slot X; writes `0 tryboot` to `/run/systemd/reboot-param`, so the agent's next reboot is a tryboot |
 | `set-state X good` (`mark-good`) | If X is the booted slot: `[all] boot_partition` = slot X (commit); clears X's bad flag |
-| `set-state X bad` (`mark-bad`) | Records X as bad (`/data/rauc/tryboot-bad`); cancels a pending tryboot into X |
+| `set-state X bad` (`mark-bad`) | Records X as bad (`castmill-tryboot-bad` next to `autoboot.txt`, so it works when `data` stalls); cancels a pending tryboot into X |
 | `get-primary` | The pending tryboot slot if armed, otherwise the committed slot |
 | `get-state X` | `bad` if recorded, otherwise `good` |
 | `get-current` | The booted slot (`rauc.slot=` on the kernel command line) |

@@ -90,7 +90,7 @@ Castmill manages the OS version of paired devices from the dashboard ([OS update
 1. Download a newer `vm-arm64` build or release and serve its `castmill-os-bundle-genericarm64.raucb` from your Mac, for example with `python3 -m http.server 8000` in the download directory. This needs a development image, like the VM: the firewall of a production image refuses the local network ([network requirements](operate/network.md)).
 2. On the device: `castmill-agent update --now http://10.0.2.2:8000/castmill-os-bundle-genericarm64.raucb <version>` (`--now` goes before the URL; without it the device waits for the maintenance window).
 3. Watch the serial console: install, reboot into slot B, then `castmill-health` commits it. `castmill-agent status` shows the result.
-4. Rollback: install a bundle whose player can't start, or stop `castmill-session.service` on the device during the trial boot. After the health timeout (10 minutes) the device marks the slot bad, reboots into slot A, and `castmill-agent status` shows `rolled_back` with the reason.
+4. Rollback: install a bundle whose player can't start, or stop `castmill-session.service` on the device during the trial boot. After 10 minutes the device marks the slot bad, reboots into slot A, and `castmill-agent status` shows `rolled_back` with the reason; the version is tried again from the next maintenance window ([ADR-0014](adr/0014-trial-boot-verdicts.md)).
 
 A device only accepts bundles signed for the keyring it was built with, so the image and the bundle have to match:
 

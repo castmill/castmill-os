@@ -250,7 +250,9 @@ func wifiQuality(root, iface string) (int, bool) {
 // connectors aren't screens and are left out.
 func ConnectedOutputs(root string) map[string]bool {
 	out := map[string]bool{}
-	eachConnector(root, func(name string, connected bool) { out[name] = connected })
+	// Connected when it is on any card: a disconnected one of the same name
+	// on another card doesn't hide it.
+	eachConnector(root, func(name string, connected bool) { out[name] = out[name] || connected })
 	return out
 }
 

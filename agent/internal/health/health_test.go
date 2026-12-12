@@ -2,10 +2,13 @@ package health
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,6 +28,8 @@ type fakeRAUC struct {
 	// statusErr: RAUC is down.
 	statusErr error
 	onStatus  func()
+	// onGood runs when mark-good is asked.
+	onGood func()
 }
 
 func (f *fakeRAUC) Status(ctx context.Context) (*rauc.Status, error) {
@@ -49,6 +54,9 @@ func (f *fakeRAUC) Mark(_ context.Context, st, slot string) error {
 	}
 	if f.markGoodErr != nil && st == "good" {
 		return f.markGoodErr
+	}
+	if st == "good" && f.onGood != nil {
+		f.onGood()
 	}
 	f.marks = append(f.marks, st+":"+slot)
 	return nil
@@ -187,33 +195,254 @@ func TestUnrecordedActivationIsATrial(t *testing.T) {
 	}
 }
 
-func TestTrialBackendFaultRejects(t *testing.T) {
-	e := newEnv(t)
-	e.trial("B")
-	e.runtime(func(r *state.Runtime) { r.BackendOK = time.Time{}; r.BackendError = "tls: bad certificate" })
-	out, _ := e.check.Run(context.Background(), false)
-	if !out.NeedReboot {
-		t.Fatalf("network up but backend unreachable must fail the trial: %+v", out.Report.Checks)
+// trialWith saves an activating update with a baseline and a trial length.
+func (e *env) trialWith(target string, b *state.Baseline, trialFor time.Duration) {
+	if err := state.SaveUpdate(filepath.Join(e.cfg.StateDir(), "update.json"),
+		state.Update{State: api.UpdateActivating, Version: "0.2.0", TargetSlot: target,
+			Baseline: b, TrialSeconds: int64(trialFor / time.Second)}); err != nil {
+		e.t.Fatal(err)
 	}
 }
 
-func TestTrialNetworkOutageDoesNotRollBack(t *testing.T) {
+func (e *env) uptime(d time.Duration) {
+	write(e.t, filepath.Join(e.root, "proc/uptime"), fmt.Sprintf("%.2f 1.00\n", d.Seconds()))
+}
+
+// waits runs a trial that must still be waiting when ctx ends.
+func (e *env) waits(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	out, err := e.check.Run(ctx, false)
+	if err == nil || out != nil || len(e.rauc.marks) != 0 {
+		t.Fatalf("expected the trial to wait: out %+v, err %v, marks %v", out, err, e.rauc.marks)
+	}
+}
+
+// ADR-0014, rule 4: Castmill out of reach while the network is up (TLS, DNS,
+// the internet) makes the trial wait, and fail only at its end.
+func TestTrialBackendUnreachableWaitsThenFails(t *testing.T) {
+	e := newEnv(t)
+	e.trialWith("B", &state.Baseline{Wired: 1, WiredLink: 1, Cards: 1, Connected: 1}, 12*time.Hour)
+	write(t, filepath.Join(e.root, "sys/class/net/eth0/device/uevent"), "")
+	e.runtime(func(r *state.Runtime) { r.BackendOK = time.Time{}; r.BackendError = "tls: bad certificate" })
+	e.uptime(time.Hour)
+	e.waits(t)
+	e.uptime(13 * time.Hour)
+	out, _ := e.check.Run(context.Background(), false)
+	if out == nil || !out.NeedReboot || out.Report.Committed {
+		t.Fatalf("undecided at the end of the trial must roll back: %+v", out)
+	}
+}
+
+// A cable unplugged (no link, no route) is no longer an outage that passes:
+// the trial waits, and commits once Castmill answers.
+func TestTrialNetworkOutageWaitsAndCommitsWhenCastmillAnswers(t *testing.T) {
+	e := newEnv(t)
+	e.trialWith("B", &state.Baseline{Wired: 1, WiredLink: 1, Cards: 1, Connected: 1}, 12*time.Hour)
+	write(t, filepath.Join(e.root, "sys/class/net/eth0/device/uevent"), "")
+	write(t, filepath.Join(e.root, "sys/class/net/eth0/carrier"), "0\n")
+	e.runtime(func(r *state.Runtime) { r.BackendOK = time.Time{} })
+	e.uptime(time.Hour)
+	e.waits(t)
+	// Castmill answers with a server error: it counts as reached.
+	e.runtime(func(r *state.Runtime) { r.BackendOK = time.Time{}; r.BackendSeen = e.now.Add(-time.Minute) })
+	out, err := e.check.Run(context.Background(), false)
+	if err != nil || out.NeedReboot || !out.Report.Committed {
+		t.Fatalf("expected a commit once Castmill answered: %+v %v", out, err)
+	}
+}
+
+// ADR-0014, rule 3: an adapter that the device had before is missing and
+// Castmill isn't reached: the release dropped its driver.
+func TestTrialMissingWiFiAdapterRollsBack(t *testing.T) {
+	e := newEnv(t)
+	e.trialWith("B", &state.Baseline{Wired: 1, WiFi: 1, WiFiLink: 1, Cards: 1, Connected: 1}, 12*time.Hour)
+	write(t, filepath.Join(e.root, "sys/class/net/eth0/device/uevent"), "") // only the wired one is left
+	e.runtime(func(r *state.Runtime) { r.BackendOK = time.Time{} })
+	e.uptime(time.Hour)
+	out, _ := e.check.Run(context.Background(), false)
+	if out == nil || !out.NeedReboot || !failed(out.Report.Checks, "hardware") {
+		t.Fatalf("a missing Wi-Fi adapter must roll back: %+v", out)
+	}
+	// Reached through the remaining adapter: nothing to blame on the release.
+	e = newEnv(t)
+	e.trialWith("B", &state.Baseline{Wired: 1, WiFi: 1, WiFiLink: 1, Cards: 1, Connected: 1}, 12*time.Hour)
+	write(t, filepath.Join(e.root, "sys/class/net/eth0/device/uevent"), "")
+	out, err := e.check.Run(context.Background(), false)
+	if err != nil || out.NeedReboot || !out.Report.Committed {
+		t.Fatalf("online through another adapter: %+v %v", out, err)
+	}
+}
+
+func TestTrialMissingGraphicsCardRollsBack(t *testing.T) {
+	e := newEnv(t)
+	e.trialWith("B", &state.Baseline{Wired: 1, WiredLink: 1, Cards: 2, Connected: 1}, 12*time.Hour)
+	write(t, filepath.Join(e.root, "sys/class/net/eth0/device/uevent"), "")
+	out, _ := e.check.Run(context.Background(), false)
+	if out == nil || !out.NeedReboot || !failed(out.Report.Checks, "hardware") {
+		t.Fatalf("a missing graphics card must roll back: %+v", out)
+	}
+}
+
+// Fewer screens than before (a TV off at the wall) waits; at the end of the
+// trial it's kept when Castmill was reached.
+func TestTrialFewerScreensWaitsThenCommits(t *testing.T) {
+	e := newEnv(t)
+	e.trialWith("B", &state.Baseline{Wired: 1, WiredLink: 1, Cards: 1, Connected: 2}, 12*time.Hour)
+	write(t, filepath.Join(e.root, "sys/class/net/eth0/device/uevent"), "")
+	e.uptime(time.Hour)
+	e.waits(t)
+	e.uptime(13 * time.Hour)
+	out, err := e.check.Run(context.Background(), false)
+	if err != nil || out.NeedReboot || !out.Report.Committed {
+		t.Fatalf("screens in doubt with Castmill reached must be kept: %+v %v", out, err)
+	}
+	// No screen at all before the update: none is required.
+	e = newEnv(t)
+	e.trialWith("B", &state.Baseline{Wired: 1, WiredLink: 1, Cards: 1, Connected: 0}, 12*time.Hour)
+	write(t, filepath.Join(e.root, "sys/class/drm/card0-Virtual-1/status"), "disconnected\n")
+	e.runtime(func(r *state.Runtime) { r.Outputs = nil })
+	out, err = e.check.Run(context.Background(), false)
+	if err != nil || !out.Report.Committed {
+		t.Fatalf("no screen before, none now: %+v %v", out, err)
+	}
+}
+
+// A proof check must fail for the whole timeout, counted in uptime from its
+// first failure in this boot; a restart of the health check doesn't start
+// the 10 minutes again (ADR-0014, rule 3).
+func TestTrialProofSurvivesARestartOfTheCheck(t *testing.T) {
+	e := newEnv(t)
+	e.cfg.Health.Timeout = config.Duration{Duration: 10 * time.Minute}
+	e.check.FailingPath = filepath.Join(e.root, "run/castmill-health/failing.json")
+	e.trialWith("B", &state.Baseline{Wired: 1, WiredLink: 1, Cards: 1, Connected: 1}, 12*time.Hour)
+	write(t, filepath.Join(e.root, "sys/class/net/eth0/device/uevent"), "")
+	e.sd.states["castmill-session.service"] = "activating"
+	var mu sync.Mutex
+	up := 100 * time.Second
+	e.check.Now = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		up += time.Second
+		e.uptime(up)
+		return e.now
+	}
+	uptime := func() time.Duration { mu.Lock(); defer mu.Unlock(); return up }
+	// The first run stops (a restart) 5 minutes in.
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		for uptime() < 400*time.Second {
+			time.Sleep(time.Millisecond)
+		}
+		cancel()
+	}()
+	e.check.Run(ctx, false)
+	if len(e.rauc.marks) != 0 {
+		t.Fatalf("rolled back before 10 minutes: %v", e.rauc.marks)
+	}
+	e.check.Run(context.Background(), false)
+	if len(e.rauc.marks) == 0 || e.rauc.marks[0] != "bad:booted" {
+		t.Fatalf("marks %v", e.rauc.marks)
+	}
+	// First failure at about 101 s: rolled back at about 701 s, not 10
+	// minutes after the restart (about 1000 s).
+	if got := uptime(); got < 700*time.Second || got > 760*time.Second {
+		t.Fatalf("rolled back at %s of uptime", got)
+	}
+}
+
+// At the end of the trial a release is kept only when the screens are the
+// only thing failing, not while a proof check fails.
+func TestTrialEndKeepsOnlyWhenScreensAloneAreInDoubt(t *testing.T) {
+	e := newEnv(t)
+	e.cfg.Health.Timeout = config.Duration{Duration: 10 * time.Minute}
+	e.trialWith("B", &state.Baseline{Wired: 1, WiredLink: 1, Cards: 1, Connected: 2}, 12*time.Hour)
+	write(t, filepath.Join(e.root, "sys/class/net/eth0/device/uevent"), "")
+	e.uptime(13 * time.Hour)
+	e.sd.states["castmill-session.service"] = "activating" // failing, not for 10 minutes yet
+	out, _ := e.check.Run(context.Background(), false)
+	if out == nil || !out.NeedReboot || out.Report.Committed {
+		t.Fatalf("a failing check at the end of the trial must roll back: %+v", out)
+	}
+}
+
+// require_output = false: no screen check, with a baseline too.
+func TestTrialWithoutRequiredOutputs(t *testing.T) {
+	e := newEnv(t)
+	e.cfg.Health.RequireOutput = false
+	e.trialWith("B", &state.Baseline{Wired: 1, WiredLink: 1, Cards: 1, Connected: 2}, 12*time.Hour)
+	write(t, filepath.Join(e.root, "sys/class/net/eth0/device/uevent"), "")
+	out, err := e.check.Run(context.Background(), false)
+	if err != nil || !out.Report.Committed {
+		t.Fatalf("%+v %v", out, err)
+	}
+}
+
+// The heartbeat (the uptime) is there while the trial is decided, and
+// gone once it is committed: no trial any more for castmill-trial-guard.
+func TestTrialWritesAHeartbeat(t *testing.T) {
 	e := newEnv(t)
 	e.trial("B")
-	e.runtime(func(r *state.Runtime) { r.BackendOK = time.Time{} })
-	write(t, filepath.Join(e.root, "sys/class/net/eth0/carrier"), "0\n") // cable unplugged
-	out, _ := e.check.Run(context.Background(), false)
-	if out.NeedReboot || !out.Report.Committed {
-		t.Fatalf("a network outage must not cause a rollback: %+v", out.Report.Checks)
+	e.uptime(90 * time.Second)
+	e.check.HeartbeatPath = filepath.Join(e.root, "run/castmill-health/alive")
+	var during string
+	e.check.commitSaving = func() {
+		b, _ := os.ReadFile(e.check.HeartbeatPath)
+		during = string(b)
 	}
-	e = newEnv(t)
+	if _, err := e.check.Run(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	if during != "90\n" {
+		t.Fatalf("heartbeat during the trial %q", during)
+	}
+	if _, err := os.Stat(e.check.HeartbeatPath); !os.IsNotExist(err) {
+		t.Fatalf("heartbeat left after the commit: %v", err)
+	}
+}
+
+// The heartbeat comes before the first sample: castmill-trial-guard tells a
+// trial by it when /data stalls, and the first Check may be what stalls.
+func TestTrialHeartbeatBeforeTheFirstCheck(t *testing.T) {
+	e := newEnv(t)
 	e.trial("B")
-	e.runtime(func(r *state.Runtime) { r.BackendOK = time.Time{} })
-	write(t, filepath.Join(e.root, "proc/net/route"), "Iface\tDestination\tGateway\n") // no DHCP lease
-	out, _ = e.check.Run(context.Background(), false)
-	if out.NeedReboot {
-		t.Fatalf("no default route counts as external outage: %+v", out.Report.Checks)
+	e.uptime(90 * time.Second)
+	e.check.HeartbeatPath = filepath.Join(e.root, "run/castmill-health/alive")
+	sd := &heartbeatSeen{fakeSystemd: e.sd, path: e.check.HeartbeatPath}
+	e.check.Systemd = sd
+	if _, err := e.check.Run(context.Background(), false); err != nil {
+		t.Fatal(err)
 	}
+	if sd.first != 1 {
+		t.Fatal("no heartbeat when the first check ran")
+	}
+}
+
+// heartbeatSeen records whether the heartbeat existed at the first unit check.
+type heartbeatSeen struct {
+	*fakeSystemd
+	path  string
+	first int // 0: no check yet, 1: heartbeat there, -1: missing
+}
+
+func (h *heartbeatSeen) UnitActive(ctx context.Context, u string) (string, error) {
+	if h.first == 0 {
+		h.first = -1
+		if _, err := os.Stat(h.path); err == nil {
+			h.first = 1
+		}
+	}
+	return h.fakeSystemd.UnitActive(ctx, u)
+}
+
+func failed(cs []api.HealthCheck, name string) bool {
+	for _, c := range cs {
+		if c.Name == name {
+			return !c.OK
+		}
+	}
+	return false
 }
 
 func TestCommittedSlotNeverRejected(t *testing.T) {
@@ -280,12 +509,268 @@ func TestTrialWithDisplaysInScheduledStandby(t *testing.T) {
 		t.Fatalf("scheduled standby must not cause a rollback: %+v", out.Report.Checks)
 	}
 
-	// Without the schedule, no output at all still fails.
+	// Without the schedule, no output at all makes the trial wait (ADR-0014,
+	// rule 4); at its end it's kept, since Castmill was reached and only the
+	// screens were in doubt.
 	e = newEnv(t)
 	e.trial("B")
 	write(t, filepath.Join(e.root, "sys/class/drm/card0-Virtual-1/status"), "disconnected\n")
 	e.runtime(func(r *state.Runtime) { r.Outputs = nil })
-	if out, _ := e.check.Run(context.Background(), false); !out.NeedReboot {
-		t.Fatalf("no output and no schedule must fail: %+v", out.Report.Checks)
+	e.uptime(time.Hour)
+	e.waits(t)
+	e.uptime(25 * time.Hour)
+	if out, err := e.check.Run(context.Background(), false); err != nil || !out.Report.Committed {
+		t.Fatalf("screens in doubt at the end of the trial: %+v %v", out, err)
+	}
+}
+
+// Two cards with a connector of the same name: two screens, not one.
+func TestTrialCountsScreensPerConnector(t *testing.T) {
+	e := newEnv(t)
+	write(t, filepath.Join(e.root, "sys/class/drm/card1-Virtual-1/status"), "connected\n")
+	if b := MeasureBaseline(e.root); b.Connected != 2 || b.Cards != 2 {
+		t.Fatalf("baseline %+v", b)
+	}
+	e.trialWith("B", &state.Baseline{Wired: 1, WiredLink: 1, Cards: 2, Connected: 2}, 12*time.Hour)
+	write(t, filepath.Join(e.root, "sys/class/net/eth0/device/uevent"), "")
+	write(t, filepath.Join(e.root, "sys/class/drm/card1-Virtual-1/status"), "disconnected\n")
+	e.uptime(time.Hour)
+	e.waits(t) // one of the two screens is gone: wait, don't commit
+}
+
+// A commit whose report can't be saved isn't over: the check keeps trying
+// and commits once the report is written. The marked-good note for
+// castmill-trial-guard exists from the mark-good until the report is saved
+// (the slot is good in the bootloader meanwhile), also when a save failed.
+func TestTrialCommitNeedsTheReport(t *testing.T) {
+	e := newEnv(t)
+	e.trial("B")
+	marked := filepath.Join(e.root, "run/castmill-health/marked-good")
+	e.check.MarkedGoodPath = marked
+	sawMarked := false
+	e.check.commitSaving = func() {
+		if _, err := os.Stat(marked); err == nil {
+			sawMarked = true
+		}
+	}
+	logDir := filepath.Dir(e.cfg.HealthReportPath())
+	os.RemoveAll(logDir)
+	os.WriteFile(logDir, nil, 0o644) // a file where the directory should be
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if out, err := e.check.Run(ctx, false); err == nil || out != nil {
+		t.Fatalf("committed without a report: %+v %v", out, err)
+	}
+	if _, err := os.Stat(marked); err != nil {
+		t.Fatalf("no marked-good note after the report failed: %v", err)
+	}
+	os.Remove(logDir)
+	out, err := e.check.Run(context.Background(), false)
+	if err != nil || !out.Report.Committed {
+		t.Fatalf("%+v %v", out, err)
+	}
+	if !sawMarked {
+		t.Fatal("no marked-good note while the commit's report was saved")
+	}
+	if _, err := os.Stat(marked); !os.IsNotExist(err) {
+		t.Fatalf("marked-good note left after the commit finished: %v", err)
+	}
+	var saved api.HealthReport
+	if err := config.ReadJSON(e.cfg.HealthReportPath(), &saved); err != nil || !saved.Committed {
+		t.Fatalf("report %+v %v", saved, err)
+	}
+}
+
+// A connector name on two cards, connected on one: its screen still needs
+// frames (a disconnected one of the same name doesn't hide it).
+func TestTrialFramesWithAConnectorNameOnTwoCards(t *testing.T) {
+	e := newEnv(t)
+	e.cfg.Health.Timeout = config.Duration{Duration: 10 * time.Minute}
+	e.check.FailingPath = filepath.Join(e.root, "run/castmill-health/failing.json")
+	write(t, filepath.Join(e.root, "sys/class/drm/card1-Virtual-1/status"), "disconnected\n")
+	e.trialWith("B", &state.Baseline{Wired: 1, WiredLink: 1, Cards: 2, Connected: 1}, 12*time.Hour)
+	write(t, filepath.Join(e.root, "sys/class/net/eth0/device/uevent"), "")
+	e.runtime(func(r *state.Runtime) { r.Outputs = nil }) // the player shows nothing
+	e.uptime(time.Hour)
+	e.waits(t)
+	e.uptime(time.Hour + 11*time.Minute) // no frames for the whole timeout
+	out, _ := e.check.Run(context.Background(), false)
+	if out == nil || !out.NeedReboot || out.Report.Committed {
+		t.Fatalf("a screen without frames wasn't rolled back: %+v", out)
+	}
+}
+
+// The guard's rejection is final for the health check: it never marks the
+// slot good again in that boot (a restarted check neither), it stops.
+func TestGuardRejectionIsFinal(t *testing.T) {
+	e := newEnv(t)
+	e.trial("B")
+	e.check.RejectedPath = filepath.Join(e.root, "run/castmill-health/rejected")
+	write(t, e.check.RejectedPath, "")
+	out, err := e.check.Run(context.Background(), false)
+	if err != nil || out == nil || !out.NeedReboot || out.Report.Committed {
+		t.Fatalf("expected to stop for the guard's reboot: %+v %v", out, err)
+	}
+	if slices.Contains(e.rauc.marks, "good:booted") {
+		t.Fatalf("marked good after the guard's rejection: %v", e.rauc.marks)
+	}
+}
+
+// A rejection that comes while RAUC marks the slot good (the guard didn't
+// wait for the lock) wins: the commit marks it bad again and gives up.
+func TestRejectionDuringMarkGoodWins(t *testing.T) {
+	e := newEnv(t)
+	e.trial("B")
+	e.check.RejectedPath = filepath.Join(e.root, "run/castmill-health/rejected")
+	e.rauc.onGood = func() { write(t, e.check.RejectedPath, "") }
+	out, err := e.check.Run(context.Background(), false)
+	if err != nil || out == nil || !out.NeedReboot || out.Report.Committed {
+		t.Fatalf("expected the rejection to win: %+v %v", out, err)
+	}
+	if n := len(e.rauc.marks); n == 0 || e.rauc.marks[n-1] != "bad:booted" {
+		t.Fatalf("the slot wasn't left bad: %v", e.rauc.marks)
+	}
+}
+
+// The check's own rejection is final for the boot too: run again (its
+// mark-bad or reboot failed) it doesn't commit the slot, it finishes the
+// rejection.
+func TestOwnRejectionIsFinal(t *testing.T) {
+	e := newEnv(t)
+	e.trial("B")
+	e.check.RejectedPath = filepath.Join(e.root, "run/castmill-health/rejected")
+	e.runtime(func(r *state.Runtime) { r.Outputs = nil }) // no frames: rejected
+	if out, err := e.check.Run(context.Background(), false); err != nil || !out.NeedReboot {
+		t.Fatalf("%+v %v", out, err)
+	}
+	if _, err := os.Stat(e.check.RejectedPath); err != nil {
+		t.Fatalf("the rejection wasn't recorded: %v", err)
+	}
+	e.runtime(func(r *state.Runtime) {}) // the player recovers
+	e.rauc.marks = nil
+	out, err := e.check.Run(context.Background(), false)
+	if err != nil || !out.NeedReboot || out.Report.Committed || slices.Contains(e.rauc.marks, "good:booted") {
+		t.Fatalf("committed a slot rejected in this boot: %+v %v %v", out, err, e.rauc.marks)
+	}
+}
+
+// A trial committed in an earlier boot (power was cut before the agent
+// recorded it) isn't judged again: its commit report stays.
+func TestTrialCommittedInAnEarlierBoot(t *testing.T) {
+	e := newEnv(t)
+	e.trial("B")
+	if err := config.WriteJSONAtomic(e.cfg.HealthReportPath(), api.HealthReport{Slot: "B", Version: "0.2.0",
+		Trial: true, Committed: true, Result: "pass"}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.runtime(func(r *state.Runtime) { r.BackendOK = time.Time{}; r.BackendError = "no network yet" })
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second) // a trial would wait
+	defer cancel()
+	out, err := e.check.Run(ctx, false)
+	if err != nil || out == nil || out.NeedReboot || out.Report.Trial {
+		t.Fatalf("judged again: %+v %v", out, err)
+	}
+	var saved api.HealthReport
+	if err := config.ReadJSON(e.cfg.HealthReportPath(), &saved); err != nil || !saved.Committed {
+		t.Fatalf("the commit report was overwritten: %+v %v", saved, err)
+	}
+}
+
+// ...unless the slot was rejected in this boot: a commit report saved late
+// next to the rejection doesn't make a restarted check mark the slot good.
+func TestEarlierCommitDoesntOverrideARejection(t *testing.T) {
+	e := newEnv(t)
+	e.trial("B")
+	e.check.RejectedPath = filepath.Join(e.root, "run/castmill-health/rejected")
+	write(t, e.check.RejectedPath, "")
+	if err := config.WriteJSONAtomic(e.cfg.HealthReportPath(), api.HealthReport{Slot: "B", Version: "0.2.0",
+		Trial: true, Committed: true, Result: "pass"}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := e.check.Run(context.Background(), false)
+	if err != nil || out == nil || !out.NeedReboot || slices.Contains(e.rauc.marks, "good:booted") {
+		t.Fatalf("a late commit report overrode the rejection: %+v %v %v", out, err, e.rauc.marks)
+	}
+}
+
+// A commit that died after saving its report, before clearing its trial's
+// notes: the next run (not a trial any more) clears them, so a later stall
+// of /data isn't taken for a hung commit. Not when the slot was rejected in
+// this boot: then it isn't marked good.
+func TestCommittedBootClearsLeftTrialNotes(t *testing.T) {
+	e := newEnv(t)
+	e.check.MarkedGoodPath = filepath.Join(e.root, "run/castmill-health/marked-good")
+	e.check.HeartbeatPath = filepath.Join(e.root, "run/castmill-health/alive")
+	e.check.RejectedPath = filepath.Join(e.root, "run/castmill-health/rejected")
+	e.check.CommittedPath = filepath.Join(e.root, "run/castmill-health/committed")
+	write(t, e.check.MarkedGoodPath, "")
+	write(t, e.check.HeartbeatPath, "100\n")
+	if out, err := e.check.Run(context.Background(), false); err != nil || !out.Report.Committed {
+		t.Fatalf("%+v %v", out, err)
+	}
+	for _, p := range []string{e.check.MarkedGoodPath, e.check.HeartbeatPath} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("%s left after the commit: %v", p, err)
+		}
+	}
+	if _, err := os.Stat(e.check.CommittedPath); err != nil {
+		t.Fatalf("no committed note: %v", err)
+	}
+	write(t, e.check.RejectedPath, "")
+	e.rauc.marks = nil
+	if out, err := e.check.Run(context.Background(), false); err == nil || out.Report.Committed || len(e.rauc.marks) != 0 {
+		t.Fatalf("marked a slot rejected in this boot good: %+v %v %v", out, err, e.rauc.marks)
+	}
+}
+
+// Castmill's last answer is judged in uptime: after the clock was corrected
+// back, an answer from an hour ago doesn't pass for a recent one.
+func TestBackendAgeSurvivesAClockCorrection(t *testing.T) {
+	e := newEnv(t)
+	e.uptime(2 * time.Hour)
+	e.runtime(func(r *state.Runtime) {
+		r.BackendOK, r.BackendSeen = e.now, e.now // "just now" by the corrected clock
+		r.BackendSeenUptime = time.Hour.Seconds() // an hour ago by uptime
+	})
+	if !failed(e.check.Check(context.Background()), "backend") {
+		t.Fatal("an answer from an hour ago passed after a clock correction")
+	}
+	e.runtime(func(r *state.Runtime) { r.BackendSeenUptime = (2*time.Hour - time.Minute).Seconds() })
+	if failed(e.check.Check(context.Background()), "backend") {
+		t.Fatal("a recent answer failed")
+	}
+}
+
+// Two cards with a connector of the same name: the one on the first card is
+// connected, the one on the second is in scheduled standby (disconnected).
+// Both screens count, the trial doesn't wait for it.
+func TestStandbyCountsPerConnector(t *testing.T) {
+	e := newEnv(t)
+	write(t, filepath.Join(e.root, "sys/class/drm/card1-Virtual-1/status"), "disconnected\n")
+	// What a trial judges against (Run sets it from the update state).
+	e.check.Baseline = &state.Baseline{Wired: 1, WiredLink: 1, Cards: 2, Connected: 2}
+	write(t, filepath.Join(e.root, "sys/class/net/eth0/device/uevent"), "")
+	e.runtime(func(r *state.Runtime) {
+		r.Display = map[string]state.DisplayState{"Virtual-1": {Power: state.PowerOff, Method: "cec"}}
+	})
+	if failed(e.check.Check(context.Background()), "outputs") {
+		t.Fatal("a screen in standby on the second card wasn't counted")
+	}
+}
+
+// ...and two screens of the same name, both in scheduled standby on two
+// cards, count as two.
+func TestStandbyOfTheSameNameOnTwoCards(t *testing.T) {
+	e := newEnv(t)
+	write(t, filepath.Join(e.root, "sys/class/drm/card0-Virtual-1/status"), "disconnected\n")
+	write(t, filepath.Join(e.root, "sys/class/drm/card1-Virtual-1/status"), "disconnected\n")
+	e.check.Baseline = &state.Baseline{Wired: 1, WiredLink: 1, Cards: 2, Connected: 2}
+	write(t, filepath.Join(e.root, "sys/class/net/eth0/device/uevent"), "")
+	e.runtime(func(r *state.Runtime) {
+		r.Outputs = nil
+		r.Display = map[string]state.DisplayState{"Virtual-1": {Power: state.PowerOff, Method: "cec"}}
+	})
+	if failed(e.check.Check(context.Background()), "outputs") {
+		t.Fatal("two screens in standby counted as one")
 	}
 }

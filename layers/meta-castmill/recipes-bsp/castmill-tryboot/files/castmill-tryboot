@@ -18,7 +18,9 @@ CONF="${CASTMILL_TRYBOOT_CONF:-/usr/lib/castmill/tryboot.conf}"
 . "$CONF"
 AUTOBOOT="${AUTOBOOT:-/boot/autoboot.txt}"
 REBOOT_PARAM="${REBOOT_PARAM:-/run/systemd/reboot-param}"
-BAD_FILE="${BAD_FILE:-/data/rauc/tryboot-bad}"
+# Next to autoboot.txt, not on /data: marking a slot bad must still switch
+# the boot selection when /data stalls or is read-only.
+BAD_FILE="${BAD_FILE:-$(dirname "$AUTOBOOT")/castmill-tryboot-bad}"
 PROC_CMDLINE="${PROC_CMDLINE:-/proc/cmdline}"
 
 die() {
@@ -60,14 +62,16 @@ trial() { slot_of "$(section_part tryboot)"; }
 
 armed() { grep -qw tryboot "$REBOOT_PARAM" 2>/dev/null; }
 
-# Rewrites autoboot.txt: committed slot, trial slot.
+# Rewrites autoboot.txt: committed slot, trial slot. Flushes only the boot
+# partition (sync -f): a global sync would wait for a stalled /data, and a
+# rejection must switch the boot selection even then.
 write_autoboot() {
     tmp="$AUTOBOOT.new"
     printf '[all]\ntryboot_a_b=1\nboot_partition=%s\n[tryboot]\nboot_partition=%s\n' \
         "$(part_of "$1")" "$(part_of "$2")" >"$tmp"
-    sync
+    sync -f "$tmp"
     mv "$tmp" "$AUTOBOOT"
-    sync
+    sync -f "$AUTOBOOT"
 }
 
 is_bad() { grep -qx "$1" "$BAD_FILE" 2>/dev/null; }

@@ -24,11 +24,13 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/castmill/castmill-os/agent/internal/api"
 	"github.com/castmill/castmill-os/agent/internal/config"
 	"github.com/castmill/castmill-os/agent/internal/display"
+	"github.com/castmill/castmill-os/agent/internal/health"
 	"github.com/castmill/castmill-os/agent/internal/maintenance"
 	"github.com/castmill/castmill-os/agent/internal/playerlink"
 	"github.com/castmill/castmill-os/agent/internal/rauc"
@@ -166,6 +168,14 @@ func (a *Agent) Run(ctx context.Context) error {
 			StatePath:  filepath.Join(a.Cfg.StateDir(), "update.json"),
 			HealthPath: a.Cfg.HealthReportPath(),
 			Policy:     a.policy,
+			Reachable:  a.reachable,
+			Baseline:   func() state.Baseline { return health.MeasureBaseline(a.SysRoot) },
+			// castmill-trial-guard's (castmill-health's runtime directory).
+			RejectedPath: "/run/castmill-health/rejected",
+			BootID: func() string {
+				b, _ := os.ReadFile(filepath.Join(a.SysRoot, "proc/sys/kernel/random/boot_id"))
+				return strings.TrimSpace(string(b))
+			},
 			BeforeInstall: func(ctx context.Context) error {
 				ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 				defer cancel()
@@ -353,10 +363,18 @@ func (a *Agent) probeLoop(ctx context.Context) {
 		err := a.probe(ctx)
 		a.mu.Lock()
 		was := a.rt.BackendError == "" && !a.rt.BackendOK.IsZero()
+		var answered *backendAnswerError
 		if err == nil {
 			a.rt.BackendOK, a.rt.BackendError = time.Now().UTC(), ""
+			a.rt.BackendSeen = a.rt.BackendOK
+			a.rt.BackendSeenUptime = telemetry.Uptime(a.SysRoot)
 		} else {
 			a.rt.BackendError = err.Error()
+			if errors.As(err, &answered) {
+				// Reached, with an error: the device's path to Castmill works.
+				a.rt.BackendSeen = time.Now().UTC()
+				a.rt.BackendSeenUptime = telemetry.Uptime(a.SysRoot)
+			}
 		}
 		a.mu.Unlock()
 		// The players wait for this to load the device app: tell them now,
@@ -379,12 +397,38 @@ func (a *Agent) probeLoop(ctx context.Context) {
 	}
 }
 
+// answerSeen records whether any request got a response.
+type answerSeen struct {
+	rt   http.RoundTripper
+	seen atomic.Bool
+}
+
+func (t *answerSeen) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := t.rt.RoundTrip(r)
+	if err == nil {
+		t.seen.Store(true)
+	}
+	return resp, err
+}
+
 func (a *Agent) probe(ctx context.Context) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, a.PlayerURL(), nil)
 	if err != nil {
 		return err
 	}
-	resp, err := a.http.Do(req)
+	// Any response is an answer (ADR-0014, rule 1): a redirect that fails
+	// (its target unreachable, its Location unusable) mustn't hide that
+	// Castmill answered. Seen at the transport, before redirects are parsed.
+	client := *a.http
+	tr := &answerSeen{rt: client.Transport}
+	if tr.rt == nil {
+		tr.rt = http.DefaultTransport
+	}
+	client.Transport = tr
+	resp, err := client.Do(req)
+	if err != nil && tr.seen.Load() {
+		return &backendAnswerError{err: err}
+	}
 	if err != nil {
 		var cie x509.CertificateInvalidError
 		if errors.As(err, &cie) && cie.Reason == x509.Expired && !system.TimeTrusted(a.Cfg.Paths.RunDir) {
@@ -412,9 +456,31 @@ func (a *Agent) probe(ctx context.Context) error {
 		}
 	}
 	if resp.StatusCode >= 500 {
-		return fmt.Errorf("backend answered HTTP %d", resp.StatusCode)
+		return &backendAnswerError{status: resp.StatusCode}
 	}
 	return nil
+}
+
+// backendAnswerError: the backend answered, with a server error or a
+// redirect that then failed.
+type backendAnswerError struct {
+	status int
+	err    error
+}
+
+func (e *backendAnswerError) Error() string {
+	if e.err != nil {
+		return "backend redirected, then: " + e.err.Error()
+	}
+	return fmt.Sprintf("backend answered HTTP %d", e.status)
+}
+
+// reachable reports whether Castmill answered in the last 10 minutes: an
+// update is activated only then (ADR-0014, rule 1).
+func (a *Agent) reachable() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return state.AnsweredWithin(&a.rt, telemetry.Uptime(a.SysRoot), time.Now(), 10*time.Minute)
 }
 
 // backendTime gets the time from the backend's Date header when the clock
