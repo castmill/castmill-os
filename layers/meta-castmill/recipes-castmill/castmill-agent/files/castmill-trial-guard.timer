@@ -1,5 +1,11 @@
 [Unit]
 Description=Castmill OS: deadline of a trial boot (ADR-0014)
+# No DefaultDependencies: a timer waits for sysinit.target by default, which
+# a hang on /data (castmill-data-layout) can keep from completing; the
+# guard must run then too. timers.target has no such dependency either.
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target timers.target
 
 [Timer]
 OnBootSec=5min
