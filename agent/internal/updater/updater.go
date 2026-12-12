@@ -676,6 +676,16 @@ func (u *Updater) rebootAgain(ctx context.Context, cur state.Update) error {
 // it stays "installed" (the next boot into it is a trial) and is tried
 // again later.
 func (u *Updater) cancelInstalled(ctx context.Context) {
+	if u.Hold != nil {
+		// As for an installation: the health check's boot-loop guard reads
+		// the other slot and then this state, and mustn't see them change
+		// in between (it would reject the running slot too).
+		held, release := u.Hold()
+		defer release()
+		if held {
+			return
+		}
+	}
 	cur := u.get()
 	mark := func(state, slot string) error {
 		mctx, cancel := context.WithTimeout(ctx, raucTimeout)

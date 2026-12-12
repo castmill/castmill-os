@@ -166,16 +166,19 @@ func NextStart(ws []api.Window, loc *time.Location, t time.Time) time.Time {
 			}
 			st := time.Date(d.Year(), d.Month(), d.Day(), s/60, s%60, 0, 0, loc)
 			if st.Hour()*60+st.Minute() != s%1440 {
-				// The start falls in a clock change's skipped hour
-				// (time.Date moved it past the gap). The window opens when
-				// the clock jumps, if it is still open then; otherwise it
-				// doesn't happen that day.
-				if !In([]api.Window{w}, st) {
+				// The start falls in a clock change's skipped hour, and
+				// time.Date moved it out of the gap (forward or backward,
+				// depending on the zone). The window opens at the first
+				// minute after the gap, if it is still open then; otherwise
+				// it doesn't happen that day.
+				p, end := st.Add(-3*time.Hour), st.Add(3*time.Hour)
+				for p.Before(end) && !(p.Day() == d.Day() && p.Hour()*60+p.Minute() >= s) {
+					p = p.Add(time.Minute)
+				}
+				if !p.Before(end) || !In([]api.Window{w}, p) {
 					continue
 				}
-				for p := st.Add(-time.Minute); p.Day() == st.Day() && In([]api.Window{w}, p) && p.Sub(st) > -2*time.Hour; p = p.Add(-time.Minute) {
-					st = p
-				}
+				st = p
 			}
 			if st.Before(lt) {
 				continue

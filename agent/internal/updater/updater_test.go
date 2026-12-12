@@ -1168,3 +1168,26 @@ func TestLostActivationReply(t *testing.T) {
 		t.Fatal("installed over a slot that may be armed")
 	}
 }
+
+// While updates are held (the health check is deciding whether to reject
+// the booted slot) a cancel waits: it would mark the other slot bad and
+// change the state the check reads.
+func TestCancelWaitsWhileHeld(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "02:00", End: "05:00"}}
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u"})
+	step(t, u)
+	held := true
+	u.Hold = func() (bool, func()) { return held, func() {} }
+	u.SetDesired(&api.Desired{})
+	step(t, u)
+	if s := u.Status(); s.State != api.UpdateInstalled || h.dev.bad["B"] {
+		t.Fatalf("cancelled while held: %+v", s)
+	}
+	held = false
+	step(t, u)
+	if s := u.Status(); s.State != api.UpdateIdle || !h.dev.bad["B"] {
+		t.Fatalf("not cancelled once released: %+v", s)
+	}
+}
