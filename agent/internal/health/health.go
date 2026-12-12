@@ -147,10 +147,13 @@ func (c *Checker) Check(ctx context.Context) []api.HealthCheck {
 	sort.Strings(connected)
 	// A display the device schedule put in standby may have disconnected
 	// (TVs often drop the HDMI hotplug line), e.g. during a night-time update.
+	// Per connector: with two cards, a name can be connected on one and
+	// in standby (disconnected) on the other.
 	var standby []string
 	if rtErr == nil {
+		disconnected := disconnectedNames(c.SysRoot)
 		for name, d := range rt.Display {
-			if d.Power == state.PowerOff && !outs[name] {
+			if _, known := outs[name]; d.Power == state.PowerOff && (disconnected[name] || !known) {
 				standby = append(standby, name)
 			}
 		}

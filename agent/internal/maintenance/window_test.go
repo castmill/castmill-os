@@ -175,3 +175,31 @@ func TestNextStartIsInAWindow(t *testing.T) {
 		}
 	}
 }
+
+// Spring forward (Madrid, 2026-03-29, 02:00 -> 03:00): a window inside the
+// skipped hour doesn't happen that day; one that the gap cuts opens when
+// the clock jumps. NextStart and In agree either way.
+func TestNextStartOverASpringForward(t *testing.T) {
+	madrid, err := time.LoadLocation("Europe/Madrid")
+	if err != nil {
+		t.Skip("no tzdata")
+	}
+	before := time.Date(2026, 3, 28, 12, 0, 0, 0, madrid)
+	in := []api.Window{{Start: "02:00", End: "03:00"}}
+	if got, want := NextStart(in, madrid, before), time.Date(2026, 3, 30, 2, 0, 0, 0, madrid); !got.Equal(want) {
+		t.Fatalf("window in the skipped hour: got %s, want %s", got, want)
+	}
+	cut := []api.Window{{Start: "02:30", End: "04:00"}}
+	got := NextStart(cut, madrid, before)
+	if want := time.Date(2026, 3, 29, 3, 0, 0, 0, madrid); !got.Equal(want) || !In(cut, got) {
+		t.Fatalf("window cut by the gap: got %s, want %s", got, want)
+	}
+	for _, ws := range [][]api.Window{in, cut, {{Start: "01:00", End: "05:00"}}, {{Start: "02:15", End: "02:15"}}} {
+		for h := 0; h < 72; h++ {
+			from := before.Add(time.Duration(h) * time.Hour)
+			if n := NextStart(ws, madrid, from); n.IsZero() || n.Before(from) || !In(ws, n.In(madrid)) {
+				t.Fatalf("%+v from %s: NextStart %s", ws, from, n)
+			}
+		}
+	}
+}

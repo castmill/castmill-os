@@ -55,6 +55,23 @@ func MeasureBaseline(root string) state.Baseline {
 // connectedScreens counts connected connectors by their path, so two cards
 // that both have an HDMI-A-1 count twice (telemetry.ConnectedOutputs, keyed
 // by name, can't tell them apart).
+// disconnectedNames are the connector names (the compositor's) with at
+// least one disconnected connector, on any card.
+func disconnectedNames(root string) map[string]bool {
+	out := map[string]bool{}
+	conns, _ := filepath.Glob(filepath.Join(root, "sys/class/drm/card*-*"))
+	for _, c := range conns {
+		base := filepath.Base(c)
+		if strings.Contains(base, "-Writeback-") {
+			continue
+		}
+		if s, err := os.ReadFile(filepath.Join(c, "status")); err == nil && strings.TrimSpace(string(s)) != "connected" {
+			out[base[strings.Index(base, "-")+1:]] = true
+		}
+	}
+	return out
+}
+
 func connectedScreens(root string) int {
 	n := 0
 	conns, _ := filepath.Glob(filepath.Join(root, "sys/class/drm/card*-*"))
