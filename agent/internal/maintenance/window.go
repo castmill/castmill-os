@@ -179,6 +179,16 @@ func NextStart(ws []api.Window, loc *time.Location, t time.Time) time.Time {
 					continue
 				}
 				st = p
+			} else {
+				// In a clock change's repeated hour the start happens
+				// twice, and time.Date may give the second: the window
+				// opens at the first.
+				for _, back := range []time.Duration{30 * time.Minute, time.Hour} {
+					if e := st.Add(-back); e.Day() == st.Day() && e.Hour() == st.Hour() && e.Minute() == st.Minute() {
+						st = e
+						break
+					}
+				}
 			}
 			if st.Before(lt) {
 				continue

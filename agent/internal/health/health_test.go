@@ -757,3 +757,20 @@ func TestStandbyCountsPerConnector(t *testing.T) {
 		t.Fatal("a screen in standby on the second card wasn't counted")
 	}
 }
+
+// ...and two screens of the same name, both in scheduled standby on two
+// cards, count as two.
+func TestStandbyOfTheSameNameOnTwoCards(t *testing.T) {
+	e := newEnv(t)
+	write(t, filepath.Join(e.root, "sys/class/drm/card0-Virtual-1/status"), "disconnected\n")
+	write(t, filepath.Join(e.root, "sys/class/drm/card1-Virtual-1/status"), "disconnected\n")
+	e.check.Baseline = &state.Baseline{Wired: 1, WiredLink: 1, Cards: 2, Connected: 2}
+	write(t, filepath.Join(e.root, "sys/class/net/eth0/device/uevent"), "")
+	e.runtime(func(r *state.Runtime) {
+		r.Outputs = nil
+		r.Display = map[string]state.DisplayState{"Virtual-1": {Power: state.PowerOff, Method: "cec"}}
+	})
+	if failed(e.check.Check(context.Background()), "outputs") {
+		t.Fatal("two screens in standby counted as one")
+	}
+}

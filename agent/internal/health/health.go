@@ -147,14 +147,20 @@ func (c *Checker) Check(ctx context.Context) []api.HealthCheck {
 	sort.Strings(connected)
 	// A display the device schedule put in standby may have disconnected
 	// (TVs often drop the HDMI hotplug line), e.g. during a night-time update.
-	// Per connector: with two cards, a name can be connected on one and
-	// in standby (disconnected) on the other.
+	// Per connector: with two cards a name can be connected on one and in
+	// standby (disconnected) on the other, or in standby on both.
 	var standby []string
+	standbyScreens := 0
 	if rtErr == nil {
 		disconnected := disconnectedNames(c.SysRoot)
 		for name, d := range rt.Display {
-			if _, known := outs[name]; d.Power == state.PowerOff && (disconnected[name] || !known) {
-				standby = append(standby, name)
+			if d.Power != state.PowerOff {
+				continue
+			}
+			if _, known := outs[name]; !known {
+				standby, standbyScreens = append(standby, name), standbyScreens+1 // its connector is gone
+			} else if n := disconnected[name]; n > 0 {
+				standby, standbyScreens = append(standby, name), standbyScreens+n
 			}
 		}
 	}
@@ -163,7 +169,7 @@ func (c *Checker) Check(ctx context.Context) []api.HealthCheck {
 	if b := c.Baseline; b != nil && c.Cfg.Health.RequireOutput {
 		// As many screens as before the update (a TV switched off at the
 		// wall since then makes the trial wait, not fail).
-		n := connectedScreens(c.SysRoot) + len(standby)
+		n := connectedScreens(c.SysRoot) + standbyScreens
 		add("outputs", n >= b.Connected, "connected: %s; in scheduled standby: %s; %d of %d before the update",
 			orNone(connected), orNone(standby), n, b.Connected)
 	} else if c.Cfg.Health.RequireOutput {

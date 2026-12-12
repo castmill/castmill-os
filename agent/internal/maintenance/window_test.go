@@ -213,3 +213,32 @@ func springForward(t *testing.T, zone string, day int) {
 		}
 	}
 }
+
+// Fall back (New York 2026-11-01 and Madrid 2026-10-25): a start in the
+// repeated hour happens twice; the window opens at the first (Go's
+// time.Date picks the second in some zones).
+func TestNextStartOverAFallBack(t *testing.T) {
+	for _, z := range []struct {
+		zone        string
+		month       time.Month
+		day         int
+		start       string
+		wantUTCHour int
+	}{
+		{"America/New_York", time.November, 1, "01:30", 5}, // 01:30 EDT
+		{"Europe/Madrid", time.October, 25, "02:30", 0},    // 02:30 CEST
+	} {
+		loc, err := time.LoadLocation(z.zone)
+		if err != nil {
+			t.Skip("no tzdata")
+		}
+		ws := []api.Window{{Start: z.start, End: "04:00"}}
+		got := NextStart(ws, loc, time.Date(2026, z.month, z.day-1, 12, 0, 0, 0, loc))
+		if want := time.Date(2026, z.month, z.day, z.wantUTCHour, 30, 0, 0, time.UTC); !got.Equal(want) {
+			t.Errorf("%s: got %s (%s), want %s", z.zone, got, got.UTC(), want)
+		}
+		if !In(ws, got.In(loc)) || In(ws, got.Add(-time.Minute).In(loc)) {
+			t.Errorf("%s: NextStart and In disagree at %s", z.zone, got)
+		}
+	}
+}
