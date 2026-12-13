@@ -28,8 +28,8 @@ type fakeRAUC struct {
 	// statusErr: RAUC is down.
 	statusErr error
 	onStatus  func()
-	// onGood runs when mark-good is asked.
-	onGood func()
+	// onGood runs when mark-good is asked, onBad when mark-bad is.
+	onGood, onBad func()
 }
 
 func (f *fakeRAUC) Status(ctx context.Context) (*rauc.Status, error) {
@@ -57,6 +57,9 @@ func (f *fakeRAUC) Mark(_ context.Context, st, slot string) error {
 	}
 	if st == "good" && f.onGood != nil {
 		f.onGood()
+	}
+	if st == "bad" && f.onBad != nil {
+		f.onBad()
 	}
 	f.marks = append(f.marks, st+":"+slot)
 	return nil
@@ -772,5 +775,65 @@ func TestStandbyOfTheSameNameOnTwoCards(t *testing.T) {
 	})
 	if failed(e.check.Check(context.Background()), "outputs") {
 		t.Fatal("two screens in standby counted as one")
+	}
+}
+
+// A normal boot of the update's target slot labels its report with the
+// installation it runs, so the same version installed there again (after
+// GRUB skipped the slot, ADR-0015) is a trial, not committed by it.
+func TestNormalBootReportDoesntEndALaterTrial(t *testing.T) {
+	e := newEnv(t)
+	upd := filepath.Join(e.cfg.StateDir(), "update.json")
+	if err := state.SaveUpdate(upd, state.Update{State: api.UpdateRunning, Version: "0.2.0", TargetSlot: "B", Attempt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	e.check.SysRoot = e.root
+	write(t, filepath.Join(e.root, "proc/uptime"), "400.0 1.0\n")
+	out, err := e.check.Run(context.Background(), false)
+	if err != nil || !out.Report.Committed || out.Report.Attempt != 1 {
+		t.Fatalf("normal boot: %+v %v", out, err)
+	}
+	e.rauc.marks = nil
+	if err := state.SaveUpdate(upd, state.Update{State: api.UpdateActivating, Version: "0.2.0", TargetSlot: "B", Attempt: 2}); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(e.root, "proc/uptime"), "30.0 1.0\n")
+	e.runtime(func(r *state.Runtime) { r.BackendOK = time.Time{}; r.BackendError = "no network yet" })
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second) // a trial waits
+	defer cancel()
+	out, err = e.check.Run(ctx, false)
+	if out != nil && !out.Report.Trial || slices.Contains(e.rauc.marks, "good:booted") {
+		t.Fatalf("not a trial: %+v %v marks %v", out, err, e.rauc.marks)
+	}
+}
+
+// The update's slot labels only its own report: another slot's is 0.
+func TestNormalBootReportOfAnotherSlotHasNoAttempt(t *testing.T) {
+	e := newEnv(t)
+	if err := state.SaveUpdate(filepath.Join(e.cfg.StateDir(), "update.json"),
+		state.Update{State: api.UpdateRunning, Version: "0.2.0", TargetSlot: "A", Attempt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	e.check.SysRoot = e.root
+	write(t, filepath.Join(e.root, "proc/uptime"), "400.0 1.0\n")
+	if out, err := e.check.Run(context.Background(), false); err != nil || out.Report.Attempt != 0 {
+		t.Fatalf("%+v %v", out, err)
+	}
+}
+
+// A grubenv rewrite killed before it released its hold (the check then runs
+// again): the trial's commit releases it, or no update could start before
+// the next reboot.
+func TestTrialCommitReleasesALeftoverHold(t *testing.T) {
+	e := newEnv(t)
+	e.trial("B")
+	if err := config.WriteFileAtomic(e.cfg.UpdateHoldPath(), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := e.check.Run(context.Background(), false); err != nil || !out.Report.Committed {
+		t.Fatalf("%+v %v", out, err)
+	}
+	if held(e) {
+		t.Fatal("updates still held after the commit")
 	}
 }

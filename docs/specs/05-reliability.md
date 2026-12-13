@@ -14,7 +14,7 @@ Each layer handles what the one above it can't:
 | 2 | Player or compositor process crashes | systemd | `Restart=always` with back-off |
 | 3 | Repeated crash loop | systemd `StartLimit*`, `castmill-session-failed` | Restart the whole graphics session → reboot; after 3 such reboots in a row soon after boot on the same slot, stop rebooting and say so on the console (a session that can't start on this hardware at all) |
 | 4 | Kernel or system hang | Hardware watchdog (`RuntimeWatchdogSec`) | Hard reset |
-| 5 | New OS version doesn't boot | Bootloader boot counter | Fall back to the previous slot |
+| 5 | New OS version doesn't boot | Bootloader boot counter | Fall back to the previous slot; `castmill-health` rewrites a damaged `grubenv` ([ADR-0015](../adr/0015-damaged-grubenv-and-skipped-slots.md)) |
 | 6 | New OS version boots but is broken | `castmill-health` fails | `mark-bad` → reboot into the previous slot |
 | 7 | Corrupt rootfs block | dm-verity (*planned*) | Reboot; on repeat, switch slot |
 | 8 | Corrupt or full `data` partition | Mount failure / free-space check | Fsck → recreate cache → (last resort) re-provision state while keeping identity |
@@ -41,12 +41,12 @@ Any of the first five failing for 10 minutes in a row proves the new version at 
 
 On failure: record the reason in `/data/log`, run `rauc status mark-bad`, reboot. The version is tried again from the next maintenance window and rejected on that device at its third failed trial. After rollback, the agent reports the reason to the backend. The rollout halt threshold that would count it is *planned* ([03](03-updates.md#rollout-model-planned)).
 
-**Reboot loops of a committed slot.** The health check also counts each slot's boots that end within 5 minutes. The current boot counts too: after 4 in a row, the health check of the 5th boot rejects the slot the same way (`boot-loop` in the report) and the device boots the other one, if that slot is good and holds a system; that version isn't installed again. The thresholds are strict because power cuts look the same as reboots. Once dm-verity is built, this catches, for example, dm-verity rebooting on a corrupted block in a file read after boot ([ADR-0011](../adr/0011-dm-verity.md), decision 6). On the Raspberry Pi it can't help when the slot fails before the health check runs.
+**Reboot loops of a committed slot.** The health check also counts each slot's boots that end within 5 minutes. The current boot counts too: after 4 in a row, the health check of the 5th boot rejects the slot the same way (`boot-loop` in the report) and the device boots the other one, if that slot is good and holds a system; that version isn't installed again. Only this rejection bans a committed version: a committed slot that GRUB skips (its 3 attempts used up by power cuts early in boot, or a kernel that can't be loaded) is reported in `last_error` and installed again while Castmill targets it ([ADR-0015](../adr/0015-damaged-grubenv-and-skipped-slots.md)). The thresholds are strict because power cuts look the same as reboots. Once dm-verity is built, this catches, for example, dm-verity rebooting on a corrupted block in a file read after boot ([ADR-0011](../adr/0011-dm-verity.md), decision 6). On the Raspberry Pi it can't help when the slot fails before the health check runs.
 
 ## Power loss and storage
 
 - Rootfs read-only. All writes go to `data` (ext4 with journaling, `commit=` tuned).
-- Updates write the **inactive** slot only. Losing power during installation leaves the old slot untouched and bootable.
+- Updates write the **inactive** slot only. Losing power during installation leaves the old slot untouched and bootable. A power cut while RAUC writes `grubenv` (on UEFI) can damage it: GRUB then boots slot A without counting, and the health check rewrites the file from the update state ([ADR-0015](../adr/0015-damaged-grubenv-and-skipped-slots.md)).
 - journald: volatile by default, plus a small persistent ring buffer on `data` (for example 16 MB) for post-mortem debugging.
 - No swap on flash. **zram** for compressed swap in RAM.
 - Player content cache has a size limit and an eviction policy, and monitors free space.

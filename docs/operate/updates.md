@@ -70,7 +70,7 @@ Without `--now`, the update is installed right away and activated in the next ma
 | `installing` | Downloading and writing the inactive slot, with the progress in percent |
 | `installed` | Written; waiting for the maintenance window |
 | `activating` | Rebooting into the new slot, on trial |
-| `running` | The new version passed its health check and is committed |
+| `running` | The new version passed its health check and is committed. If its slot later doesn't start and the previous version runs instead, `last_error` says so and the version is installed again while Castmill targets it |
 | `rolled_back` | The new version failed; the device went back. The reason is in `last_error`. |
 | `failed` | The download or the installation failed; the running system is unchanged |
 

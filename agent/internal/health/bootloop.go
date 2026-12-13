@@ -38,6 +38,10 @@ type bootLoop struct {
 	// Boots of Slot in a row that haven't (yet) run for settleAfter,
 	// this one included.
 	Boots int `json:"boots"`
+	// RecordsRejections marks a count of this release, which writes
+	// state.LoopRejectionFile when it rejects a slot: the count alone is then
+	// no evidence of a rejection (state.LoopRejected).
+	RecordsRejections bool `json:"records_rejections,omitempty"`
 }
 
 func (c *Checker) bootLoopPath() string { return filepath.Join(c.Cfg.StateDir(), "boot-loop.json") }
@@ -85,6 +89,7 @@ func (c *Checker) countBoot(slot, version string) int {
 		b = bootLoop{Slot: slot, Version: version, Boots: 1}
 	}
 	b.BootID = id
+	b.RecordsRejections = true
 	if err := config.WriteJSONAtomic(c.bootLoopPath(), b, 0o644); err != nil {
 		c.Log.Warn("saving the boot count", "err", err)
 	}
@@ -108,6 +113,7 @@ func (c *Checker) resetBootCount() {
 		return
 	}
 	b.Boots = 0
+	b.RecordsRejections = true
 	if err := config.WriteJSONAtomic(c.bootLoopPath(), b, 0o644); err != nil {
 		c.Log.Warn("resetting the boot count", "err", err)
 	}
@@ -208,6 +214,11 @@ func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep 
 	rep.Result, rep.Time = "fail", c.now().UTC()
 	if err := c.save(rep, false); err != nil {
 		c.Log.Error("saving health report", "err", err)
+	}
+	// First: only this record makes the updater reject the version for
+	// good (ADR-0015). Without it, the slot isn't marked.
+	if err := c.recordLoopRejection(booted); err != nil {
+		return &Outcome{Report: rep}, fmt.Errorf("boot loop: recording the rejection: %w", err)
 	}
 	if err := c.RAUC.Mark(ctx, "bad", "booted"); err != nil {
 		return &Outcome{Report: rep}, err
