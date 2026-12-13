@@ -263,6 +263,8 @@ type LoopRejection struct {
 // slot. Releases before ADR-0015 wrote no record: for them the guard's
 // count in boot-loop.json is the evidence (5 short boots of that image), as
 // long as the next boot's health check hasn't counted another slot over it.
+// A count written by a release that keeps the record says nothing: its guard
+// counts the fifth boot before deciding, and may keep the slot.
 func LoopRejected(stateDir, slot, version string) bool {
 	var r LoopRejection
 	if err := config.ReadJSON(filepath.Join(stateDir, LoopRejectionFile), &r); err == nil &&
@@ -273,8 +275,9 @@ func LoopRejected(stateDir, slot, version string) bool {
 		Slot    string `json:"slot"`
 		Version string `json:"version"`
 		Boots   int    `json:"boots"`
+		Records bool   `json:"records_rejections"`
 	}
-	return config.ReadJSON(filepath.Join(stateDir, "boot-loop.json"), &b) == nil &&
+	return config.ReadJSON(filepath.Join(stateDir, "boot-loop.json"), &b) == nil && !b.Records &&
 		b.Slot == slot && VersionKey(b.Version) == VersionKey(version) && b.Boots >= legacyLoopBoots
 }
 

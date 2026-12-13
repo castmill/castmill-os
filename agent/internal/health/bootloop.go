@@ -38,6 +38,10 @@ type bootLoop struct {
 	// Boots of Slot in a row that haven't (yet) run for settleAfter,
 	// this one included.
 	Boots int `json:"boots"`
+	// RecordsRejections marks a count of this release, which writes
+	// state.LoopRejectionFile when it rejects a slot: the count alone is then
+	// no evidence of a rejection (state.LoopRejected).
+	RecordsRejections bool `json:"records_rejections,omitempty"`
 }
 
 func (c *Checker) bootLoopPath() string { return filepath.Join(c.Cfg.StateDir(), "boot-loop.json") }
@@ -85,6 +89,7 @@ func (c *Checker) countBoot(slot, version string) int {
 		b = bootLoop{Slot: slot, Version: version, Boots: 1}
 	}
 	b.BootID = id
+	b.RecordsRejections = true
 	if err := config.WriteJSONAtomic(c.bootLoopPath(), b, 0o644); err != nil {
 		c.Log.Warn("saving the boot count", "err", err)
 	}
@@ -108,6 +113,7 @@ func (c *Checker) resetBootCount() {
 		return
 	}
 	b.Boots = 0
+	b.RecordsRejections = true
 	if err := config.WriteJSONAtomic(c.bootLoopPath(), b, 0o644); err != nil {
 		c.Log.Warn("resetting the boot count", "err", err)
 	}

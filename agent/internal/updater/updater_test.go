@@ -1294,6 +1294,8 @@ func TestLoopCountOfAnotherSlotIsNoRejection(t *testing.T) {
 		"other slot":  {"slot": "A", "version": "v-from-b", "boots": 5},
 		"short count": {"slot": "B", "version": "v-from-b", "boots": 4},
 		"other image": {"slot": "B", "version": "v-older", "boots": 5},
+		// This release's count: its guard may have kept the slot.
+		"count with records": {"slot": "B", "version": "v-from-b", "boots": 5, "records_rejections": true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
