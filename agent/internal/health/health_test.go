@@ -28,8 +28,8 @@ type fakeRAUC struct {
 	// statusErr: RAUC is down.
 	statusErr error
 	onStatus  func()
-	// onGood runs when mark-good is asked.
-	onGood func()
+	// onGood runs when mark-good is asked, onBad when mark-bad is.
+	onGood, onBad func()
 }
 
 func (f *fakeRAUC) Status(ctx context.Context) (*rauc.Status, error) {
@@ -57,6 +57,9 @@ func (f *fakeRAUC) Mark(_ context.Context, st, slot string) error {
 	}
 	if st == "good" && f.onGood != nil {
 		f.onGood()
+	}
+	if st == "bad" && f.onBad != nil {
+		f.onBad()
 	}
 	f.marks = append(f.marks, st+":"+slot)
 	return nil

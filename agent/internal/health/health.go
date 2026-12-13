@@ -25,6 +25,7 @@ import (
 
 	"github.com/castmill/castmill-os/agent/internal/api"
 	"github.com/castmill/castmill-os/agent/internal/config"
+	"github.com/castmill/castmill-os/agent/internal/grubenv"
 	"github.com/castmill/castmill-os/agent/internal/rauc"
 	"github.com/castmill/castmill-os/agent/internal/session"
 	"github.com/castmill/castmill-os/agent/internal/state"
@@ -82,6 +83,10 @@ type Checker struct {
 	// by castmill-trial-guard or by this check: final, nothing marks it
 	// good again (that would undo the rollback); empty: none.
 	RejectedPath string
+	// GrubenvPath is GRUB's environment block on the ESP (GrubenvPath()):
+	// rewritten when it's damaged, read to tell a slot GRUB skipped
+	// (ADR-0015); empty: not a GRUB device.
+	GrubenvPath string
 	// commitSaving, when set (tests), runs just before a commit's report is
 	// saved.
 	commitSaving func()
@@ -300,11 +305,35 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 	if trial {
 		rep.Attempt = upd.Attempt
 	}
+	onTrial := trial // on trial, or committed in this trial
 	if trial && !c.guardRejected() && c.committedEarlier(booted.Bootname, upd) {
 		// Committed in an earlier boot, and power was cut before the agent
 		// recorded it: not a new trial (its report must stay a commit).
 		c.Log.Info("trial already committed", "slot", booted.Bootname, "attempt", upd.Attempt)
 		trial, rep.Trial = false, false
+	}
+	// A damaged grubenv is rewritten before anything asks RAUC to mark a
+	// slot: RAUC can't mark any while it is (ADR-0015).
+	var bootNote *api.HealthCheck
+	if c.GrubenvPath != "" && !reportOnly {
+		fresh, note, err := c.repairGrubenv(ctx, onTrial)
+		if err != nil {
+			return nil, err
+		}
+		if fresh != nil {
+			st, booted = fresh, fresh.Booted()
+		}
+		bootNote = note
+	}
+	// grubenv as GRUB reads it at the next boot; nil when it isn't known.
+	var env *grubenv.Env
+	if c.GrubenvPath != "" {
+		if e, err := grubenv.Read(c.GrubenvPath); err == nil {
+			env = &e
+		} else if reportOnly {
+			bootNote = &api.HealthCheck{Name: "bootloader", OK: false,
+				Detail: fmt.Sprintf("grubenv is damaged (%v); the health check rewrites it", err)}
+		}
 	}
 
 	var markErr error
@@ -337,6 +366,7 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 				markErr = fmt.Errorf("mark-good: %w", err)
 			} else {
 				c.clearTrialNotes()
+				c.clearLoopRejection(booted.Bootname)
 			}
 			unlock()
 			rep.Committed = markErr == nil
@@ -348,7 +378,11 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 			// The agent runs meanwhile and may have installed another
 			// version there since the state was read above: only if the
 			// state still says so and the slot still holds that update.
-			if o := st.Other(); fellBack && o != nil && o.BootStatus != "bad" && o.BundleVersion == upd.Version {
+			// RAUC also calls a slot bad whose attempts GRUB used up
+			// (X_TRY=3), with X_OK still 1: GRUB's degraded boot could
+			// pick it again, so grubenv decides when it's known.
+			if o := st.Other(); fellBack && o != nil && o.BundleVersion == upd.Version &&
+				(o.BootStatus != "bad" || env != nil && env.OK(o.Bootname) == 1) {
 				if now := state.LoadUpdate(filepath.Join(c.Cfg.StateDir(), "update.json")); now.State == upd.State &&
 					now.Version == upd.Version && now.TargetSlot == upd.TargetSlot {
 					if err := c.mark(ctx, "bad", "other"); err != nil {
@@ -358,6 +392,19 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 			}
 		}
 		rep.Checks = c.Check(ctx)
+		// Not in Check: a trial would take a failing "bootloader" for a
+		// fault of the new version.
+		if env != nil && !trial && !fellBack {
+			if ch := skipped(*env, booted.Bootname); ch != nil {
+				bootNote = ch
+				if !reportOnly {
+					c.Log.Error("GRUB skipped the slot first in ORDER", "detail", ch.Detail)
+				}
+			}
+		}
+		if bootNote != nil {
+			rep.Checks = append(rep.Checks, *bootNote)
+		}
 		rep.Result = result(rep.Checks)
 		rep.Time = c.now().UTC()
 		if err := c.save(rep, reportOnly); err != nil {
@@ -527,7 +574,8 @@ func (c *Checker) commit(ctx context.Context, rep *api.HealthReport, slot string
 	// Finished: the report says so now, and no trial any more for
 	// castmill-trial-guard (a later stall of /data isn't one).
 	c.clearTrialNotes()
-	c.resetBootCount() // a new image: earlier boots of this slot don't count
+	c.resetBootCount()         // a new image: earlier boots of this slot don't count
+	c.clearLoopRejection(slot) // nor an earlier image's rejection
 	c.Log.Info("slot committed", "slot", slot)
 	return true
 }

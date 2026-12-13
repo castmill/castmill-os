@@ -26,6 +26,7 @@ Short documents that record significant decisions, their context and their conse
 | [0012](0012-video-walls.md) | Video walls: one player across several outputs | Accepted |
 | [0013](0013-video-walls-from-castmill.md) | Video walls set up from the Castmill dashboard | Accepted (stage 1) |
 | [0014](0014-trial-boot-verdicts.md) | What a trial boot must prove | Proposed |
+| [0015](0015-damaged-grubenv-and-skipped-slots.md) | A damaged grubenv and a committed slot that doesn't start | Proposed |
 
 ## Template
 

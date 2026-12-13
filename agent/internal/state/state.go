@@ -8,6 +8,7 @@ package state
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -244,6 +245,41 @@ func (u *Update) canonicalKeys() {
 func SaveUpdate(path string, u Update) error {
 	return config.WriteJSONAtomic(path, u, 0o644)
 }
+
+// LoopRejectionFile, in the state directory, is written by the health
+// check's boot-loop guard right before it marks a committed slot bad
+// (ADR-0015): only that rejects the slot's version for good. A slot that
+// GRUB skipped, or that RAUC calls bad for another reason, isn't one.
+const LoopRejectionFile = "loop-rejection.json"
+
+// LoopRejection is the record in LoopRejectionFile.
+type LoopRejection struct {
+	Slot    string `json:"slot"`
+	Version string `json:"version,omitempty"`
+	BootID  string `json:"boot_id,omitempty"`
+}
+
+// LoopRejected reports whether the boot-loop guard rejected version in
+// slot. Releases before ADR-0015 wrote no record: for them the guard's
+// count in boot-loop.json is the evidence (5 short boots of that image), as
+// long as the next boot's health check hasn't counted another slot over it.
+func LoopRejected(stateDir, slot, version string) bool {
+	var r LoopRejection
+	if err := config.ReadJSON(filepath.Join(stateDir, LoopRejectionFile), &r); err == nil &&
+		r.Slot == slot && VersionKey(r.Version) == VersionKey(version) {
+		return true
+	}
+	var b struct {
+		Slot    string `json:"slot"`
+		Version string `json:"version"`
+		Boots   int    `json:"boots"`
+	}
+	return config.ReadJSON(filepath.Join(stateDir, "boot-loop.json"), &b) == nil &&
+		b.Slot == slot && VersionKey(b.Version) == VersionKey(version) && b.Boots >= legacyLoopBoots
+}
+
+// legacyLoopBoots is the boot-loop guard's threshold (health.loopBoots).
+const legacyLoopBoots = 5
 
 // LoadRuntime reads the runtime state.
 func LoadRuntime(path string) (*Runtime, error) {

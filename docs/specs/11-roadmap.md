@@ -1,6 +1,6 @@
 # 11 — Roadmap
 
-Status: v0.6.0 released · Updated 2026-12-10 · No dates: each stage is done when its items are done.
+Status: v0.7.0 released · Updated 2026-12-13 · No dates: each stage is done when its items are done.
 
 Castmill OS moves to 1.0 in stages. Releases are numbered automatically from the commits on `main`, so a stage is not a version number: it is a list of work, and the release that completes it gets whatever number comes next. Each release is a GitHub pre-release that can be installed and tested. What exists today, requirement by requirement, is in the [implementation status](../implementation-status.md).
 
@@ -62,8 +62,8 @@ Fixes to the update path, then the first update on real hardware.
 - [x] A release that drops a network adapter's driver is rolled back, not committed (one that only loses the link waits for the trial's end)
 - [x] The trial boot has a deadline outside the agent and the health check under test (`castmill-trial-guard`; a slot broken below them is left to the kernel's panic reboot, the hardware watchdog and the boot counting, [ADR-0014](../adr/0014-trial-boot-verdicts.md))
 - [ ] No downgrade below a floor; the agent checks the size and SHA-256 Castmill sends with a target
-- [x] GRUB: the initial `grubenv` is on the boot partition; a slot whose kernel can't be loaded falls back to the other slot, also with a damaged `grubenv`; a kernel that doesn't find its root partition restarts; `grub.cfg` loads per-slot files for dm-verity ([ADR-0011](../adr/0011-dm-verity.md))
-- [ ] The agent repairs a damaged `grubenv`, and notices when GRUB skips the committed slot (early power cuts, a kernel that failed to load) instead of running the older version silently
+- [x] GRUB: the initial `grubenv` is on the boot partition; a slot whose kernel can't be loaded falls back to the other slot, also with a damaged `grubenv` (only for a kernel that can't be loaded: GRUB can't count boots with a damaged `grubenv`, which the agent now rewrites); a kernel that doesn't find its root partition restarts; `grub.cfg` loads per-slot files for dm-verity ([ADR-0011](../adr/0011-dm-verity.md))
+- [x] The agent repairs a damaged `grubenv`, and notices when GRUB skips the committed slot (early power cuts, a kernel that failed to load) instead of running the older version silently; a skipped version is installed again, not banned ([ADR-0015](../adr/0015-damaged-grubenv-and-skipped-slots.md))
 - [ ] On the Intel mini PC: an update from the dashboard end to end, a deliberately broken release (rollback), a power cut during installation, the firewall as a built image (also behind a proxy and on IPv6), a full pass on video walls
 
 ### 2. The final boot layout

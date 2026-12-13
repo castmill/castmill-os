@@ -167,15 +167,28 @@ func (u *Updater) Resume(ctx context.Context) error {
 			u.failTrial(reason)
 		}
 	case api.UpdateRunning, api.UpdateIdle:
-		// The update was committed, then its slot was rejected later (the
-		// health check's boot-loop guard) and the old one booted: don't
-		// install that version again either.
+		// The update was committed, and the old slot runs now.
 		cur := u.get()
 		o := st.Other()
 		if !cur.ActivatedAt.IsZero() && o != nil && o.Bootname == cur.TargetSlot && booted.Bootname != cur.TargetSlot &&
-			o.BootStatus == "bad" && sameVersion(o.BundleVersion, cur.Version) {
-			reason := "rejected after it was committed (boot loop)"
-			u.rollBack(reason)
+			sameVersion(o.BundleVersion, cur.Version) {
+			if o.BootStatus == "bad" && u.loopRejected(cur.TargetSlot, cur.Version) {
+				// The health check's boot-loop guard rejected its slot:
+				// don't install that version again either.
+				u.rollBack("rejected after it was committed (boot loop)")
+			} else if notice := skipNotice(cur, booted); cur.LastError != notice {
+				// GRUB skipped the slot (its attempts used up by power
+				// cuts or a crash early in boot, its kernel not loaded, or
+				// a damaged grubenv). RAUC calls it bad then too, but that
+				// is no rejection (ADR-0015): the version is kept, and
+				// installed again while Castmill targets it.
+				u.set(func(s *state.Update) { s.LastError = notice })
+				u.Log.Error("the committed slot didn't start; running the other one", "version", cur.Version,
+					"slot", cur.TargetSlot, "running", booted.BundleVersion)
+			}
+		} else if booted.Bootname == cur.TargetSlot && cur.LastError != "" && strings.HasPrefix(cur.LastError, skipPrefix(cur)) {
+			// It starts again.
+			u.set(func(s *state.Update) { s.LastError = "" })
 		}
 	}
 	u.mu.Lock()
@@ -280,6 +293,22 @@ func (u *Updater) trialFailure(cur state.Update) (string, bool) {
 	}
 	_ = os.Remove(guard)
 	return reason, failed
+}
+
+// loopRejected: the health check's boot-loop guard rejected version in
+// slot (its record, or the count of a release that wrote none).
+func (u *Updater) loopRejected(slot, version string) bool {
+	return state.LoopRejected(filepath.Dir(u.StatePath), slot, version)
+}
+
+// skipNotice is the last error while the committed slot doesn't start and
+// the other one runs; skipPrefix starts it.
+func skipNotice(cur state.Update, booted *rauc.Slot) string {
+	return fmt.Sprintf("%s; running %s (slot %s)", skipPrefix(cur), booted.BundleVersion, booted.Bootname)
+}
+
+func skipPrefix(cur state.Update) string {
+	return fmt.Sprintf("%s (slot %s) didn't start", cur.Version, cur.TargetSlot)
 }
 
 // sameVersion compares versions as Castmill and RAUC write them, with or
@@ -620,18 +649,38 @@ func (u *Updater) maybeActivate(ctx context.Context) error {
 		b := u.Baseline()
 		base = &b
 	}
+	if armed, err := u.arm(ctx, base, trialFor, dec.Reason); !armed || err != nil {
+		return err
+	}
+	rctx, cancel := context.WithTimeout(ctx, rebootTimeout)
+	defer cancel()
+	return u.Rebooter.Reboot(rctx)
+}
+
+// arm saves the trial's settings and makes RAUC boot the new slot next. It
+// does nothing while updates are held: the health check holds them while it
+// rejects the booted slot or rewrites grubenv, and the boot order mustn't
+// change meanwhile. The hold is released before the reboot.
+func (u *Updater) arm(ctx context.Context, base *state.Baseline, trialFor time.Duration, reason string) (bool, error) {
+	if u.Hold != nil {
+		held, release := u.Hold()
+		defer release()
+		if held {
+			return false, nil
+		}
+	}
 	// Saved before the activation: the new slot's trial needs them.
 	next := u.get()
 	next.Baseline, next.TrialSeconds = base, int64(trialFor/time.Second)
 	next.ActivationIntent = next.Attempt
 	next.ActivationBoot = u.bootID()
 	if err := state.SaveUpdate(u.StatePath, next); err != nil {
-		return fmt.Errorf("saving the trial's baseline: %w", err)
+		return false, fmt.Errorf("saving the trial's baseline: %w", err)
 	}
 	u.mu.Lock()
 	u.st = next
 	u.mu.Unlock()
-	u.Log.Info("activating update", "version", cur.Version, "reason", dec.Reason, "trial", trialFor)
+	u.Log.Info("activating update", "version", next.Version, "reason", reason, "trial", trialFor)
 	// No deadline: if RAUC switched slots but the answer was given up on,
 	// the state would say "installed" with the new slot about to boot.
 	if err := u.RAUC.Mark(ctx, "active", "other"); err != nil {
@@ -640,12 +689,10 @@ func (u *Updater) maybeActivate(ctx context.Context) error {
 		// a later boot of the old slot isn't taken for a fallback.
 		u.abandonActivation(ctx)
 		u.set(func(s *state.Update) { s.LastError = "activation failed: " + err.Error() })
-		return err
+		return false, err
 	}
 	u.set(func(s *state.Update) { s.State, s.ActivatedAt = api.UpdateActivating, u.now().UTC() })
-	rctx, cancel := context.WithTimeout(ctx, rebootTimeout)
-	defer cancel()
-	return u.Rebooter.Reboot(rctx)
+	return true, nil
 }
 
 // rebootTimeout bounds a reboot request; activationGiveUp is how long an

@@ -205,6 +205,8 @@ func runHealth(ctx context.Context, cfg *config.Agent, log *slog.Logger, reportO
 		return err
 	}
 	c := &health.Checker{Cfg: cfg, Systemd: m, Log: log, SysRoot: "/"}
+	// GRUB devices only (ADR-0015); the periodic report only reads it.
+	c.GrubenvPath = health.GrubenvPath(c.SysRoot)
 	if !reportOnly {
 		// RuntimeDirectory of castmill-health.service; read by
 		// castmill-trial-guard (ADR-0014).

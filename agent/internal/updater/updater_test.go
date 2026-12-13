@@ -168,6 +168,14 @@ func (h *harness) guardNote(reason string) {
 	}
 }
 
+// loopRejection writes the health check's record of a boot-loop rejection.
+func (h *harness) loopRejection(slot, version string) {
+	if err := config.WriteJSONAtomic(filepath.Join(h.dir, state.LoopRejectionFile),
+		state.LoopRejection{Slot: slot, Version: version, BootID: "boot-x"}, 0o644); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
 func step(t *testing.T, u *Updater) {
 	t.Helper()
 	if err := u.Step(context.Background()); err != nil {
@@ -417,6 +425,7 @@ func TestRejectedAfterCommitNotRetried(t *testing.T) {
 		t.Fatalf("after a reboot: %s", s)
 	}
 
+	h.loopRejection("B", "v-from-loops")
 	_ = h.dev.Mark(context.Background(), "bad", "booted")
 	h.dev.booted = "A"
 	u = h.boot()
@@ -516,6 +525,7 @@ func TestRejectionRecordedOnceRAUCAnswers(t *testing.T) {
 	h.health("B", true, "pass")
 	u = h.boot()
 	u.MarkReported()
+	h.loopRejection("B", "v-from-loops")
 	_ = h.dev.Mark(context.Background(), "bad", "booted")
 	h.dev.booted = "A"
 
@@ -1191,3 +1201,145 @@ func TestCancelWaitsWhileHeld(t *testing.T) {
 		t.Fatalf("not cancelled once released: %+v", s)
 	}
 }
+
+// commitB installs desired into slot B, activates it and commits its trial.
+func (h *harness) commitB(desired *api.Desired) *Updater {
+	h.t.Helper()
+	h.pol.Windows = []api.Window{{Start: "00:00", End: "00:00"}} // always
+	u := h.boot()
+	u.SetDesired(desired)
+	step(h.t, u)
+	step(h.t, u)
+	h.dev.booted = "B"
+	h.health("B", true, "pass")
+	u = h.boot()
+	if s := u.Status().State; s != api.UpdateRunning {
+		h.t.Fatalf("after commit: %s", s)
+	}
+	return u
+}
+
+// GRUB skipped the committed slot B (its 3 attempts used up by power cuts,
+// or its kernel not loaded) and booted A: RAUC calls B bad, but nothing
+// rejected it. The version isn't rejected; the device says what runs, and
+// installs the version again while Castmill targets it (ADR-0015).
+func TestSkippedCommittedSlotNotRejected(t *testing.T) {
+	h := newHarness(t)
+	desired := &api.Desired{Version: "v-from-b", BundleURL: "b"}
+	h.commitB(desired)
+	h.dev.bad = map[string]bool{"B": true} // B_TRY=3: "bad" to RAUC
+	h.dev.booted = "A"
+	u := h.boot()
+	s := u.Status()
+	if s.State != api.UpdateRunning || s.LastError != "v-from-b (slot B) didn't start; running v-old (slot A)" {
+		t.Fatalf("%+v", s)
+	}
+	if cur := state.LoadUpdate(u.StatePath); slices.Contains(cur.Rejected, "v-from-b") || cur.LastError != s.LastError {
+		t.Fatalf("saved %+v", cur)
+	}
+	// After the health check marked A good, the version goes into B again.
+	_ = h.dev.Mark(context.Background(), "good", "booted")
+	u.SetDesired(desired)
+	step(t, u)
+	if h.dev.installs != 2 || u.Status().State != api.UpdateInstalled || h.dev.versions["B"] != "v-from-b" {
+		t.Fatalf("installs %d, %+v", h.dev.installs, u.Status())
+	}
+}
+
+// The skipped slot boots again (the next reboot after a damaged grubenv was
+// rewritten, or a kernel that failed to load once): the notice goes.
+func TestSkipNoticeClearedWhenSlotBootsAgain(t *testing.T) {
+	h := newHarness(t)
+	h.commitB(&api.Desired{Version: "v-from-b", BundleURL: "b"})
+	h.dev.booted = "A"
+	if u := h.boot(); u.Status().LastError == "" {
+		t.Fatal("no notice")
+	}
+	h.dev.booted = "B"
+	u := h.boot()
+	if s := u.Status(); s.State != api.UpdateRunning || s.LastError != "" {
+		t.Fatalf("%+v", s)
+	}
+	if cur := state.LoadUpdate(u.StatePath); cur.LastError != "" {
+		t.Fatalf("saved %+v", cur)
+	}
+}
+
+// A release without the record rejected the slot (a downgrade to it, or the
+// device ran it when the guard fired): its boot count is the evidence.
+func TestLoopRejectionOfAnOlderRelease(t *testing.T) {
+	h := newHarness(t)
+	desired := &api.Desired{Version: "v-from-b", BundleURL: "b"}
+	h.commitB(desired)
+	if err := config.WriteJSONAtomic(filepath.Join(h.dir, "boot-loop.json"),
+		map[string]any{"slot": "B", "version": "v-from-b", "boot_id": "x", "boots": 5}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = h.dev.Mark(context.Background(), "bad", "booted")
+	h.dev.booted = "A"
+	u := h.boot()
+	if s := u.Status(); s.State != api.UpdateRolledBack || s.LastError != "rejected after it was committed (boot loop)" {
+		t.Fatalf("%+v", s)
+	}
+	u.SetDesired(desired)
+	step(t, u)
+	if h.dev.installs != 1 {
+		t.Fatal("a rejected version was installed again")
+	}
+}
+
+// The count of another slot, or of fewer boots, rejects nothing.
+func TestLoopCountOfAnotherSlotIsNoRejection(t *testing.T) {
+	for name, b := range map[string]map[string]any{
+		"other slot":  {"slot": "A", "version": "v-from-b", "boots": 5},
+		"short count": {"slot": "B", "version": "v-from-b", "boots": 4},
+		"other image": {"slot": "B", "version": "v-older", "boots": 5},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.commitB(&api.Desired{Version: "v-from-b", BundleURL: "b"})
+			if err := config.WriteJSONAtomic(filepath.Join(h.dir, "boot-loop.json"), b, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			h.loopRejection("A", "v-from-b")
+			h.dev.bad = map[string]bool{"B": true}
+			h.dev.booted = "A"
+			if s := h.boot().Status(); s.State != api.UpdateRunning {
+				t.Fatalf("%+v", s)
+			}
+		})
+	}
+}
+
+// The health check holds updates while it rejects the booted slot or
+// rewrites grubenv: an activation waits, and doesn't change the boot order.
+func TestActivationWaitsForHold(t *testing.T) {
+	h := newHarness(t)
+	h.pol.Windows = []api.Window{{Start: "00:00", End: "00:00"}} // always
+	u := h.boot()
+	u.SetDesired(&api.Desired{Version: "v1", BundleURL: "u"})
+	step(t, u)
+	held, released := true, 0
+	u.Hold = func() (bool, func()) { return held, func() { released++ } }
+	step(t, u)
+	if s := u.Status(); s.State != api.UpdateInstalled || h.dev.primary != "A" || h.dev.reboots != 0 || released != 1 {
+		t.Fatalf("activated while held: %+v, primary %s, reboots %d, released %d", s, h.dev.primary, h.dev.reboots, released)
+	}
+	if cur := state.LoadUpdate(u.StatePath); cur.ActivationIntent != 0 {
+		t.Fatalf("intent saved while held: %+v", cur)
+	}
+	held = false
+	u.Rebooter = rebootCheck{func() {
+		if released != 2 {
+			t.Errorf("rebooted with updates held (released %d)", released)
+		}
+	}}
+	step(t, u)
+	if s := u.Status(); s.State != api.UpdateActivating || h.dev.primary != "B" {
+		t.Fatalf("not activated once released: %+v", s)
+	}
+}
+
+type rebootCheck struct{ f func() }
+
+func (r rebootCheck) Reboot(context.Context) error { r.f(); return nil }

@@ -209,6 +209,11 @@ func (c *Checker) rejectLoop(ctx context.Context, booted *rauc.Slot, n int, rep 
 	if err := c.save(rep, false); err != nil {
 		c.Log.Error("saving health report", "err", err)
 	}
+	// First: only this record makes the updater reject the version for
+	// good (ADR-0015). Without it, the slot isn't marked.
+	if err := c.recordLoopRejection(booted); err != nil {
+		return &Outcome{Report: rep}, fmt.Errorf("boot loop: recording the rejection: %w", err)
+	}
 	if err := c.RAUC.Mark(ctx, "bad", "booted"); err != nil {
 		return &Outcome{Report: rep}, err
 	}
