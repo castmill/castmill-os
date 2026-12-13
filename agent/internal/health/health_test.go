@@ -820,3 +820,20 @@ func TestNormalBootReportOfAnotherSlotHasNoAttempt(t *testing.T) {
 		t.Fatalf("%+v %v", out, err)
 	}
 }
+
+// A grubenv rewrite killed before it released its hold (the check then runs
+// again): the trial's commit releases it, or no update could start before
+// the next reboot.
+func TestTrialCommitReleasesALeftoverHold(t *testing.T) {
+	e := newEnv(t)
+	e.trial("B")
+	if err := config.WriteFileAtomic(e.cfg.UpdateHoldPath(), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := e.check.Run(context.Background(), false); err != nil || !out.Report.Committed {
+		t.Fatalf("%+v %v", out, err)
+	}
+	if held(e) {
+		t.Fatal("updates still held after the commit")
+	}
+}

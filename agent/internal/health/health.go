@@ -579,6 +579,9 @@ func (c *Checker) commit(ctx context.Context, rep *api.HealthReport, slot string
 	c.clearTrialNotes()
 	c.resetBootCount()         // a new image: earlier boots of this slot don't count
 	c.clearLoopRejection(slot) // nor an earlier image's rejection
+	// A trial is never rejected for a loop: a hold here is left by a
+	// grubenv rewrite that was killed before it released it.
+	c.releaseUpdates()
 	c.Log.Info("slot committed", "slot", slot)
 	return true
 }
