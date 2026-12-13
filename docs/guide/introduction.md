@@ -56,7 +56,7 @@ Castmill OS is in pre-releases for testing until 1.0; the newest is on the [rele
 
 - **Works in the virtual machine:** the image, A/B updates with rollback, Castmill pairing, the native bridge, OS updates chosen in Castmill.
 - **Verified on one Intel mini PC** (Core i3-1315U, four HDMI outputs): the USB installer and boot from the internal disk, Wi-Fi from the status page and from `castmill.conf` on a USB stick, pairing and playing content, each output as its own player, and creating a video wall from the dashboard's Screens tab (first use, without a detailed pass).
-- **Not verified on real hardware:** an OS update from the dashboard end to end, rollback after a bad update, the egress firewall as a built image, Intel VA-API decoding and the GPU report, display power over HDMI-CEC and DDC/CI, IPv6, an HTTP proxy, and anything on a Raspberry Pi 5.
+- **Not verified on real hardware:** an OS update from the dashboard end to end, rollback after a bad update, the egress firewall as a built image, Intel VA-API decoding and the GPU report, display power over HDMI-CEC and DDC/CI, IPv6, an HTTP proxy, and on a Raspberry Pi 5 everything but booting and playing content (v0.4.0).
 - **Not built:** integrity checking of the system partition (dm-verity), Secure Boot and encryption of `data`. The system is a read-only ext4 today.
 - **Since 0.6.0:** the firewall for outgoing connections, not yet verified on real hardware. See [Network requirements](../operate/network.md).
 
@@ -67,5 +67,5 @@ A device installed from a release image of v0.3.0-rc.2 to v0.4.0 can't receive u
 ## Next steps
 
 - [Try it in a virtual machine on your Mac](./quick-start.md) in about five minutes.
-- [Install it on an Intel mini PC](../install/intel-x86-64.md), the hardware it is verified on, or [on a Raspberry Pi 5](../install/raspberry-pi-5.md) (not run on a Pi yet).
+- [Install it on an Intel mini PC](../install/intel-x86-64.md), the hardware it is verified on, or [on a Raspberry Pi 5](../install/raspberry-pi-5.md) (only boot and playback verified).
 - [Pair it with Castmill](../setup/pairing.md).

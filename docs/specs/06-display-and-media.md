@@ -34,7 +34,7 @@ Status: the design for 1.0; describes what is built on `main` where it says so (
 | Raspberry Pi 5 | V4L2 stateless (HEVC only) | CPU (fine at 1080p) | HW 4K60 | CPU | CPU | The Pi 5 has no H.264 hardware decoder. A manual test showed smooth Electron playback on a Pi (model, codec and decoder still to be confirmed). |
 | Raspberry Pi 4 | V4L2 (stateful H.264, stateless HEVC) | HW 1080p | HW 4K | CPU | – | Tier 2 |
 
-These are the expected results. On the Intel PC, content plays, but whether video is decoded in hardware (the GPU report, VA-API) is not checked yet. Nothing has run on a Raspberry Pi 5.
+These are the expected results. On the Intel PC, content plays, but whether video is decoded in hardware (the GPU report, VA-API) is not checked yet. On a Raspberry Pi 5, v0.4.0 plays content; how video is decoded there is not checked.
 
 ### Verification method (for every platform and Electron version)
 

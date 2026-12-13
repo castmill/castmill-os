@@ -11,7 +11,7 @@
 
 **An open source, immutable Linux operating system built for digital signage and the [Castmill](https://castmill.io) player.**
 
-> Status: **pre-release, heading to 1.0.** The newest release is on the [releases page](https://github.com/castmill/castmill-os/releases). It installs and plays Castmill content on Intel mini PCs, verified on one PC so far, but it isn't ready for screens in production: OS updates, rollback and the firewall aren't verified on real hardware yet, and nothing has run on a Raspberry Pi. The [implementation status](docs/implementation-status.md) says what exists today and how far it is verified, the [roadmap](docs/specs/11-roadmap.md) what is left before 1.0, and the [specifications](docs/specs) the target.
+> Status: **pre-release, heading to 1.0.** The newest release is on the [releases page](https://github.com/castmill/castmill-os/releases). It installs and plays Castmill content on Intel mini PCs, verified on one PC so far, but it isn't ready for screens in production: OS updates, rollback and the firewall aren't verified on real hardware yet, and on a Raspberry Pi 5 only an older release (v0.4.0) has been run, to boot and play content. The [implementation status](docs/implementation-status.md) says what exists today and how far it is verified, the [roadmap](docs/specs/11-roadmap.md) what is left before 1.0, and the [specifications](docs/specs) the target.
 
 ## Why
 
@@ -57,13 +57,13 @@ Known limits that matter today: updates are activated between 03:00 and 05:00 de
 | Hardware | Status |
 |---|---|
 | Intel mini PCs (x86-64, UEFI; reference: N100/N150/N200 and Core i3/i5 12th gen and newer). 4 GB RAM (8 GB for three screens), 32 GB internal disk, Secure Boot off; Wi-Fi only with Intel and some Realtek PCIe cards, otherwise Ethernet ([what you need](docs/install/intel-x86-64.md#what-you-need)) | Verified on one Core i3-1315U PC with four HDMI outputs, see below |
-| Raspberry Pi 5 | Images are built and released, but nothing has run on a Pi yet |
+| Raspberry Pi 5 | Images are built and released; v0.4.0 boots and plays content on a Pi 5. Updates and hardware video decoding are not verified |
 | arm64 virtual machine (QEMU on an Apple Silicon Mac, or arm64 Linux with KVM) | Development and functional tests; no hardware video decoding |
 | Raspberry Pi 4, AMD mini PCs, Rockchip RK3588 | Later |
 
 Verified on the Intel PC: the USB installer and booting from the internal disk, Wi-Fi from the status page and from `castmill.conf` on a USB stick, pairing and playing content with each output as its own player, and creating a video wall from the dashboard (not yet checked: undoing a wall that doesn't look right, unplugging a screen from a wall, and keeping each screen's refresh rate in a wall).
 
-Not verified on real hardware yet: an OS update from the dashboard end to end, rollback after a bad update, a power cut during an update, the hardware watchdog, the firewall, Intel VA-API decoding and the GPU report, display power over HDMI-CEC and DDC/CI, IPv6, an HTTP proxy, and everything on a Raspberry Pi. See [Hardware support](docs/specs/09-hardware-support.md) and the [implementation status](docs/implementation-status.md).
+Not verified on real hardware yet: an OS update from the dashboard end to end, rollback after a bad update, a power cut during an update, the hardware watchdog, the firewall, Intel VA-API decoding and the GPU report, display power over HDMI-CEC and DDC/CI, IPv6, an HTTP proxy, and on a Raspberry Pi everything but booting and playing content (v0.4.0). See [Hardware support](docs/specs/09-hardware-support.md) and the [implementation status](docs/implementation-status.md).
 
 ## Architecture at a glance
 
@@ -146,7 +146,7 @@ To see the version of the current commit, and the version the next release gets,
 
 **[os.castmill.com](https://os.castmill.com/)**, built from [`docs/`](docs) with VitePress (`cd docs && npm ci && npm run dev` to preview it):
 
-- **Install:** [Intel mini PCs](docs/install/intel-x86-64.md), [Raspberry Pi 5](docs/install/raspberry-pi-5.md) (not run on a Pi yet), [virtual machine](docs/install/virtual-machine.md)
+- **Install:** [Intel mini PCs](docs/install/intel-x86-64.md), [Raspberry Pi 5](docs/install/raspberry-pi-5.md) (only boot and playback verified), [virtual machine](docs/install/virtual-machine.md)
 - **Set up:** [pairing](docs/setup/pairing.md), [`castmill.conf`](docs/setup/castmill-conf.md), [Wi-Fi](docs/setup/wifi.md)
 - **Operate:** [updates](docs/operate/updates.md), [video walls](docs/operate/video-walls.md), [device schedule](docs/operate/device-schedule.md), [network requirements](docs/operate/network.md), [factory reset](docs/operate/factory-reset.md), [troubleshooting](docs/operate/troubleshooting.md)
 - **Reference:** [`castmill-agent` commands](docs/reference/agent-cli.md)

@@ -28,7 +28,7 @@ No platform meets the Tier 1 definition yet: there is no hardware-in-the-loop te
 - **Graphics/video:** Mesa `v3d`; HEVC hardware decoding; 2× micro-HDMI / HDMI, 4K60.
 - **Kernel:** Raspberry Pi kernel fork (via `meta-raspberrypi`) until the upstream drivers we need are mainline.
 - **Notes:** no TPM; signed boot optional (OTP, irreversible); the official power supply is required (undervoltage is a top field-failure cause, so it's reported in telemetry).
-- **Not verified:** the `rpi5` image is built and released, but nothing has run on a Raspberry Pi 5 yet: boot, tryboot updates, hardware video decoding and display power are untested. Undervoltage and throttling are not collected in telemetry yet.
+- **Not verified:** the `rpi5` image is built and released, and v0.4.0 has booted and played Castmill content on a Raspberry Pi 5. Tryboot updates and rollback, hardware video decoding and display power are untested. Undervoltage and throttling are not collected in telemetry yet.
 
 ## Development target (not for deployment)
 
