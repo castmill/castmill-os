@@ -51,8 +51,9 @@ type HealthReport struct {
 	Result    string        `json:"result"` // pass / fail / pending
 	Checks    []HealthCheck `json:"checks"`
 	Committed bool          `json:"committed"`
-	// Attempt identifies the installation the trial is of (the update
-	// state's attempt); 0 outside a trial and from releases without it.
+	// Attempt identifies the installation the booted slot runs (the update
+	// state's attempt): on a trial, and on a normal boot of the update's
+	// own slot; 0 otherwise and from releases without it.
 	Attempt int `json:"attempt,omitempty"`
 }
 

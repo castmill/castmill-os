@@ -659,8 +659,11 @@ func (u *Updater) maybeActivate(ctx context.Context) error {
 
 // arm saves the trial's settings and makes RAUC boot the new slot next. It
 // does nothing while updates are held: the health check holds them while it
-// rejects the booted slot or rewrites grubenv, and the boot order mustn't
-// change meanwhile. The hold is released before the reboot.
+// rejects the booted slot or rewrites grubenv, and mustn't see the boot
+// order switch to an update meanwhile. (Undoing an activation doesn't wait:
+// on a block grub-editenv can't read it writes nothing, and the rewrite
+// puts the booted slot first as the undo does.) The hold is released
+// before the reboot.
 func (u *Updater) arm(ctx context.Context, base *state.Baseline, trialFor time.Duration, reason string) (bool, error) {
 	if u.Hold != nil {
 		held, release := u.Hold()

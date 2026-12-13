@@ -1345,3 +1345,32 @@ func TestActivationWaitsForHold(t *testing.T) {
 type rebootCheck struct{ f func() }
 
 func (r rebootCheck) Reboot(context.Context) error { r.f(); return nil }
+
+// The report of a normal boot of committed B is left over (A's check after
+// GRUB skipped B didn't save one). The version is installed into B again
+// and activated: that installation is on trial, not committed by the
+// leftover report.
+func TestLeftoverReportDoesntCommitAReinstall(t *testing.T) {
+	h := newHarness(t)
+	desired := &api.Desired{Version: "v-from-b", BundleURL: "b", ActivatePolicy: api.ActivateNow}
+	h.commitB(desired)
+	// As the health check saves a normal boot of B (attempt of its install).
+	if err := config.WriteJSONAtomic(filepath.Join(h.dir, "health.json"), api.HealthReport{Slot: "B",
+		Version: "v-from-b", Committed: true, Result: "pass", Attempt: state.LoadUpdate(filepath.Join(h.dir, "update.json")).Attempt}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.dev.bad = map[string]bool{"B": true}
+	h.dev.booted = "A"
+	u := h.boot()
+	_ = h.dev.Mark(context.Background(), "good", "booted")
+	u.SetDesired(desired)
+	step(t, u) // installs again
+	step(t, u) // activates
+	if h.dev.reboots == 0 {
+		t.Fatalf("not activated: %+v", u.Status())
+	}
+	h.dev.booted = "B"
+	if s := h.boot().Status(); s.State != api.UpdateActivating {
+		t.Fatalf("committed without a trial: %+v", s)
+	}
+}

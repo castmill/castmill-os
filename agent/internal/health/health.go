@@ -302,7 +302,10 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 	fellBack := (upd.State == api.UpdateActivating || upd.State == api.UpdateRolledBack) &&
 		upd.TargetSlot != "" && upd.TargetSlot != booted.Bootname
 	rep := api.HealthReport{Slot: booted.Bootname, Version: booted.BundleVersion, Trial: trial}
-	if trial {
+	if trial || upd.TargetSlot == booted.Bootname && state.VersionKey(upd.Version) == state.VersionKey(booted.BundleVersion) {
+		// The installation the slot holds, on a normal boot too: the same
+		// version installed into it again (after GRUB skipped it, ADR-0015)
+		// doesn't take this report for its own commit.
 		rep.Attempt = upd.Attempt
 	}
 	onTrial := trial // on trial, or committed in this trial

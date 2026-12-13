@@ -384,3 +384,39 @@ func TestLoopRejectionClearedByMarkGood(t *testing.T) {
 		t.Fatalf("record kept after a commit: %v", err)
 	}
 }
+
+// An installation the updater admitted just before the hold reaches RAUC
+// while the block is rewritten: RAUC's mark of its target slot writes back
+// what it read (a block grub-editenv accepts and Parse doesn't). Nothing is
+// committed, and the check runs again once RAUC is idle.
+func TestGrubenvRepairRacesInstall(t *testing.T) {
+	damaged := bytes.Replace(grubenv.Encode(grubenv.Env{Order: "A B", AOK: 1, BOK: 1}), []byte("ORDER=A B\n"), []byte("ORDER=A  B\n"), 1)
+	for name, writeBack := range map[string]bool{"write-back": true, "busy only": false} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			e.grub(damaged)
+			e.bootA()
+			e.update(state.Update{State: api.UpdateInstalling, Version: "0.3.0", TargetSlot: "B", FromVersion: "0.1.0", Attempt: 2})
+			n := 0
+			e.rauc.onStatus = func() {
+				if n++; n == 3 { // the repair's status after its write
+					e.rauc.status.Operation = "installing"
+					if writeBack {
+						e.grub(damaged)
+					}
+				}
+			}
+			if _, err := e.check.Run(context.Background(), false); err == nil || len(e.rauc.marks) != 0 {
+				t.Fatalf("err %v, marks %v", err, e.rauc.marks)
+			}
+			// systemd runs it again once RAUC is idle.
+			e.rauc.onStatus, e.rauc.status.Operation = nil, "idle"
+			if _, err := e.check.Run(context.Background(), false); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := grubenv.Read(e.check.GrubenvPath); err != nil {
+				t.Fatalf("still damaged: %v", err)
+			}
+		})
+	}
+}

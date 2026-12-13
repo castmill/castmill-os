@@ -41,9 +41,11 @@ func GrubenvPath(sysRoot string) string {
 // report; nil for both when grubenv was fine. An error (RAUC busy or not
 // answering, the write failing) makes systemd run the check again.
 //
-// As rejectLoop: updates are held and the verdict lock taken first, so
-// nothing changes the slots or the update state while they're read and the
-// file is written.
+// As rejectLoop: updates are held and the verdict lock taken first, so no
+// installation starts and no verdict is given while the slots and the
+// update state are read and the file is written. An installation admitted
+// just before the hold may still reach RAUC: the status read after the
+// write shows it, and the file is read back once more.
 func (c *Checker) repairGrubenv(ctx context.Context, bootedFirst bool) (*rauc.Status, *api.HealthCheck, error) {
 	if _, err := grubenv.Read(c.GrubenvPath); err == nil {
 		return nil, nil, nil
@@ -74,7 +76,7 @@ func (c *Checker) repairGrubenv(ctx context.Context, bootedFirst bool) (*rauc.St
 	if damage == nil {
 		return st, nil, nil // rewritten meanwhile
 	}
-	if st.Operation != "" && st.Operation != "idle" {
+	if busy(st) {
 		return nil, nil, fmt.Errorf("grubenv is damaged (%v), and RAUC is busy (%s)", damage, st.Operation)
 	}
 	// Not LoadUpdate: a state that can't be read isn't "never updated".
@@ -123,8 +125,18 @@ func (c *Checker) repairGrubenv(ctx context.Context, bootedFirst bool) (*rauc.St
 	if st.Booted() == nil {
 		return nil, nil, fmt.Errorf("cannot determine the booted slot (BootSlot=%q)", st.BootSlot)
 	}
+	// The hold stops new installations, not one the updater admitted just
+	// before it: RAUC may have started it meanwhile, and its mark of the
+	// target slot rewritten grubenv from what it read. The check then runs
+	// again, once RAUC is idle.
+	if got, err := grubenv.Read(c.GrubenvPath); busy(st) || err != nil || got != e {
+		return nil, nil, fmt.Errorf("grubenv changed while it was rewritten (RAUC: %s); checking it again", st.Operation)
+	}
 	return st, &api.HealthCheck{Name: "bootloader", OK: true, Detail: detail}, nil
 }
+
+// busy reports whether RAUC is running an operation (an installation).
+func busy(st *rauc.Status) bool { return st.Operation != "" && st.Operation != "idle" }
 
 func btoi(b bool) int {
 	if b {
