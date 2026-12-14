@@ -9,7 +9,7 @@ Status: describes what is built on `main`, except where a section says *planned*
 3. **Commit only when healthy.** A new slot becomes permanent only after the health check passes. Otherwise the device rolls back automatically.
 4. **The server decides "what and when"; the device decides "is it safe".**
 
-**How far this is verified.** The update, health-check and rollback logic is covered by the agent's automated tests. An update started from the Castmill dashboard and a rollback after a bad update are not verified on real hardware yet, and nothing has run on a Raspberry Pi. A good update can also be rolled back when Castmill is out of reach during the trial boot while the network link is up ([05](05-reliability.md#health-check-castmill-health)). See the [implementation status](../implementation-status.md).
+**How far this is verified.** The update, health-check and rollback logic is covered by the agent's automated tests. An update started from the Castmill dashboard and a rollback after a bad update are not verified on real hardware yet, and no update has run on a Raspberry Pi. A good update can also be rolled back when Castmill is out of reach during the trial boot while the network link is up ([05](05-reliability.md#health-check-castmill-health)). See the [implementation status](../implementation-status.md).
 
 ## Device side
 

@@ -70,7 +70,7 @@ Fixes to the update path, then the first update on real hardware.
 
 - [ ] dm-verity on the system slots ([ADR-0011](../adr/0011-dm-verity.md)): verity images, boot setup on UEFI, the system mounted through it. The agent's part is done. Devices installed before this need one reinstall.
 - [ ] **To decide:** UEFI Secure Boot with signed kernels, the disk key in the TPM and an encrypted `data` partition. All three need the boot and disk layout, so they are either done here or moved after 1.0 with the consequence written down (secrets on `data` are plain text until then).
-- [ ] **To decide:** Raspberry Pi 5 in 1.0, or x86-64 only. Nothing has run on a Pi yet: boot, playback, tryboot updates and rollback, and hardware video decoding all need a test, and dm-verity needs its Pi boot setup.
+- [ ] **To decide:** Raspberry Pi 5 in 1.0, or x86-64 only. v0.4.0 boots and plays content on a Pi 5; tryboot updates and rollback, and hardware video decoding still need a test (on a Pi flashed with v0.5.0 or later: the v0.4.0 image can't take release updates), and dm-verity needs its Pi boot setup.
 
 ### 3. Manageable in the field
 

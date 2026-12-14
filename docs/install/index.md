@@ -6,7 +6,7 @@ Castmill OS ships as a ready-to-flash disk image for each kind of hardware. You 
 
 <div class="install-cards">
 
-[**Raspberry Pi 5** <br> SD card, NVMe or USB. Two 4K screens. Not verified on a Pi yet.](./raspberry-pi-5.md)
+[**Raspberry Pi 5** <br> SD card, NVMe or USB. Two 4K screens. Boot and playback verified; updates not yet.](./raspberry-pi-5.md)
 
 [**Intel mini PC** <br> N100/N150-class x86-64 with UEFI. Up to four screens.](./intel-x86-64.md)
 
@@ -36,7 +36,7 @@ Images are also built on demand (*Run workflow* on `build.yml`) and kept as GitH
 Every release so far is a **pre-release** (0.x), meant for testing. Update bundles are signed with the Castmill OS production key, and release images accept only those bundles ([Release signing](../release-signing.md)).
 
 - **Verified on one Intel mini PC** (Core i3-1315U, four HDMI outputs): the USB installer, boot from the internal disk, Wi-Fi on site, pairing, playback, one player per output, and video walls set up from the Castmill dashboard.
-- **Not verified on hardware:** an OS update from the dashboard, a rollback, hardware video decoding, display power (HDMI-CEC, DDC/CI), and everything on a Raspberry Pi 5.
+- **Not verified on hardware:** an OS update from the dashboard, a rollback, hardware video decoding, display power (HDMI-CEC, DDC/CI), and on a Raspberry Pi 5 everything but booting and playing content.
 - **Use v0.5.0 or later.** The images of v0.3.0-rc.2 to v0.4.0 can't install updates: a device installed from one of them has to be installed again ([Updates](../operate/updates.md#devices-that-need-a-reinstall)).
 
 See the [implementation status](../implementation-status.md) and the [roadmap](../specs/11-roadmap.md).
