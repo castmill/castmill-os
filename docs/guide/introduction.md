@@ -44,7 +44,7 @@ Read [How it works](./how-it-works.md) for the details.
 | Tier | Hardware | Status |
 |---|---|---|
 | 1 | Intel mini PCs (x86-64, UEFI; reference: N100/N150/N200 and Core i3/i5 12th gen and newer) | Verified on one PC (Core i3-1315U, four HDMI outputs): USB installer, boot from the internal disk, Wi-Fi setup, pairing, playback, one player per output, video walls from the dashboard (first use). Not verified on hardware: OS updates and rollback, VA-API video decoding, display power over HDMI-CEC and DDC/CI |
-| 1 | Raspberry Pi 5 / Compute Module 5 | Image builds; A/B updates with the firmware's tryboot. Nothing is verified on a Pi |
+| 1 | Raspberry Pi 5 / Compute Module 5 | Image builds; A/B updates with the firmware's tryboot. Boot and playback verified on Raspberry Pi 5 with v0.4.0; updates and Compute Module 5 remain unverified |
 | dev | arm64 virtual machine (QEMU on Apple Silicon Macs, arm64 Linux) | Development image: boots, pairs, plays content, updates and rolls back |
 | 2 | Raspberry Pi 4, AMD mini PCs, Rockchip RK3588 | Later |
 
