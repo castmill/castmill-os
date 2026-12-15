@@ -39,15 +39,15 @@ A tmpfiles `d` line sets the directory's owner and mode, also on an existing one
 
 **Another board** means two values known on both sides differ, or the only such value is the UUID or serial and it differs. A MAC alone never decides.
 
-On a Pi whose disk copy is lost, a legacy `pc_id` is not in OTP. The service derives the host key from `K` and asks Castmill for the `pc_id` bound to it (Castmill's host lookup). The ID is public and Castmill stores it anyway.
+On a Pi whose disk copy is lost, a legacy `pc_id` is not in OTP, and the service has no network. `identity init` then takes `HMAC(K)` as `pc_id` but leaves it unsettled and doesn't save the disk copy, so a reboot asks again: `info` reports `pc_id_lookup`, and `sign` is refused until it is settled. The agent asks Castmill's host lookup for the `pc_id` pinned to the host kid (from `keys`) and passes the answer, or none, to the service in `adopt`. The ID is public. A wrong answer names a `pc_id` pinned to another host key, so Castmill refuses its registrations and logins.
 
 **`identity init` on each boot:**
 
 1. **A valid hardware root** (an EFI record from this board, or non-zero OTP rows): use it, and rewrite the disk copy if needed. On a Pi:
    - a disk copy that marks the rows `damaged` with the same hash wins over them;
-   - rows that differ from the `S` of this board's disk copy were written by something else (the mailbox). The disk copy is kept and `id_source_error` says so. Rows are adopted only without a usable disk copy from this board.
+   - rows that differ from the `S` of this board's disk copy come from an interrupted write or from something else (the mailbox). The disk copy is kept, `id_source_error` says so, and the rows are never written again. Rows are adopted only without a usable disk copy from this board.
 2. **Hardware root confirmed absent, valid disk copy from this board:** use it, and write it back when 1a allows. A BIOS update that wipes the variable changes nothing.
-3. **Clone tripwire (x86):** the EFI record is from another board. It is ignored and never overwritten, and the disk rules decide. When that gives a fresh record, `id_source=efi_recreated`.
+3. **Clone tripwire (x86):** the EFI record is from another board. It is ignored, the disk rules decide, and 1a replaces it with this board's root. When that gives a fresh record, `id_source=efi_recreated`.
 4. **Disk copy from another board, no hardware root:** the disk moved to another PC. Create a fresh record (decision 8). The legacy `state/machine-id` came with the disk and is not adopted.
 5. **Nothing valid:** a fresh record, taking the legacy machine ID as `pc_id` only when there is no disk copy at all. An invalid disk copy is replaced, and reported.
 
@@ -58,7 +58,7 @@ On a Pi whose disk copy is lost, a legacy `pc_id` is not in OTP. The service der
 
 A hardware record that is invalid (bad check, unparseable) or has an unknown `v` (a rollback after a newer release) is an error too: never used, overwritten or replaced. The service uses the matching disk copy and reports `id_source_error`; a disk copy with an unknown `v` gives no identity. Read errors are retried with backoff. An error never creates a new root.
 
-**1a. A hardware store is written** only when Castmill's login answer says `persist: true` (it accepted this PC's host key), on a production image and a committed slot, into a store that is empty or holds this root.
+**1a. A hardware store is written** only when Castmill's login answer says `persist: true` (it accepted this PC's host key), on a production image and a committed slot, into a store that is empty, holds this root, or holds a valid EFI record from another board (step 3). An invalid record or one with an unknown `v` is never overwritten.
 
 - **Committed** means `health.OnTrial(update, booted)` is false, with `booted` from `rauc.slot=` on `/proc/cmdline`. Not RAUC's boot status: on GRUB, mark-active sets `X_OK=1` before a trial commits. An unreadable `update.json` is never committed.
 - **EFI write:** clear the immutable flag (`FS_IOC_SETFLAGS`) if the variable exists, open with `O_WRONLY|O_CREAT` and no `O_TRUNC`, write the attributes (`0x7`, LE32) and payload in one `write`, set the flag again, read back.
@@ -91,12 +91,15 @@ A hardware record that is invalid (bad check, unparseable) or has an unknown `v`
 
 | Request | Answer |
 |---|---|
-| `info` | `pc_id`, outputs with port key, connector and EDID hash, `id_source`. |
+| `info` | `pc_id`, outputs with port key, connector and EDID hash, `id_source`, `pc_id_lookup`. |
 | `keys{port}` | Public keys of that output and the host for every label this release knows, with minimum releases. Derived on request, so a hot-plugged output gets keys. The port must exist under `/sys/class/drm`. |
-| `sign{purpose, subject, nonce, port}` | Only `register`, `login` and `upgrade`, signed with the output's key. The subject is the output's `hardware_id` or, for `login` and `upgrade`, a device UUID. For `register` it adds the **host signature**: `purpose=host`, the same subject and nonce, `kid` = the host kid, `extra` = the output kid. `host` is never signed alone. |
-| `rotate{port or host, accept, active_kid, nonce}` | A new key from the service's own labels if the rotation gate (decision 6) allows, with `sig_old` and `sig_new`. Refused until step 3. |
-| `enroll{nonce}` | The enroll message (decision 7) over the service's own port map. Refused until step 3. |
+| `sign{purpose, subject, nonce, port, kid, host_kid}` | Only `register`, `login` and `upgrade`, signed with the output's key. The subject is the output's `hardware_id` or, for `login` and `upgrade`, a device UUID. `kid` is the challenge's `pending_kid` if set, else its `active_kid`; `host_kid` is the challenge's `host_kid`. The service refuses a kid it can't derive. Without them (a first registration) it uses the release-1 labels. For `register` it adds the **host signature**: `purpose=host`, the same subject and nonce, `kid` = the host kid, `extra` = the output kid. `host` is never signed alone. |
+| `rotate{subject, port or host, accept, active_kid, nonce}` | A new key from the service's own labels if the rotation gate (decision 6) allows, with `sig_old` and `sig_new`. Refused until step 3. |
+| `enroll{subject, nonce}` | The enroll message (decision 7) over the service's own port map. Refused until step 3. |
+| `adopt{pc_id}` | Only while `pc_id_lookup` is set. Takes the `pc_id` Castmill's host lookup returned, or keeps `HMAC(K)` when it returned none, and writes the disk copy. Refused until step 3. |
 | `persist{persist, otp_allowed}` | Writes the hardware store when 1a allows it, or says why not. |
+
+For `rotate` and `enroll` the subject is the device UUID the device app got from its login; the service checks only its format, and Castmill rejects a subject that isn't the session's (or, for `enroll`, the bearer token's) device.
 
 **Image tests** (`scripts/test-identity-image.sh`): only root reads the EFI variable, the disk copy and `/dev/vcio`; `/run` holds no private key; a Pi 5 has `nvmem_priv`.
 
@@ -137,12 +140,12 @@ The device app gets these bridge methods (bridge version bump); the agent forwar
 
 - `identity()` → `{pc_id, hardware_id, port_key, connector, id_source}`.
 - `auth_keys()` → `[{scope, kid, alg, spki, storage: "os_root", derivation}]`.
-- `auth_sign({purpose, subject, nonce})` for `register`, `login` and `upgrade` only.
-- `auth_rotate({accept, active_kid, nonce})`, `auth_enroll({nonce})`, `auth_persist()` and `auth_upgrade_ready()`.
+- `auth_sign({purpose, subject, nonce, kid, host_kid})` for `register`, `login` and `upgrade` only.
+- `auth_rotate({subject, scope, accept, active_kid, nonce})`, `auth_enroll({subject, nonce})`, `auth_persist()` and `auth_upgrade_ready()`.
 
 The renderer carries payloads between Castmill and the agent. It never chooses a key or the bytes that get signed, so XSS in the device app can't endorse an attacker's key.
 
-Castmill's challenge names `active_kid` (and `pending_kid`), so the agent never guesses between derivations. The device signs on **every connect** over a single-use nonce; no timestamps, so a wrong clock doesn't matter.
+Castmill's challenge names `active_kid`, `pending_kid` and `host_kid`; the device app passes them to the service, which never guesses between derivations. The device signs on **every connect** over a single-use nonce; no timestamps, so a wrong clock doesn't matter.
 
 **After a reinstall** the device app has no credentials. It asks for a `login` challenge with `subject = hardware_id`, signs it with the derived output key, and Castmill answers with the `device_id` and a session. Channels, schedules, tags, automations and walls are all still there. Castmill's recovery window is not used for Castmill OS reinstalls.
 
@@ -150,7 +153,7 @@ Castmill's challenge names `active_kid` (and `pending_kid`), so the agent never 
 
 - **Host pinning.** A registration for `<pc_id>-<port>` carries a host-key signature. **Only claimed records and tombstones pin a host key**, never pending registrations, so an outsider who knows a `pc_id` can't squat it. A pending registration with another host key just gets its own pincode, and its claim is refused while a record or tombstone under that `pc_id` has another host key. `host_devices` counts only records with the requesting host key, which ends today's cross-organization wall freeze.
 - **Tombstones.** Release and supersede keep `(hardware_id, host kid, output kid)`; a later registration must match them.
-- **Rotation with continuity, started by the agent.** The service signs `rotate-old` only for a new key it holds, and `rotate-new` with that key. The new key becomes active on its first login. Host and output keys rotate the same way; the host's rotation updates its pin.
+- **Rotation with continuity, started by the agent.** The service signs `rotate-old` only for a new key it holds, and `rotate-new` with that key. An output's new key becomes active on its first login. A host rotation commits in the rotation transaction: the service derives both keys, so a lost answer loses nothing, and the next challenge's `host_kid` says which key is pinned. Castmill moves the pin of every record and tombstone under that `pc_id` to the new key.
 - **The rotation gate.** The service offers a new label only when the booted slot is committed (as in 1a) and the other slot's release is at or above the label's minimum release. A fallback can therefore never land on a release that can't sign with the active key. Castmill stores each key's minimum release and refuses OS targets below the active key's. The trial-boot test matrix gets "rollback after a rotation".
 - **The safety net.** A device reinstalled from installer media older than its last rotation can't derive its active key. A key retired by rotation, with storage `os_root`, may log in for a `maintain` session: it receives OS updates and reports telemetry, gets no content, and can't rotate. The owner is notified. This is refused once the device has activated a `tpm` key, and for a revoked key. After the update the device signs with its active key. Anything else goes through the owner window.
 
@@ -158,18 +161,18 @@ Castmill's challenge names `active_kid` (and `pending_kid`), so the agent never 
 
 On the first boot of this release with a legacy `state/machine-id` and no disk copy, `identity init` creates `K` and takes the legacy ID as `pc_id`. A device installed with this release gets the root's `pc_id` as its machine ID. Then, over the device app's existing bearer token:
 
-1. **Enroll.** A claimed record whose `hardware_id` has this `pc_id` enrolls the PC. The enroll message (`purpose=enroll`, `extra = base64url(SHA-256(port map))`, where the port map is the sorted lines `<connector> <port_key> <output kid>`) is signed by the host key. Castmill renames that organization's records and layout outputs from `<pc_id>-<connector>` to `<pc_id>-<port_key>` in one transaction per PC and pins the host key. Until then `os_displays` accepts both suffix forms for that host.
+1. **Enroll.** A claimed record whose `hardware_id` has this `pc_id` enrolls the PC. The enroll message (`purpose=enroll`, `extra = base64url(SHA-256(port map))`, where the port map is the sorted lines `<connector> <port_key> <output kid>`) is signed by the host key. Castmill renames that organization's records and layout outputs from `<pc_id>-<connector>` to `<pc_id>-<port_key>` in one transaction per PC and pins the host key. Until then `os_displays` accepts both suffix forms for that host. The service offers `enroll` only when the booted slot is committed (as in 1a) and both slots hold a release that resolves walls by port key, so a fallback never receives output names it can't resolve. After enrollment Castmill refuses OS targets for that PC below that release.
 2. **Upgrade.** Each output upgrades its own record from bearer to its derived key when Castmill's answer offers `upgrade` (Castmill's `upgrade` flow). When the key commits, Castmill clears that record's token.
 3. **Persist.** The login answer carries `persist: true`, and the record is written to hardware (1a).
 
 **Rollback safety.**
 
 - `state/machine-id` is never moved or deleted, so an older agent reports the same host. `castmill-data-setup`'s last-resort recreate of `/data` keeps it and `identity/`.
-- **`auth_upgrade_ready` is the rotation gate for the first key:** both slots must hold a key-capable release. Devices installed fresh with a key-capable release register with a key and never have a token.
+- **`auth_upgrade_ready` gates enrollment and the first key:** the booted slot is committed and both slots hold a key-capable release that resolves port keys. Devices installed fresh with a key-capable release register with a key and never have a token.
 - Castmill refuses to target a release older than the active key's minimum release.
 - Releases before 0.8.0 reject a `castmill.conf` with `[identity]` as a whole (unknown keys).
 
-**Duplicates.** If a second PC enrolls the same legacy `pc_id` with another host key (a pre-migration clone), Castmill pins nothing, leaves both on bearer and marks the records "two PCs share this ID". The owner picks the PC that keeps the records. The other is told `duplicate`, switches to `pc_id = HMAC(K)` and registers its outputs as new devices. A clone never writes a shared ID into hardware.
+**Duplicates.** If a second PC enrolls the same legacy `pc_id` with another host key before either has upgraded (a pre-migration clone), Castmill pins nothing, leaves both on bearer and marks the records "two PCs share this ID". The owner picks the PC that keeps the records. The other is told `duplicate`, switches to `pc_id = HMAC(K)` and registers its outputs as new devices. **Late duplicate:** once a host key is pinned for that `pc_id`, the records stay as they are: another host key's enroll is refused with `duplicate`, a retired token from it is answered `duplicate` and sets `key_conflict`, and the PC switches to `pc_id = HMAC(K)` and registers its outputs as new devices. It replaces the pinned PC only through owner-approved recovery (decision 8). A clone never writes a shared ID into hardware.
 
 The guarantee starts at migration. The dashboard shows identity coverage per device and fleet.
 
@@ -192,7 +195,7 @@ A new derivation or algorithm (ML-DSA-65 with Go 1.27, a hybrid later) is an OTA
 - **Nothing security-relevant is fixed by the installer or by OTP.** Algorithms, derivations, the protocol version and the key's storage can change by OTA plus Castmill policy. The Pi's OTP holds only entropy in the standard layout.
 - **What this does not protect against:**
   - **Someone who boots their own media, or code running as root.** They can read `K` and act as the device at any time. On a Pi, `K` can never be changed. The defences are owner-visible login events, revoke, the 24-hour supersede delay, and later Secure Boot with a TPM key.
-  - **Code running as `agent`, or XSS in the device app.** It can get login signatures while it runs, but can't copy a key or endorse a foreign one. A reboot after the fix ends it. It can also trigger a hardware write of the device's own root (1a).
+  - **Code running as `agent`, or XSS in the device app.** It can get login signatures while it runs, but can't copy a key or endorse a foreign one. A reboot after the fix ends its use of the signer, but not the sessions it already received: those work for up to their hour, wherever they were copied. Revoking the key ends them at once: Castmill re-checks the key on every use and stops open channels (Castmill's note). The device then recovers with the next derivation label. It can also trigger a hardware write of the device's own root (1a). On a Pi recovering from OTP it can pass a wrong `pc_id`. Castmill then refuses that PC until a factory reset repeats the lookup.
 - **What still comes back as a new device:** a board or CM5 swap; NVRAM and `/data` both lost; a port key that changes (a DDI the BIOS remaps); an MST output that is renumbered.
 - **Build changes.** No new Go modules; `go.mod` gets a `toolchain` line. The Pi kernel builds `NVMEM_RASPBERRYPI_OTP` in, so the device exists when the service starts. The global efivarfs mount goes away. A new group `castmill-id` and a `/dev/vcio` udev rule.
 
@@ -212,8 +215,8 @@ A new derivation or algorithm (ML-DSA-65 with Go 1.27, a hybrid later) is an OTA
 Each step ships on its own. An older Castmill keeps working with the new agent, because hardware writes, key upgrades and rotations wait for Castmill's answers.
 
 1. **Done (PR #45), `fix(os)`:** data-setup keeps the identity and its marker; a root-only identity directory; `castmill-efivars-off.service`; `/dev/vcio` root-only; `InaccessiblePaths`; the Pi's OTP driver built in.
-2. **Done (PR #45), `feat(agent)`:** `agent/internal/identity`, `castmill-identity.service` and its socket, `id_source` and per-output ports in the agent's `hardware_info`, `[identity] pi_otp` and `pair_as_new`, the toolchain check, `health.OnTrial`, `scripts/test-identity-image.sh`. `hardware_id` and the device name don't change; `rotate` and `enroll` are refused; Castmill doesn't send `persist` yet, so nothing is written to hardware, and `dtparam=nvmem_priv_rw` is not set.
-3. **`feat(agent,player)`:** the bridge methods of decision 5 with a bridge version bump, `rotate` and `enroll` in the service, the rotation gate, `auth_upgrade_ready`. The agent switches to port keys only after Castmill confirms the enrollment. It can ship before Castmill's server PR: the device app uses the methods only when both sides support them. Add "rollback after the identity switch" and "rollback after a rotation" to the trial-boot test matrix. `dtparam=nvmem_priv_rw` comes with the release that enables OTP writes.
+2. **Done (PR #45), `feat(agent)`:** `agent/internal/identity`, `castmill-identity.service` and its socket, `id_source` and per-output ports in the agent's `hardware_info`, `[identity] pi_otp` and `pair_as_new`, the toolchain check, `health.OnTrial`, `scripts/test-identity-image.sh`. `hardware_id` and the device name don't change; `rotate`, `enroll` and `adopt` are refused; Castmill doesn't send `persist` yet, so nothing is written to hardware, and `dtparam=nvmem_priv_rw` is not set.
+3. **`feat(agent,player)`:** the bridge methods of decision 5 with a bridge version bump, `rotate` and `enroll` in the service, `adopt`, the agent's host lookup and the `sign` refusal while `pc_id_lookup` is set, the rotation gate, `auth_upgrade_ready` (which gates `enroll` too). The agent switches to port keys only after Castmill confirms the enrollment. It can ship before Castmill's server PR: the device app uses the methods only when both sides support them. Add "rollback after the identity switch", "rollback after enrollment" and "rollback after a rotation" to the trial-boot test matrix. `dtparam=nvmem_priv_rw` comes with the release that enables OTP writes.
 4. **`docs`:** ADR-0013, `factory-reset.md`, `pairing.md`, `castmill-integration.md` and the affected specs. Pending hardware tests: the image test on the VM, an Intel PC and a Pi 5; the EFI variable across a BIOS/ME flash; DDI names across a BIOS update; on a spare Pi 5, an OTP write and read-back, the byte order against `rpi-otp-private-key`, and `rpi-fw-crypto` HMAC.
 5. **Later, each an OTA release:** `go.mod` to 1.27 and an ML-DSA-65 label; the TPM key; `id_source` and the outputs passed on to Castmill once it accepts the keys.
 
