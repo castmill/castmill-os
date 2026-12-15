@@ -163,3 +163,58 @@ func TestPersistOTPDamaged(t *testing.T) {
 		t.Fatal("OTP written again after a reboot")
 	}
 }
+
+// The clone tripwire's variable, made on another board, is replaced; one
+// made on this board, or one this release can't parse, never is.
+func TestPersistEFIForeign(t *testing.T) {
+	all := Gates{Persist: true, OTPAllowed: true}
+	s, fe := testService(t, Config{Machine: "genericx86-64"})
+	write(t, filepath.Join(s.Cfg.SysRoot, "sys/class/dmi/id/product_uuid"), "uuid-1\n")
+	write(t, filepath.Join(s.Cfg.SysRoot, "sys/class/dmi/id/board_serial"), "serial-1\n")
+	here := ReadFingerprint(s.Cfg.SysRoot, false)
+	varPath := filepath.Join(s.Cfg.SysRoot, "sys/firmware/efi/efivars", VarProd)
+	write(t, varPath, "\x07\x00\x00\x00"+string(rec(seq(9), another).MarshalEFI()))
+	s.Init(t.Context())
+	committedSlot(t, s)
+	if !s.Info().HWPending || bytes.Equal(s.rec.K, seq(9)) {
+		t.Fatalf("%+v", s.Info())
+	}
+	for _, content := range []string{string(rec(seq(9), here).MarshalEFI()), "garbage"} {
+		write(t, varPath, "\x07\x00\x00\x00"+content)
+		fe.immutable = map[string]bool{}
+		if w, reason, err := s.Persist(all); len(w) != 0 || err != nil || reason == "" {
+			t.Fatalf("%.20q: %v %q %v", content, w, reason, err)
+		}
+		if b, _ := os.ReadFile(varPath); string(b[4:]) != content {
+			t.Fatalf("%.20q overwritten", content)
+		}
+	}
+	write(t, varPath, "\x07\x00\x00\x00"+string(rec(seq(9), another).MarshalEFI()))
+	fe.immutable = map[string]bool{}
+	w, _, err := s.Persist(all)
+	if err != nil || len(w) != 1 || w[0] != "efi" || s.Info().Source != SourceEFI || s.Info().HWPending {
+		t.Fatalf("%v %v %+v", w, err, s.Info())
+	}
+	if b, _ := os.ReadFile(varPath); !bytes.Equal(b[4:], s.rec.MarshalEFI()) {
+		t.Fatal("foreign record not replaced")
+	}
+}
+
+// Rows that hold another secret (here a write interrupted after half the
+// rows) are never written again.
+func TestPersistOTPOtherSecret(t *testing.T) {
+	s, _ := testService(t, Config{Machine: "raspberrypi5"})
+	o := newOTP(t, nil)
+	s.otp = o
+	s.Init(t.Context())
+	committedSlot(t, s)
+	half := append(append([]byte{}, s.rec.S[:16]...), make([]byte, 16)...)
+	if err := writeNVMEM(o.Path, secretToRows(half)); err != nil {
+		t.Fatal(err)
+	}
+	o.writeRows = func(string, []byte) error { t.Fatal("rows written"); return nil }
+	if w, reason, err := s.Persist(Gates{Persist: true, OTPAllowed: true}); len(w) != 0 || err != nil ||
+		reason != "the OTP rows hold another secret" {
+		t.Fatalf("%v %q %v", w, reason, err)
+	}
+}

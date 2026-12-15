@@ -50,6 +50,7 @@ type Service struct {
 	source    string
 	sourceErr string
 	hwPending bool
+	lookup    bool // Decision.Lookup
 }
 
 // New sets up a service for cfg.
@@ -255,7 +256,7 @@ func (s *Service) initOnce() bool {
 		s.sourceErr = d.SourceErr
 		return d.Retry
 	}
-	s.rec, s.source, s.sourceErr, s.hwPending = d.Rec, d.Source, d.SourceErr, d.HWPending
+	s.rec, s.source, s.sourceErr, s.hwPending, s.lookup = d.Rec, d.Source, d.SourceErr, d.HWPending, d.Lookup
 	if d.Rec != nil {
 		s.Log.Info("identity", "pc_id", d.Rec.PCID, "source", d.Source, "error", d.SourceErr)
 		if legacy := in.Legacy; legacy != "" && legacy != d.Rec.PCID {

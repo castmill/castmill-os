@@ -63,9 +63,9 @@ func TestDecideEFI(t *testing.T) {
 		{name: "one replaced part is the same board", hw: HWRead{State: stValid, Rec: rec(seq(1), Fingerprint{UUID: "u1", Serial: "s1", MAC: "mX"})},
 			disk: DiskRead{State: stAbsent}, k: seq(1), source: SourceEFI, rewrite: true},
 		{name: "clone tripwire, matching disk copy", hw: HWRead{State: stValid, Rec: rec(seq(9), another)}, disk: DiskRead{State: stValid, Rec: diskRec},
-			k: seq(1), source: SourceData},
+			k: seq(1), source: SourceData, pending: true},
 		{name: "clone tripwire, no disk copy", hw: HWRead{State: stValid, Rec: rec(seq(9), another)}, disk: DiskRead{State: stAbsent},
-			legacy: legacyID, fresh: true, source: SourceEFIRecreated, rewrite: true, pcid: legacyID},
+			legacy: legacyID, fresh: true, source: SourceEFIRecreated, rewrite: true, pending: true, pcid: legacyID},
 		// Placeholder DMI values: only the MAC is known, and another NIC
 		// (one that probed late, or a new one) never costs the root.
 		{name: "placeholders, only the MAC changed: variable kept", hw: HWRead{State: stValid, Rec: rec(seq(1), Fingerprint{MAC: "m0"})},
@@ -143,6 +143,8 @@ func TestDecideOTP(t *testing.T) {
 	legacyRec := NewRecord(RootFromSecret(s), s, legacyID, board)
 	okRec := piRec(s2, board)
 	okRec.OTP = &OTPState{State: OTPOK, RowsSHA256: rowsSHA(s2)}
+	// Rows of a write interrupted after half the rows: valid, not zero.
+	half := append(append([]byte{}, s2[:16]...), make([]byte, 16)...)
 	cases := []struct {
 		name      string
 		hw        HWRead
@@ -155,9 +157,11 @@ func TestDecideOTP(t *testing.T) {
 		pending   bool
 		retry     bool
 		sourceErr bool
+		lookup    bool
 	}{
+		// No disk copy and no legacy ID: pc_id waits for Castmill's lookup.
 		{name: "rows, no disk copy", hw: HWRead{State: stValid, Secret: s, RowsSHA: sha}, disk: DiskRead{State: stAbsent},
-			k: RootFromSecret(s), source: SourceOTP, rewrite: true},
+			k: RootFromSecret(s), source: SourceOTP, lookup: true},
 		{name: "rows, no disk copy, legacy ID", hw: HWRead{State: stValid, Secret: s, RowsSHA: sha}, disk: DiskRead{State: stAbsent},
 			legacy: legacyID, k: RootFromSecret(s), source: SourceOTP, rewrite: true, pcid: legacyID},
 		{name: "rows, disk copy of this root keeps its pc_id", hw: HWRead{State: stValid, Secret: s, RowsSHA: sha},
@@ -172,10 +176,12 @@ func TestDecideOTP(t *testing.T) {
 			disk: DiskRead{State: stValid, Rec: piRec(s2, board)}, k: RootFromSecret(s2), source: SourceData, sourceErr: true},
 		{name: "rows differ from a disk copy marked ok", hw: HWRead{State: stValid, Secret: s, RowsSHA: sha},
 			disk: DiskRead{State: stValid, Rec: okRec}, k: RootFromSecret(s2), source: SourceData, sourceErr: true},
+		{name: "write interrupted before the disk copy was saved", hw: HWRead{State: stValid, Secret: half, RowsSHA: rowsSHA(half)},
+			disk: DiskRead{State: stValid, Rec: piRec(s2, board)}, k: RootFromSecret(s2), source: SourceData, sourceErr: true},
 		{name: "rows, disk copy from another board", hw: HWRead{State: stValid, Secret: s, RowsSHA: sha},
-			disk: DiskRead{State: stValid, Rec: piRec(s2, another)}, k: RootFromSecret(s), source: SourceOTP, rewrite: true},
+			disk: DiskRead{State: stValid, Rec: piRec(s2, another)}, k: RootFromSecret(s), source: SourceOTP, lookup: true},
 		{name: "rows, invalid disk copy", hw: HWRead{State: stValid, Secret: s, RowsSHA: sha},
-			disk: DiskRead{State: stInvalid, Err: ErrInvalid}, k: RootFromSecret(s), source: SourceOTP, rewrite: true},
+			disk: DiskRead{State: stInvalid, Err: ErrInvalid}, k: RootFromSecret(s), source: SourceOTP, lookup: true},
 		// The disk copy may mark the rows damaged: no root until it is read.
 		{name: "rows, disk copy unreadable", hw: HWRead{State: stValid, Secret: s, RowsSHA: sha},
 			disk: DiskRead{State: stError, Err: errors.New("EIO")}, sourceErr: true, retry: true},
@@ -192,7 +198,7 @@ func TestDecideOTP(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			d := Decide(Inputs{HW: c.hw, OTP: true, Disk: c.disk, Board: board, Legacy: c.legacy,
 				NewRoot: func() ([]byte, []byte, error) { t.Fatal("fresh root"); return nil, nil, nil }})
-			if d.Retry != c.retry || (d.SourceErr != "") != c.sourceErr {
+			if d.Retry != c.retry || (d.SourceErr != "") != c.sourceErr || d.Lookup != c.lookup {
 				t.Errorf("decision %+v", d)
 			}
 			if c.k == nil {

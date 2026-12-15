@@ -137,8 +137,9 @@ type Info struct {
 	PCID         string   `json:"pc_id,omitempty"`
 	Source       string   `json:"id_source,omitempty"`
 	SourceError  string   `json:"id_source_error,omitempty"`
-	HWPending    bool     `json:"hw_pending,omitempty"` // the hardware store is empty and waits for persist
+	HWPending    bool     `json:"hw_pending,omitempty"` // the hardware store is empty, or holds another board's EFI record, and waits for persist
 	PCIDMismatch bool     `json:"pc_id_mismatch,omitempty"`
+	PCIDLookup   bool     `json:"pc_id_lookup,omitempty"` // pc_id is HMAC(K) until Castmill's host lookup settles it
 	Dev          bool     `json:"dev,omitempty"`
 	PairAsNew    bool     `json:"pair_as_new,omitempty"`
 	Outputs      []Output `json:"outputs"`
@@ -178,6 +179,9 @@ type SignArgs struct {
 	Nonce   string `json:"nonce"`
 	Port    string `json:"port"`
 	KID     string `json:"kid,omitempty"`
+	// HostKID picks the host key that signs a register: one of the host's
+	// derivations (only v1 in this release; empty means v1).
+	HostKID string `json:"host_kid,omitempty"`
 }
 
 // PersistResult is the answer to "persist".
@@ -228,7 +232,7 @@ func (s *Service) Handle(method string, args json.RawMessage) (any, error) {
 			return nil, err
 		}
 		return PersistResult{Written: append([]string{}, w...), Reason: reason}, nil
-	case "rotate", "enroll":
+	case "rotate", "enroll", "adopt":
 		return nil, errors.New("not supported by this release")
 	}
 	return nil, fmt.Errorf("unknown method %q", method)
@@ -237,7 +241,7 @@ func (s *Service) Handle(method string, args json.RawMessage) (any, error) {
 // Info describes the identity and the outputs.
 func (s *Service) Info() Info {
 	s.mu.Lock()
-	in := Info{Source: s.source, SourceError: s.sourceErr, HWPending: s.hwPending, Dev: s.Cfg.Dev}
+	in := Info{Source: s.source, SourceError: s.sourceErr, HWPending: s.hwPending, PCIDLookup: s.lookup, Dev: s.Cfg.Dev}
 	if s.rec != nil {
 		in.PCID = s.rec.PCID
 	}
@@ -352,8 +356,18 @@ func (s *Service) Sign(a SignArgs) (Signature, error) {
 	if !ok {
 		return Signature{}, fmt.Errorf("subject %q isn't this output's", a.Subject)
 	}
-	out, host := ds[0], ds[1]
-	if a.KID != "" && a.KID != out.kid {
+	// pick finds a key of scope by kid, among every derivation; an empty
+	// kid is the first (v1, the only one in this release).
+	pick := func(scope, kid string) (derived, bool) {
+		for _, d := range ds {
+			if d.label.Scope == scope && (kid == "" || d.kid == kid) {
+				return d, true
+			}
+		}
+		return derived{}, false
+	}
+	out, ok := pick("output", a.KID)
+	if !ok {
 		return Signature{}, fmt.Errorf("kid %q isn't a key of this output", a.KID)
 	}
 	sign := func(d derived, purpose, extra string) (Signature, error) {
@@ -369,6 +383,10 @@ func (s *Service) Sign(a SignArgs) (Signature, error) {
 		return Signature{}, err
 	}
 	if a.Purpose == "register" {
+		host, ok := pick("host", a.HostKID)
+		if !ok {
+			return Signature{}, fmt.Errorf("host_kid %q isn't a key of this host", a.HostKID)
+		}
 		h, err := sign(host, "host", out.kid)
 		if err != nil {
 			return Signature{}, err

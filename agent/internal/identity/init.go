@@ -70,8 +70,12 @@ type Decision struct {
 	SourceErr string
 	// RewriteDisk: save Rec as the disk copy.
 	RewriteDisk bool
-	// HWPending: the hardware store is empty and could take Rec.
+	// HWPending: the hardware store could take Rec: it is empty, or (the
+	// clone tripwire) holds another board's record, which persist replaces.
 	HWPending bool
+	// Lookup: a Pi root from OTP with no disk copy or legacy ID; pc_id is
+	// HMAC(K) until Castmill's host lookup settles it.
+	Lookup bool
 	// Retry: a store couldn't be read; try again later.
 	Retry bool
 }
@@ -101,33 +105,38 @@ func Decide(in Inputs) Decision {
 		if diskOK && disk.Rec.OTP != nil && disk.Rec.OTP.State == OTPDamaged && disk.Rec.OTP.RowsSHA256 == hw.RowsSHA {
 			return Decision{Rec: disk.Rec, Source: SourceOTPDamaged}
 		}
-		// Rows that differ from this board's disk copy were written by
-		// something else: the firmware mailbox (/dev/vcio) can burn rows
-		// without the service. Adopting them would hand the device a root
-		// someone else may know, and lose the old one. Keep the disk copy;
-		// rows are adopted only when there is no disk copy (a reinstall, or
-		// an integrator's device key).
+		// Rows that differ from this board's disk copy hold another secret:
+		// a write that was interrupted before the disk copy was saved (rows
+		// partly burnt), or one by something else (the firmware mailbox,
+		// /dev/vcio, can burn rows without the service). Adopting them would
+		// hand the device a root someone else may know, or a broken one, and
+		// lose the old one. Keep the disk copy; rows are adopted only when
+		// there is no disk copy (a reinstall, or an integrator's device key).
 		if diskOK && !OtherBoard(disk.Rec.FP, in.Board) && !bytes.Equal(disk.Rec.S, hw.Secret) {
 			src := SourceData
 			if disk.Rec.OTP != nil && disk.Rec.OTP.State == OTPDamaged {
 				src = SourceOTPDamaged
 			}
-			return Decision{Rec: disk.Rec, Source: src, SourceErr: "OTP rows changed outside the service"}
+			return Decision{Rec: disk.Rec, Source: src, SourceErr: "OTP rows differ from the disk copy's secret (an interrupted write, or written outside the service)"}
 		}
 		k := RootFromSecret(hw.Secret)
-		pc := PCID(k)
+		pc, lookup := PCID(k), false
 		switch {
 		case diskOK && bytes.Equal(disk.Rec.K, k):
 			pc = disk.Rec.PCID
 		case disk.State == stAbsent && in.Legacy != "":
 			pc = in.Legacy
+		default:
+			lookup = true
 		}
 		r := NewRecord(k, hw.Secret, pc, in.Board)
 		if diskOK && bytes.Equal(disk.Rec.K, k) {
 			r.FP = disk.Rec.FP
 		}
 		r.OTP = &OTPState{State: OTPOK, RowsSHA256: hw.RowsSHA}
-		return Decision{Rec: &r, Source: SourceOTP, RewriteDisk: rewritable(disk, r)}
+		// An unsettled pc_id isn't saved: the next boot asks again, and
+		// adopt writes the disk copy once Castmill's lookup settled it.
+		return Decision{Rec: &r, Source: SourceOTP, RewriteDisk: !lookup && rewritable(disk, r), Lookup: lookup}
 	}
 
 	if !in.OTP && hw.State == stValid {
@@ -135,12 +144,13 @@ func Decide(in Inputs) Decision {
 			return Decision{Rec: hw.Rec, Source: SourceEFI, RewriteDisk: rewritable(disk, *hw.Rec)}
 		}
 		// Clone tripwire: the variable was made on another board (NVRAM
-		// copied from a "golden" unit). Ignored; the disk copy decides.
+		// copied from a "golden" unit). Ignored; the disk copy decides, and
+		// the variable is replaced by this root once persist allows it.
 		d := decideDisk(in, true)
 		if d.Rec != nil && d.Source == SourceData && d.RewriteDisk {
 			d.Source = SourceEFIRecreated
 		}
-		d.HWPending = false
+		d.HWPending = d.Rec != nil
 		return d
 	}
 

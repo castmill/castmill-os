@@ -73,7 +73,7 @@ func TestServerInfoAndKeys(t *testing.T) {
 	if err := c.Call(t.Context(), "keys", map[string]string{"port": "HDMI-A-9"}, &keys); err == nil {
 		t.Fatal("keys of an unknown port")
 	}
-	for _, m := range []string{"rotate", "enroll"} {
+	for _, m := range []string{"rotate", "enroll", "adopt"} {
 		if err := c.Call(t.Context(), m, nil, nil); err == nil || !strings.Contains(err.Error(), "not supported") {
 			t.Errorf("%s: %v", m, err)
 		}
@@ -124,6 +124,12 @@ func TestServerSign(t *testing.T) {
 		t.Fatal("no host signature")
 	}
 	verify(t, *sig.Host, Fields{Purpose: "host", Subject: hwID, Nonce: nonce, Extra: sig.KID})
+	// The host key named by its kid.
+	var named Signature
+	if err := c.Call(t.Context(), "sign", SignArgs{Purpose: "register", Subject: hwID, Nonce: nonce, Port: "Virtual-1",
+		HostKID: sig.Host.KID}, &named); err != nil || named.Host == nil || named.Host.KID != sig.Host.KID {
+		t.Fatalf("host_kid: %+v %v", named, err)
+	}
 	var login Signature
 	if err := c.Call(t.Context(), "sign", SignArgs{Purpose: "login", Subject: hwID, Nonce: nonce, Port: "Virtual-1", KID: sig.KID}, &login); err != nil || login.Host != nil {
 		t.Fatal(err)
@@ -147,6 +153,8 @@ func TestServerSign(t *testing.T) {
 		"padded nonce":     {Purpose: "login", Subject: hwID, Nonce: nonce + "=", Port: "Virtual-1"},
 		"short nonce":      {Purpose: "login", Subject: hwID, Nonce: b64(seq(7)[:16]), Port: "Virtual-1"},
 		"unknown kid":      {Purpose: "login", Subject: hwID, Nonce: nonce, Port: "Virtual-1", KID: "AAAA"},
+		"unknown host kid": {Purpose: "register", Subject: hwID, Nonce: nonce, Port: "Virtual-1", HostKID: "AAAA"},
+		"output as host":   {Purpose: "register", Subject: hwID, Nonce: nonce, Port: "Virtual-1", HostKID: sig.KID},
 		"unknown port":     {Purpose: "login", Subject: hwID, Nonce: nonce, Port: "DP-1"},
 	} {
 		if err := c.Call(t.Context(), "sign", a, nil); err == nil {

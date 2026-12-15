@@ -62,8 +62,9 @@ func (s *Service) committed() (bool, string) {
 
 // Persist writes the root to the hardware store if everything allows it:
 // Castmill's gates, a production image, a committed slot, and a store that
-// is empty or already holds this root. It returns the stores written and,
-// if none was, why. The OTP rows are written at most once.
+// is empty, already holds this root, or (EFI only) holds a record made on
+// another board, which the clone tripwire ignored. It returns the stores
+// written and, if none was, why. The OTP rows are written at most once.
 func (s *Service) Persist(g Gates) (written []string, reason string, err error) {
 	switch {
 	case !g.Persist:
@@ -88,6 +89,7 @@ func (s *Service) Persist(g Gates) (written []string, reason string, err error) 
 
 func (s *Service) persistEFI() ([]string, string, error) {
 	b, err := s.efi.Read()
+	foreign := false // the variable holds another board's record
 	switch {
 	case errors.Is(err, ErrNoStore):
 		return nil, "no EFI variables on this device", nil
@@ -97,7 +99,12 @@ func (s *Service) persistEFI() ([]string, string, error) {
 			return nil, "the EFI variable holds a record this release can't use: " + perr.Error(), nil
 		}
 		if !bytes.Equal(r.K, s.rec.K) {
-			return nil, "the EFI variable holds another root", nil
+			// Only a record from another board (NVRAM copied from a
+			// "golden" unit) is replaced; this board's is never lost.
+			if !OtherBoard(r.FP, ReadFingerprint(s.Cfg.SysRoot, false)) {
+				return nil, "the EFI variable holds another root", nil
+			}
+			foreign = true
 		}
 		if bytes.Equal(b, s.rec.MarshalEFI()) {
 			s.source, s.hwPending = SourceEFI, false
@@ -110,7 +117,11 @@ func (s *Service) persistEFI() ([]string, string, error) {
 		return nil, "", err
 	}
 	s.source, s.hwPending = SourceEFI, false
-	s.Log.Info("root written to the EFI variable", "variable", s.efi.Name)
+	if foreign {
+		s.Log.Info("foreign EFI record replaced", "variable", s.efi.Name)
+	} else {
+		s.Log.Info("root written to the EFI variable", "variable", s.efi.Name)
+	}
 	return []string{"efi"}, "", nil
 }
 
