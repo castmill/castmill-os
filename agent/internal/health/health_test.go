@@ -837,3 +837,21 @@ func TestTrialCommitReleasesALeftoverHold(t *testing.T) {
 		t.Fatal("updates still held after the commit")
 	}
 }
+
+func TestOnTrial(t *testing.T) {
+	for _, c := range []struct {
+		state, target, booted string
+		want                  bool
+	}{
+		{api.UpdateActivating, "B", "B", true},
+		{api.UpdateInstalled, "B", "B", true},
+		{api.UpdateActivating, "B", "A", false},
+		{api.UpdateRunning, "B", "B", false},
+		{api.UpdateIdle, "", "A", false},
+		{api.UpdateRolledBack, "B", "A", false},
+	} {
+		if got := OnTrial(state.Update{State: c.state, TargetSlot: c.target}, c.booted); got != c.want {
+			t.Errorf("%+v: %v", c, got)
+		}
+	}
+}

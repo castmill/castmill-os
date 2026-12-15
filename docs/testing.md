@@ -63,6 +63,7 @@ A mark means the check applies to that target, not that it has passed. What has 
 | Power cut during boot: the device comes back | ✓ | ✓ | ✓ |
 | Firewall (production images since 0.6.0): content from the web plays; a server on the local network, or on a port other than 80 and 443, is refused ([network requirements](operate/network.md)) | – | ✓ | ✓ |
 | Update and rollback ([development guide](development.md#test-an-update-and-a-rollback)) | ✓ | ✓ | – |
+| Device identity ([ADR-0016](adr/0016-persistent-device-identity.md)): `scripts/test-identity-image.sh` passes, run as root on the device (`ssh -p 2222 root@localhost sh -s < scripts/test-identity-image.sh` on the VM) | ✓ | ✓ | ✓ |
 | Dashboard: an OS update with its progress on the device page* ([Updates](operate/updates.md)) | ✓ | ✓ | – |
 | Dashboard: the PC's outputs in the Screens tab; a video wall created from it* | ✓ | ✓ | – |
 

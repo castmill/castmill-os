@@ -1,0 +1,53 @@
+[Unit]
+Description=Castmill OS device identity
+Documentation=https://github.com/castmill/castmill-os/blob/main/docs/adr/0016-persistent-device-identity.md
+# Holds the device's identity root and signs for the agent over
+# /run/castmill-identity/socket. It mounts efivarfs in its own mount
+# namespace; castmill-efivars-off.service removed it for everything else.
+After=castmill-efivars-off.service castmill-data-layout.service castmill-provision.service
+Before=castmill-agent.service
+RequiresMountsFor=/data
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/castmill-agent identity
+Restart=always
+RestartSec=5
+RuntimeDirectory=castmill-identity
+RuntimeDirectoryMode=0755
+UMask=0077
+
+# Least privilege (SEC-010). CAP_SYS_ADMIN: mount efivarfs in its own
+# namespace; CAP_LINUX_IMMUTABLE: clear and set the flag efivarfs puts on
+# variables; CAP_CHOWN: give the socket to group castmill-id.
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_LINUX_IMMUTABLE CAP_CHOWN
+NoNewPrivileges=yes
+PrivateMounts=yes
+ProtectSystem=strict
+ReadWritePaths=/data/castmill/identity
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+# Not PrivateNetwork: with it, systemd gives the service a sysfs of its own
+# network namespace, which has only lo, and the board fingerprint would
+# never have the NIC's MAC. No network all the same: AF_UNIX only, and no
+# IP traffic.
+IPAddressDeny=any
+# Not ProtectKernelTunables: it makes /sys read-only, and the Pi's OTP is
+# written through /sys (a later release).
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service @mount
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

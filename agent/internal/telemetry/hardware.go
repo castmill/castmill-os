@@ -17,6 +17,19 @@ type Hardware struct {
 	// Host tells the outputs of one PC apart from other PCs: each output is
 	// its own Castmill device. E.g. "2 of 4 outputs connected, castmill-os-1a2b3c4d".
 	Host string `json:"host,omitempty"`
+	// The identity root's source and the outputs' ports (ADR-0016). The
+	// kiosk shell doesn't pass them on to Castmill yet: its servers reject
+	// device info with keys they don't know.
+	IDSource      string     `json:"id_source,omitempty"`
+	IDSourceError string     `json:"id_source_error,omitempty"`
+	Outputs       []OutputID `json:"outputs,omitempty"`
+}
+
+// OutputID is the physical port and the display of one output.
+type OutputID struct {
+	Connector string `json:"connector"`
+	PortKey   string `json:"port_key,omitempty"`
+	EDID      string `json:"edid,omitempty"`
 }
 
 // ReadHardware describes the CPU and memory of the system at root.

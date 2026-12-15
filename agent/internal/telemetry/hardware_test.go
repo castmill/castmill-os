@@ -3,6 +3,7 @@ package telemetry
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -50,12 +51,12 @@ func TestReadHardware(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := ReadHardware(writeProc(t, tt.cpuinfo, tt.meminfo)); got != tt.want {
+			if got := ReadHardware(writeProc(t, tt.cpuinfo, tt.meminfo)); !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("got %+v, want %+v", got, tt.want)
 			}
 		})
 	}
-	if got := ReadHardware(t.TempDir()); got != (Hardware{}) {
+	if got := ReadHardware(t.TempDir()); !reflect.DeepEqual(got, Hardware{}) {
 		t.Errorf("no /proc: %+v", got)
 	}
 }
