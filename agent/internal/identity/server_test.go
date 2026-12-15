@@ -59,14 +59,14 @@ func TestServerInfoAndKeys(t *testing.T) {
 	}
 	s.Init(t.Context())
 	if err := c.Call(t.Context(), "info", nil, &info); err != nil || info.PCID == "" || info.Source != SourceData ||
-		info.Outputs[0].PortKey != "Virtual-1" || !info.Outputs[0].Connected {
+		info.Outputs[0].PortKey != "Virtual-1@7-virtio0" || !info.Outputs[0].Connected {
 		t.Fatalf("%+v %v", info, err)
 	}
 	var keys Keys
 	if err := c.Call(t.Context(), "keys", map[string]string{"port": "Virtual-2"}, &keys); err != nil {
 		t.Fatal(err)
 	}
-	if keys.PortKey != "Virtual-2" || len(keys.Keys) != 2 || keys.Keys[0].Scope != "output" || keys.Keys[1].Scope != "host" ||
+	if keys.PortKey != "Virtual-2@7-virtio0" || len(keys.Keys) != 2 || keys.Keys[0].Scope != "output" || keys.Keys[1].Scope != "host" ||
 		keys.Keys[0].Storage != "os_root" || keys.Keys[0].Alg != -19 || keys.Keys[0].MinRelease == "" {
 		t.Fatalf("%+v", keys)
 	}

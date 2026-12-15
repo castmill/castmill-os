@@ -56,7 +56,7 @@ fail() { echo "FAIL: $*"; [ -f "$T/calls" ] && cat "$T/calls"; exit 1; }
 # setup TYPE: a data partition vda4 of a disk that it fills (nothing to
 # grow), holding a file system of TYPE (empty: none).
 setup() {
-    rm -rf "$R" "$T/fs" "$T/calls" "$T/dev" "$T/by-partuuid"
+    rm -rf "$R" "$T/fs" "$T/calls" "${T:?}/dev" "$T/by-partuuid"
     mkdir -p "$R/boot" "$R/run" "$R/sys/devices/vda/vda4" "$R/sys/class/block" "$T/fs" "$T/dev"
     : > "$T/dev/vda4"
     ln -s "$T/dev/vda4" "$T/by-partuuid"

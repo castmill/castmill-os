@@ -76,14 +76,16 @@ if [ "${idpid:-0}" = 0 ]; then
     fail "castmill-identity.service isn't running"
 else
     check "castmill-identity.service sees the network interfaces" \
-        [ "$(ls "/proc/$idpid/root/sys/class/net" | tr '\n' ' ')" = "$(ls /sys/class/net | tr '\n' ' ')" ]
+        [ "$(find "/proc/$idpid/root/sys/class/net" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort)" = "$(find /sys/class/net -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort)" ]
 fi
 # onboard_nic: a wired, non-USB interface with a burnt-in MAC that isn't
 # QEMU's default (fingerprint.go, nicMAC).
 onboard_nic() {
     for n in /sys/class/net/*; do
-        [ "$(cat "$n/type")" = 1 ] && [ "$(cat "$n/addr_assign_type" 2>/dev/null)" = 0 ] || continue
-        [ -e "$n/device" ] && ! readlink -f "$n/device" | grep -q /usb || continue
+        [ "$(cat "$n/type")" = 1 ] || continue
+        [ "$(cat "$n/addr_assign_type" 2>/dev/null)" = 0 ] || continue
+        [ -e "$n/device" ] || continue
+        if readlink -f "$n/device" | grep -q /usb; then continue; fi
         [ -e "$n/wireless" ] || [ -e "$n/phy80211" ] && continue
         case $(cat "$n/address") in 52:54:00:12:34:56 | 00:00:00:00:00:00) continue ;; esac
         echo "${n##*/}"

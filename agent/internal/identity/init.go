@@ -78,6 +78,8 @@ type Decision struct {
 	Lookup bool
 	// Retry: a store couldn't be read; try again later.
 	Retry bool
+	// Fresh: Rec has not yet been saved in any store.
+	Fresh bool
 }
 
 // Decide picks the root (ADR-0016 decision 1, "identity init"). It never
@@ -186,16 +188,12 @@ func decideDisk(in Inputs, tripped bool) Decision {
 		// The disk moved here from another board: a fresh root, and the
 		// legacy machine ID on it is the other board's.
 		return fresh(in, false, pending)
-	case stNewer, stError:
+	case stInvalid, stNewer, stError:
 		msg := disk.Err.Error()
 		return Decision{SourceErr: "disk copy: " + msg, Retry: disk.State == stError}
 	}
-	// No disk copy, or one that can't be used.
-	d := fresh(in, disk.State == stAbsent, pending)
-	if disk.State == stInvalid {
-		d.SourceErr = "disk copy replaced: " + disk.Err.Error()
-	}
-	return d
+	// No disk copy.
+	return fresh(in, disk.State == stAbsent, pending)
 }
 
 func fresh(in Inputs, adoptLegacy, pending bool) Decision {
@@ -208,7 +206,7 @@ func fresh(in Inputs, adoptLegacy, pending bool) Decision {
 		pc = in.Legacy
 	}
 	r := NewRecord(k, s, pc, in.Board)
-	return Decision{Rec: &r, Source: SourceData, RewriteDisk: true, HWPending: pending}
+	return Decision{Rec: &r, Source: SourceData, RewriteDisk: true, HWPending: pending, Fresh: true}
 }
 
 // rewritable: the disk copy should be replaced by r. A copy from a newer

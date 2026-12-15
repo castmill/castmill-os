@@ -80,8 +80,14 @@ func TestDecideEFI(t *testing.T) {
 			legacy: legacyID, fresh: true, source: SourceData, rewrite: true, pending: true},
 		{name: "absent, nothing: legacy ID adopted", hw: HWRead{State: stAbsent, Err: ErrAbsent}, disk: DiskRead{State: stAbsent},
 			legacy: legacyID, fresh: true, source: SourceData, rewrite: true, pending: true, pcid: legacyID},
-		{name: "absent, invalid disk copy: no adoption", hw: HWRead{State: stAbsent, Err: ErrAbsent}, disk: DiskRead{State: stInvalid, Err: ErrInvalid},
-			legacy: legacyID, fresh: true, source: SourceData, rewrite: true, pending: true, sourceErr: true},
+		{name: "absent, invalid disk copy kept", hw: HWRead{State: stAbsent, Err: ErrAbsent}, disk: DiskRead{State: stInvalid, Err: ErrInvalid},
+			legacy: legacyID, sourceErr: true},
+		{name: "no EFI, invalid disk copy kept", hw: HWRead{State: stNone}, disk: DiskRead{State: stInvalid, Err: ErrInvalid},
+			sourceErr: true},
+		{name: "clone tripwire, invalid disk copy kept", hw: HWRead{State: stValid, Rec: rec(seq(9), another)}, disk: DiskRead{State: stInvalid, Err: ErrInvalid},
+			sourceErr: true},
+		{name: "valid variable replaces invalid disk copy", hw: HWRead{State: stValid, Rec: efiRec}, disk: DiskRead{State: stInvalid, Err: ErrInvalid},
+			k: seq(1), source: SourceEFI, rewrite: true},
 		{name: "absent, newer disk copy", hw: HWRead{State: stAbsent, Err: ErrAbsent}, disk: DiskRead{State: stNewer, Err: ErrNewerRecord},
 			sourceErr: true},
 		{name: "absent, disk unreadable", hw: HWRead{State: stAbsent, Err: ErrAbsent}, disk: DiskRead{State: stError, Err: ioErr},
@@ -193,6 +199,10 @@ func TestDecideOTP(t *testing.T) {
 			k: RootFromSecret(s2), source: SourceOTPDamaged},
 		{name: "zero rows, disk copy without a secret", hw: HWRead{State: stAbsent, Err: ErrAbsent}, disk: DiskRead{State: stValid, Rec: rec(seq(1), board)},
 			k: seq(1), source: SourceData},
+		{name: "zero rows, invalid disk copy kept", hw: HWRead{State: stAbsent, Err: ErrAbsent}, disk: DiskRead{State: stInvalid, Err: ErrInvalid},
+			sourceErr: true},
+		{name: "OTP disabled, invalid disk copy kept", hw: HWRead{State: stNone}, disk: DiskRead{State: stInvalid, Err: ErrInvalid},
+			sourceErr: true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -302,6 +312,71 @@ func TestServiceEFIUnreadable(t *testing.T) {
 	}
 	if _, err := s.Keys("Virtual-1"); err == nil {
 		t.Fatal("keys without an identity")
+	}
+}
+
+func TestServiceInvalidDiskKept(t *testing.T) {
+	for _, cfg := range []Config{
+		{Machine: "genericx86-64"},
+		{Machine: "raspberrypi5", PiOTP: "off"},
+	} {
+		t.Run(cfg.Machine, func(t *testing.T) {
+			s, _ := testService(t, cfg)
+			path := filepath.Join(s.Cfg.DataDir, DiskProd)
+			write(t, path, "invalid root")
+			if s.initOnce() {
+				t.Fatal("invalid disk copy should not be retried as an I/O error")
+			}
+			if info := s.Info(); info.PCID != "" || info.SourceError == "" {
+				t.Fatalf("unexpected identity: %+v", info)
+			}
+			b, err := os.ReadFile(path)
+			if err != nil || string(b) != "invalid root" {
+				t.Fatalf("disk copy changed: %q, %v", b, err)
+			}
+		})
+	}
+}
+
+func TestServiceFreshRootNotExposedUntilSaved(t *testing.T) {
+	s, _ := testService(t, Config{Machine: "genericx86-64"})
+	path := filepath.Join(s.Cfg.DataDir, DiskProd)
+	oldOpen := openFile
+	openFile = func(name string, flag int, perm os.FileMode) (*os.File, error) {
+		f, err := oldOpen(name, flag, perm)
+		if name == path && errors.Is(err, os.ErrNotExist) {
+			// Simulate a competing directory appearing after the read.
+			if e := os.MkdirAll(path, 0o700); e != nil {
+				t.Fatal(e)
+			}
+		}
+		return f, err
+	}
+	t.Cleanup(func() { openFile = oldOpen })
+
+	if !s.initOnce() {
+		t.Fatal("disk save failure must be retried")
+	}
+	if info := s.Info(); info.PCID != "" || info.SourceError == "" || info.HWPending {
+		t.Fatalf("unsaved root exposed: %+v", info)
+	}
+	if _, err := s.Keys("Virtual-1"); err == nil {
+		t.Fatal("keys exposed before the root was saved")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	openFile = oldOpen
+	if s.initOnce() {
+		t.Fatal("successful save should not need a retry")
+	}
+	info := s.Info()
+	if info.PCID == "" || info.SourceError != "" {
+		t.Fatalf("saved root not available: %+v", info)
+	}
+	r, err := ReadDisk(s.Cfg.DataDir, DiskProd)
+	if err != nil || r.PCID != info.PCID || !r.Same(*s.rec) {
+		t.Fatalf("saved root differs from identity: %+v, %v", r, err)
 	}
 }
 

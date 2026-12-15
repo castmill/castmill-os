@@ -247,8 +247,12 @@ func (s *Service) initOnce() bool {
 				msg = d.SourceErr + "; " + msg
 			}
 			d.SourceErr = msg
-			// A fresh root that is nowhere but in memory would be lost.
-			d.Retry = d.Retry || (d.Source == SourceData || d.Source == SourceEFIRecreated)
+			// Don't expose a fresh root that could be lost on restart or
+			// replaced by a retry before it has been saved anywhere.
+			if d.Fresh {
+				d.Rec, d.Source, d.HWPending, d.Lookup = nil, "", false, false
+				d.Retry = true
+			}
 		}
 	}
 	if d.Rec == nil && s.rec != nil {

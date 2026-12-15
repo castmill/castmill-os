@@ -38,6 +38,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -282,6 +283,39 @@ func provisionPaths(cfg *config.Agent, sources []string) provision.Paths {
 	}
 }
 
+// identitySettings reads the live provisioning settings without treating an
+// unreadable file as an absent opt-out.
+func identitySettings(cfg *config.Agent, log *slog.Logger) (string, string) {
+	prov := &config.Provisioning{}
+	b, err := identity.ReadSmallFile(cfg.ProvisioningPath())
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", config.BackendURL(cfg, prov)
+	}
+	if err == nil {
+		err = json.Unmarshal(b, prov)
+		if err == nil {
+			var fields map[string]json.RawMessage
+			err = json.Unmarshal(b, &fields)
+			if err == nil {
+				if fields == nil {
+					err = errors.New("invalid provisioning object")
+				}
+				for key, value := range fields {
+					if strings.EqualFold(key, "identity_pi_otp") && bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+						err = errors.New("invalid identity_pi_otp")
+						break
+					}
+				}
+			}
+		}
+	}
+	if err != nil {
+		log.Warn("provisioning file unreadable", "err", err)
+		return "off", config.BackendURL(cfg, nil)
+	}
+	return prov.IdentityPiOTP, config.BackendURL(cfg, prov)
+}
+
 // runIdentity is castmill-identity.service: it decides the device's
 // identity root and answers the agent on identity.DefaultSocket. It runs in
 // its own mount namespace (PrivateMounts=yes) and mounts efivarfs there:
@@ -289,20 +323,10 @@ func provisionPaths(cfg *config.Agent, sources []string) provision.Paths {
 func runIdentity(ctx context.Context, cfg *config.Agent, log *slog.Logger) error {
 	// pi_otp and the Castmill URL as provisioning.json has them now: a USB
 	// stick can change them while the service runs. The agent owns the
-	// file, so it is read with ReadSmallFile; anything unreadable counts
-	// as no file (pi_otp then is "auto", and OTP writes still need
-	// Castmill's otp_allowed).
+	// file, so it is read with ReadSmallFile. An absent file defaults to
+	// auto; an unreadable or malformed file leaves OTP off.
 	settings := func() (string, string) {
-		prov := &config.Provisioning{}
-		b, err := identity.ReadSmallFile(cfg.ProvisioningPath())
-		if err == nil {
-			err = json.Unmarshal(b, prov)
-		}
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			log.Warn("provisioning file unreadable", "err", err)
-			prov = &config.Provisioning{}
-		}
-		return prov.IdentityPiOTP, config.BackendURL(cfg, prov)
+		return identitySettings(cfg, log)
 	}
 	svc := identity.New(identity.Config{SysRoot: "/", DataDir: cfg.IdentityDir(), StateDir: cfg.StateDir(),
 		Dev: cfg.Device.DevImage, Machine: cfg.Device.Machine, Settings: settings}, log)

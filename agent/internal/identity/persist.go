@@ -138,7 +138,11 @@ func (s *Service) persistOTP(g Gates) ([]string, string, error) {
 		return nil, "the root has no OTP secret", nil
 	}
 	if s.otp == nil {
-		return nil, "", errors.New("no OTP device")
+		p, err := s.findOTP(s.Cfg.SysRoot)
+		if err != nil {
+			return nil, "", err
+		}
+		s.otp = &OTPStore{Path: p}
 	}
 	cur, sha, err := s.otp.Read()
 	switch {

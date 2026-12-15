@@ -59,12 +59,12 @@ func cardNum(card string) int {
 //
 //   - i915 and xe: the connector type and DDI, "DP-DDI-B", "HDMI-A-DDI-B";
 //   - other drivers: the connector name, "HDMI-A-1";
-//   - on a card that isn't the primary one, with the driver first,
-//     "udl-DVI-I-1". The primary card has boot_vga, or else is chosen by
-//     primaryCard, never by card number;
-//   - keys that two outputs share get the card's bus ID appended,
-//     "udl-DVI-I-1@1-1.2:1.0", and outputs whose keys are still shared
-//     get none.
+//   - every key adds a length-delimited encoding of the card's sysfs device
+//     path, e.g. "DP-DDI-B@10-pci0000:00.12-0000:00:02.0";
+//   - keys do not change merely because another card changes primary or
+//     duplicate status; path changes can change keys, and invalid or overlong
+//     keys are omitted.
+//   - outputs whose keys are still shared get none.
 //
 // DP-MST outputs keep their connector name: their PATH is a KMS property,
 // which sysfs doesn't show.
@@ -119,24 +119,18 @@ func Ports(sysRoot string) []Output {
 		if o.Driver == "i915" || o.Driver == "xe" {
 			key = intelPort(o.Connector, readTrim(filepath.Join(drm, o.Card+"-"+o.Connector, "ddc/name")))
 		}
-		if o.Card != primary {
-			key = o.Driver + "-" + key
+		cardID := stableCardID(sysRoot, devPath[o.Card])
+		if cardID == "" {
+			// Without a stable device path, a key could change when another
+			// card appears or disappears, so this output has no key.
+			o.PortKey = ""
+			continue
 		}
-		o.PortKey = key
-	}
-	count := map[string]int{}
-	for _, o := range outs {
-		count[o.PortKey]++
-	}
-	for i := range outs {
-		o := &outs[i]
-		if count[o.PortKey] > 1 && devPath[o.Card] != "" {
-			o.PortKey += "@" + filepath.Base(devPath[o.Card])
-		}
+		o.PortKey = key + "@" + cardID
 	}
 	// Two outputs must never share keys: a key still shared (two outputs
 	// of one card, say) gives those outputs none.
-	count = map[string]int{}
+	count := map[string]int{}
 	for _, o := range outs {
 		count[o.PortKey]++
 	}
@@ -160,11 +154,33 @@ func Ports(sysRoot string) []Output {
 	return outs
 }
 
-// primaryCard is the primary card when none has boot_vga (Raspberry Pi,
-// other ARM boards, some VMs), chosen without the card numbers, which
-// follow probe order: the only card that isn't on USB, or else vc4's (the
-// Pi's HDMI outputs, not a DSI or DPI display's RP1 card). Otherwise there
-// is none, and every key starts with its driver.
+// stableCardID encodes the sysfs device path independently of DRM cardN
+// enumeration and of which other cards are currently present.
+func stableCardID(sysRoot, devicePath string) string {
+	if devicePath == "" {
+		return ""
+	}
+	devices := filepath.Join(sysRoot, "sys/devices")
+	rel, err := filepath.Rel(devices, devicePath)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return ""
+	}
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	var id strings.Builder
+	for _, part := range parts {
+		id.WriteString(strconv.Itoa(len(part)))
+		id.WriteByte('-')
+		id.WriteString(part)
+		id.WriteByte('.')
+	}
+	return strings.TrimSuffix(id.String(), ".")
+}
+
+// primaryCard picks the card used first when listing outputs, when no card
+// has boot_vga (Raspberry Pi, other ARM boards, some VMs). It does not affect
+// port keys. Card numbers follow probe order: prefer the only card that isn't
+// on USB, or else vc4's (the Pi's HDMI outputs, not a DSI or DPI display's
+// RP1 card). Otherwise there is no primary card.
 func primaryCard(names []string, driver, devPath map[string]string) string {
 	var notUSB []string
 	for _, c := range names {
