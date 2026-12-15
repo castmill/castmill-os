@@ -7,40 +7,59 @@
 #      keeping the device identity when possible                -> spec 05, layer 8
 #   4. grow the filesystem
 #
+# When this boot makes /data new, $TMP/created says why: "fresh" (an empty
+# data partition: the first boot after an installation), "reset-boot" (the
+# factory-reset flag on the boot partition), "reset-agent" (the flag
+# castmill-agent leaves on /data) or "recreated" (damaged beyond repair).
+# castmill-agent provision honours [identity] pair_as_new only after
+# "fresh" or "reset-boot" (ADR-0016).
+#
 # Runs as root before data.mount. Never touches the rootfs slots.
 set -u
 
-DEV="/dev/disk/by-partuuid/@UUID_DATA@"
-TMP=/run/castmill-data-setup
+# R: an alternative file system root, for scripts/test-data-setup.sh.
+R=${CASTMILL_DATA_SETUP_ROOT:-}
+DEV=${CASTMILL_DATA_SETUP_DEV:-/dev/disk/by-partuuid/@UUID_DATA@}
+TMP=$R/run/castmill-data-setup
 log() { echo "castmill-data-setup: $*"; }
+# The tests' partition is a plain file.
+is_dev() { [ -b "$1" ] || { [ -n "$R" ] && [ -e "$1" ]; }; }
 
-for _ in $(seq 1 50); do [ -b "$DEV" ] && break; sleep 0.1; done
-[ -b "$DEV" ] || { log "data partition $DEV not found"; exit 1; }
+for _ in $(seq 1 50); do is_dev "$DEV" && break; sleep 0.1; done
+is_dev "$DEV" || { log "data partition $DEV not found"; exit 1; }
 
 REAL="$(readlink -f "$DEV")"
 NAME="$(basename "$REAL")"
-PARTN="$(cat "/sys/class/block/$NAME/partition")"
-DISK="/dev/$(basename "$(readlink -f "/sys/class/block/$NAME/..")")"
+PARTN="$(cat "$R/sys/class/block/$NAME/partition")"
+DISK="/dev/$(basename "$(readlink -f "$R/sys/class/block/$NAME/..")")"
 mkdir -p "$TMP"
+rm -f "$TMP/created"
 
 reset=0
-if [ -e /boot/factory-reset ]; then
+if [ -e "$R/boot/factory-reset" ]; then
     log "factory reset requested on the boot partition"
     reset=1
-    rm -f /boot/factory-reset
+    echo reset-boot > "$TMP/created"
+    rm -f "$R/boot/factory-reset"
 fi
 mkdir -p "$TMP/mnt"
 is_ext4() { blkid -p -s TYPE -o value "$DEV" 2>/dev/null | grep -qx ext4; }
 # "noload": don't replay the journal while just peeking.
 if is_ext4 && mount -o ro,noload "$DEV" "$TMP/mnt" 2>/dev/null; then
-    [ -e "$TMP/mnt/castmill/state/factory-reset" ] && { log "factory reset requested by castmill-agent"; reset=1; }
+    if [ -e "$TMP/mnt/castmill/state/factory-reset" ] && [ "$reset" = 0 ]; then
+        log "factory reset requested by castmill-agent"
+        reset=1
+        echo reset-agent > "$TMP/created"
+    fi
+    # The images' data partition is an empty ext4 file system.
+    [ "$reset" = 0 ] && [ ! -e "$TMP/mnt/castmill" ] && echo fresh > "$TMP/created"
     umount "$TMP/mnt"
 fi
 
 # Grow the partition to the end of the disk (images are smaller than disks).
-size=$(cat "/sys/class/block/$NAME/size")
-start=$(cat "/sys/class/block/$NAME/start")
-disksize=$(cat "/sys/class/block/$(basename "$DISK")/size")
+size=$(cat "$R/sys/class/block/$NAME/size")
+start=$(cat "$R/sys/class/block/$NAME/start")
+disksize=$(cat "$R/sys/class/block/$(basename "$DISK")/size")
 if [ $((start + size)) -lt $((disksize - 2048 - 34)) ]; then
     log "growing partition $PARTN on $DISK"
     sfdisk --relocate gpt-bak-std "$DISK" >/dev/null 2>&1 || true
@@ -62,6 +81,7 @@ if [ "$reset" = 1 ]; then
 fi
 
 if ! is_ext4; then
+    echo fresh > "$TMP/created"
     mkfs
     exit $?
 fi
@@ -73,19 +93,40 @@ if [ $rc -ge 4 ]; then
     e2fsck -y "$DEV"
     rc=$?
     if [ $rc -ge 4 ]; then
-        # Last resort: keep the identity (no re-enrollment needed), wipe the rest.
-        mkdir -p "$TMP/identity"
+        # Last resort: keep the device identity (no new pairing needed), wipe
+        # the rest. The identity is the root's disk copy (castmill/identity,
+        # ADR-0016) and the agent's machine ID (castmill/state/machine-id),
+        # which every output's hardware_id starts with. Only root can read
+        # the copy kept in /run meanwhile.
+        echo recreated > "$TMP/created"
+        umask_was=$(umask)
+        umask 077
+        rm -rf "$TMP/keep"
+        mkdir -p "$TMP/keep/identity"
         if mount -o ro,noload "$DEV" "$TMP/mnt" 2>/dev/null; then
-            cp -a "$TMP/mnt/castmill/identity/." "$TMP/identity/" 2>/dev/null
+            cp -a "$TMP/mnt/castmill/identity/." "$TMP/keep/identity/" 2>/dev/null
+            id="$TMP/mnt/castmill/state/machine-id"
+            # A regular file with an ID, never what a link points at.
+            if [ -f "$id" ] && [ ! -L "$id" ] && grep -qxE '[0-9a-f]{32}' "$id"; then
+                cp -p "$id" "$TMP/keep/machine-id"
+            fi
             umount "$TMP/mnt"
         fi
-        mkfs || exit 1
-        if [ -n "$(ls -A "$TMP/identity" 2>/dev/null)" ]; then
-            mount "$DEV" "$TMP/mnt" && mkdir -p "$TMP/mnt/castmill/identity" &&
-                cp -a "$TMP/identity/." "$TMP/mnt/castmill/identity/" && log "device identity restored"
-            umount "$TMP/mnt" 2>/dev/null
+        # The kept root must not stay in /run if this fails.
+        mkfs || { rm -rf "$TMP/keep"; exit 1; }
+        if [ -n "$(ls -A "$TMP/keep/identity")" ] || [ -e "$TMP/keep/machine-id" ]; then
+            # tmpfiles (castmill-data-layout) sets the owners and modes of
+            # the directories afterwards.
+            if mount "$DEV" "$TMP/mnt"; then
+                mkdir -p "$TMP/mnt/castmill/identity" "$TMP/mnt/castmill/state" &&
+                    cp -a "$TMP/keep/identity/." "$TMP/mnt/castmill/identity/" &&
+                    { [ ! -e "$TMP/keep/machine-id" ] || cp -p "$TMP/keep/machine-id" "$TMP/mnt/castmill/state/machine-id"; } &&
+                    log "device identity restored"
+                umount "$TMP/mnt"
+            fi
         fi
-        rm -rf "$TMP/identity"
+        rm -rf "$TMP/keep"
+        umask "$umask_was"
         echo "$(date -u +%FT%TZ) data filesystem recreated (e2fsck $rc)" > "$TMP/recreated"
     fi
 fi
