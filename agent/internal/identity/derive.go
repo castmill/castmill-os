@@ -21,8 +21,11 @@ const Derivation = "castmill-os/key/v1"
 
 // MinReleaseV1 is the first Castmill OS release that derives the v1 keys.
 // Castmill refuses OS targets below a device's active key's minimum
-// release, so this must be the release that ships this code.
-const MinReleaseV1 = "0.7.0"
+// release, and the rotation gate checks the other slot against it, so this
+// must be the release that ships this code: 0.8.0, the release that follows
+// 0.7.1 with this feat commit (scripts/next-version.sh). Update it if
+// another release ships first.
+const MinReleaseV1 = "0.8.0"
 
 func hmacSHA256(key []byte, msg string) []byte {
 	m := hmac.New(sha256.New, key)

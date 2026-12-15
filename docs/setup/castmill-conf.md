@@ -108,7 +108,7 @@ Section `[identity]`, for the device identity ([ADR-0016](../adr/0016-persistent
 No release writes the identity to hardware yet: that waits for support in Castmill.
 
 ::: warning Older releases reject this section
-Releases before 0.7.0 don't know `[identity]` and reject the whole file as a typo. Leave the section out of files for devices that may still run them.
+Releases before 0.8.0 don't know `[identity]` and reject the whole file as a typo. Leave the section out of files for devices that may still run them.
 :::
 
 ### Backend (development images only)
