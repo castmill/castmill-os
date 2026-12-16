@@ -133,6 +133,7 @@ Rules that keep this upgradeable:
 - **A new algorithm or derivation is a new label**, never a changed one: `v2`, or `|ML-DSA-65|` (Go 1.27 `crypto/mldsa`, from the 32-byte seed). Each label has a minimum release, hard-coded in the service.
 - **Each component of a hybrid key gets its own label**, never a standalone key's, so the classical half can't stand in for an existing key.
 - **The service keeps every derivation it ever shipped**, so it can sign with whatever key Castmill has as active.
+- **A spare label is always shipped.** Every release carries at least one unused output and host label beyond the newest it ever activates, so a device whose only supported key is revoked can still derive a fresh key for the owner-approved recovery of decision 4's revocation path; a release with no unused label left needs current media first, as for old media (decision 6).
 - **Keys are made from seeds, never from a seeded random reader.** Go 1.26 ignores the `rand` argument to `GenerateKey`.
 - **Pinned test vectors** (a fixed `K` and `S`, `pc_id`, `check`, each label's SPKI and kid, a signed message) fix every hash input. CI runs them under the Go of `agent/go.mod`'s `toolchain` line (the image's), and the castmill-agent recipe fails when `go env GOVERSION` differs.
 
