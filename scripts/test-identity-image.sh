@@ -19,7 +19,10 @@ ok() { echo "ok: $*"; }
 # check WHAT COMMAND...: ok if the command succeeds.
 check() { what=$1; shift; if "$@"; then ok "$what"; else fail "$what"; fi; }
 # as USER COMMAND...: run a command as USER in a service of its own.
-as() { u=$1; shift; systemd-run --quiet --wait --pipe --uid="$u" "$@"; }
+# --collect unloads the transient unit even when the command fails, as the
+# access-denial probes are meant to, so they don't count as failed units
+# in the final check.
+as() { u=$1; shift; systemd-run --quiet --wait --pipe --collect --uid="$u" "$@"; }
 # hidden TYPE: what is mounted at the efivars path hides it (not efivarfs).
 hidden() { [ "$1" != none ] && [ "$1" != efivarfs ]; }
 pid() { systemctl show -p MainPID --value "$1"; }
