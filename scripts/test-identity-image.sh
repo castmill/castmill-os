@@ -103,7 +103,9 @@ fi
 k=$(sed -n 's/.*"k":"\([^"]*\)".*/\1/p' "$copy" 2>/dev/null)
 if [ -n "$k" ]; then
     khex=$(echo "$k" | base64 -d | od -An -tx1 | tr -d ' \n')
-    found=$(grep -rlF -e "$k" -e "$khex" /run /tmp /dev/shm 2>/dev/null)
+    # The patterns go through stdin (printf is a shell builtin), never argv,
+    # so the root never shows in /proc/<pid>/cmdline while grep runs.
+    found=$(printf '%s\n%s\n' "$k" "$khex" | grep -rlF -f - /run /tmp /dev/shm 2>/dev/null)
     check "the root isn't in /run, /tmp or /dev/shm ($found)" [ -z "$found" ]
 else
     fail "no root in $copy"
