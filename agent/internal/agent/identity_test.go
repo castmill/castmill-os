@@ -80,11 +80,26 @@ func TestMachineIDFromIdentity(t *testing.T) {
 	if id, _ := loadOrCreateMachineID(path, pcID); id != strings.Repeat("c", 32) || asked != 1 {
 		t.Fatalf("%s, asked %d", id, asked)
 	}
-	// No identity: random.
+	// No identity (e.g. OTP not readable yet): a random fallback, stable
+	// across restarts but kept out of the machine-id file the identity
+	// service reads as legacy evidence; a ready identity replaces it.
 	os.Remove(path)
-	id, err = loadOrCreateMachineID(path, func() (string, bool) { return "", false })
+	none := func() (string, bool) { return "", false }
+	id, err = loadOrCreateMachineID(path, none)
 	if err != nil || len(id) != 32 || id == pc {
 		t.Fatalf("%s %v", id, err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("fallback ID was written to machine-id: %v", err)
+	}
+	if again, _ := loadOrCreateMachineID(path, none); again != id {
+		t.Fatalf("fallback not stable: %s then %s", id, again)
+	}
+	if id, _ := loadOrCreateMachineID(path, pcID); id != pc {
+		t.Fatalf("identity ready after a fallback: got %s, want %s", id, pc)
+	}
+	if _, err := os.Stat(path + ".fallback"); !os.IsNotExist(err) {
+		t.Fatalf("fallback kept after the identity was ready: %v", err)
 	}
 	os.Remove(path)
 	id, err = loadOrCreateMachineID(path, func() (string, bool) { return pc, true })

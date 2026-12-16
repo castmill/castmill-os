@@ -259,26 +259,46 @@ func (a *Agent) deviceName() string {
 
 // loadOrCreateMachineID reads the machine ID, which an existing device
 // keeps. A new one is the identity root's pc_id (ADR-0016), so the two are
-// the same on devices installed with this release; random if the identity
-// service has none.
+// the same on devices installed with this release. While the identity
+// service has no valid pc_id (for example OTP that can't be read yet), the
+// agent uses a random ID kept in "<path>.fallback", stable across restarts
+// but never in the machine-id file the identity service reads as legacy
+// evidence, so a temporary read failure can't become this PC's identity.
+// Once the service has a pc_id it replaces the fallback.
 func loadOrCreateMachineID(path string, pcID func() (string, bool)) (string, error) {
-	if b, err := os.ReadFile(path); err == nil {
-		if id := strings.TrimSpace(string(b)); len(id) == 32 {
-			return id, nil
-		}
-	}
-	id, pending := pcID()
-	if pending && identity.ValidPCID(id) {
+	if id, ok := readMachineID(path); ok {
 		return id, nil
 	}
-	if !identity.ValidPCID(id) {
-		buf := make([]byte, 16)
-		if _, err := rand.Read(buf); err != nil {
+	fallback := path + ".fallback"
+	id, pending := pcID()
+	if identity.ValidPCID(id) {
+		if pending {
+			return id, nil
+		}
+		if err := config.WriteFileAtomic(path, []byte(id+"\n"), 0o644); err != nil {
 			return "", err
 		}
-		id = hex.EncodeToString(buf)
+		_ = os.Remove(fallback)
+		return id, nil
 	}
-	return id, config.WriteFileAtomic(path, []byte(id+"\n"), 0o644)
+	if id, ok := readMachineID(fallback); ok {
+		return id, nil
+	}
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	id = hex.EncodeToString(buf)
+	return id, config.WriteFileAtomic(fallback, []byte(id+"\n"), 0o644)
+}
+
+func readMachineID(path string) (string, bool) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", false
+	}
+	id := strings.TrimSpace(string(b))
+	return id, len(id) == 32
 }
 
 // identityInfo asks the identity service, for at most 2 s.

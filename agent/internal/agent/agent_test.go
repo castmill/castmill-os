@@ -249,8 +249,9 @@ func TestBridgeAndState(t *testing.T) {
 	})
 
 	// The device ID survives an agent restart.
-	b, _ := os.ReadFile(filepath.Join(cfg.StateDir(), "machine-id"))
-	if string(b[:32]) != id1[:32] {
+	// No identity service here, so the ID is the stable fallback.
+	b, _ := os.ReadFile(filepath.Join(cfg.StateDir(), "machine-id.fallback"))
+	if len(b) < 32 || string(b[:32]) != id1[:32] {
 		t.Fatal("machine-id not persisted")
 	}
 }
