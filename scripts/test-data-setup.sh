@@ -22,6 +22,9 @@ printf '#!/bin/sh\ncat "%s/type" 2>/dev/null\n' "$T" > "$T/bin/blkid"
 cat > "$T/bin/mount" <<EOF
 #!/bin/sh
 echo "mount \$*" >> "$T/calls"
+if [ "\${1:-}" != "-o" ] && [ -n "\${FAKE_RESTORE_MOUNT_FAIL:-}" ]; then
+    exit 1
+fi
 for a; do mnt=\$a; done
 mkdir -p "\$mnt"
 cp -a "$T/fs/." "\$mnt/"
@@ -47,6 +50,14 @@ cat > "$T/bin/e2fsck" <<EOF
 #!/bin/sh
 echo "e2fsck \$*" >> "$T/calls"
 exit \${FAKE_E2FSCK:-0}
+EOF
+cat > "$T/bin/cp" <<EOF
+#!/bin/sh
+case "\$*" in
+    *"$T/root/run/castmill-data-setup/keep/identity/."*)
+        [ -z "\${FAKE_RESTORE_COPY_FAIL:-}" ] || exit 1 ;;
+esac
+exec /bin/cp "\$@"
 EOF
 chmod +x "$T/bin/"*
 PATH="$T/bin:$PATH"
@@ -93,10 +104,27 @@ run 8
 [ ! -e "$R/run/castmill-data-setup/keep" ] || fail "the copy is still in /run"
 grep -q "device identity restored" "$T/out" || fail "not logged"
 
-# Damaged beyond repair, and mkfs fails: the kept root doesn't stay in /run.
+# Damaged beyond repair, and mkfs fails: retain the backup and block retry.
 setup ext4; populate
 if FAKE_E2FSCK=8 FAKE_MKFS_FAIL=1 sh "$SETUP" > "$T/out" 2>&1; then fail "succeeded although mkfs failed"; fi
-[ ! -e "$R/run/castmill-data-setup/keep" ] || fail "the copy is still in /run after mkfs failed"
+[ -f "$R/run/castmill-data-setup/keep/identity/root" ] || fail "backup lost after mkfs failed"
+if sh "$SETUP" > "$T/out" 2>&1; then fail "resumed after failed mkfs"; fi
+
+# Failed restore blocks startup, retains the backup, and can be retried.
+setup ext4; populate
+if FAKE_E2FSCK=8 FAKE_RESTORE_MOUNT_FAIL=1 sh "$SETUP" > "$T/out" 2>&1; then fail "succeeded although restore failed"; fi
+[ -f "$R/run/castmill-data-setup/keep/identity/root" ] || fail "backup lost after restore failed"
+[ -f "$R/run/castmill-data-setup/keep/machine-id" ] || fail "machine ID lost after restore failed"
+run
+[ "$(files)" = "./castmill/identity/root ./castmill/state/machine-id " ] || fail "retry lost identity: $(files)"
+[ ! -e "$R/run/castmill-data-setup/keep" ] || fail "backup remains after successful retry"
+
+# A failed restore copy also blocks startup and preserves the backup.
+setup ext4; populate
+if FAKE_E2FSCK=8 FAKE_RESTORE_COPY_FAIL=1 sh "$SETUP" > "$T/out" 2>&1; then fail "succeeded although restore copy failed"; fi
+[ -f "$R/run/castmill-data-setup/keep/identity/root" ] || fail "backup lost after copy failed"
+run
+[ "$(files)" = "./castmill/identity/root ./castmill/state/machine-id " ] || fail "copy retry lost identity: $(files)"
 
 # A link at machine-id isn't followed, and a file that isn't an ID isn't kept.
 setup ext4; populate

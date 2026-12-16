@@ -33,6 +33,41 @@ NAME="$(basename "$REAL")"
 PARTN="$(cat "$R/sys/class/block/$NAME/partition")"
 DISK="/dev/$(basename "$(readlink -f "$R/sys/class/block/$NAME/..")")"
 mkdir -p "$TMP"
+restore_identity() {
+    for _ in 1 2 3; do
+        if mount "$DEV" "$TMP/mnt"; then
+            restored=0
+            if mkdir -p "$TMP/mnt/castmill/identity" "$TMP/mnt/castmill/state" &&
+                cp -a "$TMP/keep/identity/." "$TMP/mnt/castmill/identity/" &&
+                { [ ! -e "$TMP/keep/machine-id" ] || cp -p "$TMP/keep/machine-id" "$TMP/mnt/castmill/state/machine-id"; }; then
+                restored=1
+            fi
+            if ! umount "$TMP/mnt"; then
+                log "cannot unmount data after identity restore; backup retained"
+                return 1
+            fi
+            if [ "$restored" = 1 ]; then
+                rm -rf "$TMP/keep"
+                log "device identity restored"
+                return 0
+            fi
+        fi
+        log "identity restore failed; retrying"
+    done
+    log "identity restore failed; backup retained"
+    return 1
+}
+
+if [ -d "$TMP/keep" ]; then
+    if [ ! -e "$TMP/keep/formatted" ]; then
+        log "previous filesystem recreation did not finish; backup retained"
+        exit 1
+    fi
+    mkdir -p "$TMP/mnt"
+    echo recreated > "$TMP/created"
+    restore_identity || exit 1
+    exit 0
+fi
 rm -f "$TMP/created"
 
 reset=0
@@ -101,31 +136,21 @@ if [ $rc -ge 4 ]; then
         echo recreated > "$TMP/created"
         umask_was=$(umask)
         umask 077
-        rm -rf "$TMP/keep"
-        mkdir -p "$TMP/keep/identity"
+        mkdir -p "$TMP/keep/identity" || exit 1
         if mount -o ro,noload "$DEV" "$TMP/mnt" 2>/dev/null; then
-            cp -a "$TMP/mnt/castmill/identity/." "$TMP/keep/identity/" 2>/dev/null
+            if [ -d "$TMP/mnt/castmill/identity" ]; then
+                cp -a "$TMP/mnt/castmill/identity/." "$TMP/keep/identity/" || exit 1
+            fi
             id="$TMP/mnt/castmill/state/machine-id"
             # A regular file with an ID, never what a link points at.
             if [ -f "$id" ] && [ ! -L "$id" ] && grep -qxE '[0-9a-f]{32}' "$id"; then
-                cp -p "$id" "$TMP/keep/machine-id"
+                cp -p "$id" "$TMP/keep/machine-id" || exit 1
             fi
-            umount "$TMP/mnt"
+            umount "$TMP/mnt" || exit 1
         fi
-        # The kept root must not stay in /run if this fails.
-        mkfs || { rm -rf "$TMP/keep"; exit 1; }
-        if [ -n "$(ls -A "$TMP/keep/identity")" ] || [ -e "$TMP/keep/machine-id" ]; then
-            # tmpfiles (castmill-data-layout) sets the owners and modes of
-            # the directories afterwards.
-            if mount "$DEV" "$TMP/mnt"; then
-                mkdir -p "$TMP/mnt/castmill/identity" "$TMP/mnt/castmill/state" &&
-                    cp -a "$TMP/keep/identity/." "$TMP/mnt/castmill/identity/" &&
-                    { [ ! -e "$TMP/keep/machine-id" ] || cp -p "$TMP/keep/machine-id" "$TMP/mnt/castmill/state/machine-id"; } &&
-                    log "device identity restored"
-                umount "$TMP/mnt"
-            fi
-        fi
-        rm -rf "$TMP/keep"
+        mkfs || exit 1
+        : > "$TMP/keep/formatted" || exit 1
+        restore_identity || exit 1
         umask "$umask_was"
         echo "$(date -u +%FT%TZ) data filesystem recreated (e2fsck $rc)" > "$TMP/recreated"
     fi
