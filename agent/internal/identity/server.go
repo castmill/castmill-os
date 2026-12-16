@@ -271,19 +271,24 @@ type derived struct {
 }
 
 // derive returns the output's port and its keys and the host's, output
-// first.
+// first. An empty port returns only the host's keys.
 func (s *Service) derive(port string) (Output, []derived, error) {
 	rec, err := s.root()
 	if err != nil {
 		return Output{}, nil, err
 	}
-	o, ok := FindPort(Ports(s.Cfg.SysRoot), port)
-	if !ok {
-		return Output{}, nil, fmt.Errorf("no output %q", port)
-	}
-	labels, err := Labels(o.PortKey)
-	if err != nil {
-		return Output{}, nil, err
+	var o Output
+	labels := hostLabels()
+	if port != "" {
+		var ok bool
+		o, ok = FindPort(Ports(s.Cfg.SysRoot), port)
+		if !ok {
+			return Output{}, nil, fmt.Errorf("no output %q", port)
+		}
+		labels, err = Labels(o.PortKey)
+		if err != nil {
+			return Output{}, nil, err
+		}
 	}
 	var out []derived
 	for _, l := range labels {
@@ -298,7 +303,7 @@ func (s *Service) derive(port string) (Output, []derived, error) {
 }
 
 // Keys returns the public keys of an output (by connector name or port
-// key) and of the host.
+// key) and of the host. An empty port returns only the host's keys.
 func (s *Service) Keys(port string) (Keys, error) {
 	o, ds, err := s.derive(port)
 	if err != nil {
@@ -317,6 +322,9 @@ func (s *Service) Keys(port string) (Keys, error) {
 // signature over the output's kid. Rotation and enrollment are not in this
 // release, and "host" is never signed alone.
 func (s *Service) Sign(a SignArgs) (Signature, error) {
+	if a.Port == "" {
+		return Signature{}, errors.New("sign requires an output port")
+	}
 	switch a.Purpose {
 	case "register", "login", "upgrade":
 	default:

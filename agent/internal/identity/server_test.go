@@ -93,6 +93,47 @@ func TestServerInfoAndKeys(t *testing.T) {
 	}
 }
 
+func TestServerHostOnlyKeys(t *testing.T) {
+	s := vmService(t)
+	c := startServer(t, s, 902)
+	if err := c.Call(t.Context(), "keys", map[string]string{}, nil); err == nil {
+		t.Fatal("host keys without an identity")
+	}
+	s.Init(t.Context())
+	withOutput, err := s.Keys("Virtual-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(s.Cfg.SysRoot, "sys/class/drm")); err != nil {
+		t.Fatal(err)
+	}
+	var keys Keys
+	if err := c.Call(t.Context(), "keys", map[string]string{}, &keys); err != nil {
+		t.Fatal(err)
+	}
+	if keys.PortKey != "" || keys.Connector != "" || len(keys.Keys) != 1 || keys.Keys[0] != withOutput.Keys[1] {
+		t.Fatalf("host keys differ without an output: %+v", keys)
+	}
+	if _, err := s.Sign(SignArgs{Purpose: "login", Subject: "0b7c3a52-5f0e-4c51-9d0b-1f6f8c2b9e10",
+		Nonce: b64(seq(7))}); err == nil || !strings.Contains(err.Error(), "requires an output port") {
+		t.Fatal("host-only signing accepted")
+	}
+}
+
+func TestHostOnlyKeysWhilePCIDLookupPending(t *testing.T) {
+	s, _ := testService(t, Config{Machine: "raspberrypi5"})
+	otp := newOTP(t, append(secretToRows(seq(0x20)), make([]byte, 32)...))
+	s.findOTP = func(string) (string, error) { return otp.Path, nil }
+	s.Init(t.Context())
+	if !s.Info().PCIDLookup {
+		t.Fatal("expected pending PC-ID lookup")
+	}
+	keys, err := s.Keys("")
+	if err != nil || len(keys.Keys) != 1 || keys.Keys[0].Scope != "host" {
+		t.Fatalf("host lookup keys unavailable: %+v, %v", keys, err)
+	}
+}
+
 func verify(t *testing.T, sig Signature, f Fields) {
 	t.Helper()
 	spki, _ := base64.RawURLEncoding.DecodeString(sig.SPKI)

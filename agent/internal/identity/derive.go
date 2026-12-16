@@ -64,10 +64,15 @@ func Labels(portKey string) ([]Label, error) {
 	if !ValidPortKey(portKey) {
 		return nil, fmt.Errorf("invalid port key %q", portKey)
 	}
-	return []Label{
+	return append([]Label{
 		{String: "castmill-os/key/v1|Ed25519|output|" + portKey, Derivation: Derivation, MinRelease: MinReleaseV1, Scope: "output", Alg: AlgEd25519},
+	}, hostLabels()...), nil
+}
+
+func hostLabels() []Label {
+	return []Label{
 		{String: "castmill-os/key/v1|Ed25519|host|-", Derivation: Derivation, MinRelease: MinReleaseV1, Scope: "host", Alg: AlgEd25519},
-	}, nil
+	}
 }
 
 // DeriveKey is the private key of a label: the seed is
