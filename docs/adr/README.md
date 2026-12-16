@@ -27,6 +27,7 @@ Short documents that record significant decisions, their context and their conse
 | [0013](0013-video-walls-from-castmill.md) | Video walls set up from the Castmill dashboard | Accepted (stage 1) |
 | [0014](0014-trial-boot-verdicts.md) | What a trial boot must prove | Proposed |
 | [0015](0015-damaged-grubenv-and-skipped-slots.md) | A damaged grubenv and a committed slot that doesn't start | Proposed |
+| [0016](0016-persistent-device-identity.md) | Persistent device identity: keys derived from a hardware root, kept across reinstalls | Proposed |
 
 ## Template
 
