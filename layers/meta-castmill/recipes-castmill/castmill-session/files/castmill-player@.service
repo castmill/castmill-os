@@ -54,3 +54,7 @@ RestrictRealtime=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 SystemCallArchitectures=native
+# EFI variables: only castmill-identity.service (ADR-0016). The firmware
+# mailbox of a Raspberry Pi: it reads the OTP device private key, and udev
+# already makes it root only (castmill-base's castmill-vcio.rules).
+InaccessiblePaths=-/sys/firmware/efi/efivars -/dev/vcio

@@ -48,6 +48,8 @@ jobs:
         run: sh scripts/test-tryboot.sh
       - name: Trial guard
         run: sh scripts/test-trial-guard.sh
+      - name: Data partition setup
+        run: sh scripts/test-data-setup.sh
       - name: Display session failures
         run: sh scripts/test-session-failed.sh
       - name: Release manifest

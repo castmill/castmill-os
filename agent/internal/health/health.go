@@ -292,9 +292,7 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 		return nil, fmt.Errorf("cannot determine the booted slot (BootSlot=%q)", st.BootSlot)
 	}
 	upd := state.LoadUpdate(filepath.Join(c.Cfg.StateDir(), "update.json"))
-	// "installed" with its slot booted: activated, but the agent didn't get
-	// to record it (power was cut right then).
-	trial := (upd.State == api.UpdateActivating || upd.State == api.UpdateInstalled) && upd.TargetSlot == booted.Bootname
+	trial := OnTrial(upd, booted.Bootname)
 	// Booted the old slot after activating an update (the agent, which starts
 	// first, may already have recorded the rollback): the other slot holds
 	// the failed update and may still read "good" (bootloader fallback) until
@@ -530,6 +528,14 @@ func (c *Checker) Run(ctx context.Context, reportOnly bool) (*Outcome, error) {
 		return &Outcome{Report: rep}, err
 	}
 	return &Outcome{Report: rep, NeedReboot: true}, nil
+}
+
+// OnTrial reports whether the slot booted (its RAUC bootname) is on a trial
+// boot, as update.json tells it: an update was activated into it and not
+// committed yet. "installed" with its slot booted: activated, but the agent
+// didn't get to record it (power was cut right then).
+func OnTrial(upd state.Update, booted string) bool {
+	return (upd.State == api.UpdateActivating || upd.State == api.UpdateInstalled) && upd.TargetSlot == booted
 }
 
 // defaultTrialFor is the trial length when the activating version recorded

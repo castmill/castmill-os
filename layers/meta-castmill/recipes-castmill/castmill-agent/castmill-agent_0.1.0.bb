@@ -21,6 +21,7 @@ SRC_URI = " \
     file://castmill-health-report.service \
     file://castmill-health-report.timer \
     file://castmill-provision.service \
+    file://castmill-identity.service \
     file://castmill-firewall-proxy.service \
     file://castmill-firewall-proxy.path \
     file://castmill-proxy-env.service \
@@ -48,6 +49,14 @@ GO_EXTRA_LDFLAGS = "-X ${GO_IMPORT}/internal/agent.Version=${PV}"
 do_compile() {
     cd ${B}/src/${GO_IMPORT}
     export TMPDIR="${GOTMPDIR}"
+    # CI tests the agent, including the identity's derivation vectors
+    # (ADR-0016), with the Go of go.mod's toolchain line: the image must be
+    # built with the same one.
+    want="go$(sed -n 's/^toolchain go//p' go.mod)"
+    have="$(${GO} env GOVERSION)"
+    if [ "$want" != "$have" ]; then
+        bbfatal "agent/go.mod says toolchain $want, the build has $have: set go.mod's toolchain line to $have"
+    fi
     ${GO} build ${GOBUILDFLAGS} -o ${B}/bin/castmill-agent ./cmd/castmill-agent
 }
 
@@ -72,7 +81,8 @@ do_install() {
 
     install -d ${D}${systemd_system_unitdir}
     for u in castmill-agent.service castmill-health.service castmill-health-report.service \
-             castmill-health-report.timer castmill-provision.service castmill-usb-provision@.service \
+             castmill-health-report.timer castmill-provision.service castmill-identity.service \
+             castmill-usb-provision@.service \
              castmill-firewall-proxy.service castmill-firewall-proxy.path \
              castmill-proxy-env.service castmill-proxy-env.path \
              castmill-firewall-onlink.service castmill-firewall-onlink.timer \
@@ -102,6 +112,7 @@ do_install() {
 do_install[vardeps] += "CASTMILL_BACKEND_URL CASTMILL_BACKEND_CA CASTMILL_DEV_IMAGE CASTMILL_COMPATIBLE"
 
 SYSTEMD_SERVICE:${PN} = "castmill-agent.service castmill-health.service castmill-health-report.timer castmill-provision.service \
+    castmill-identity.service \
     castmill-firewall-proxy.service castmill-firewall-proxy.path castmill-firewall-onlink.timer \
     castmill-proxy-env.service castmill-proxy-env.path castmill-trial-guard.timer"
 # castmill-health-report.service is started by its timer, not enabled itself.

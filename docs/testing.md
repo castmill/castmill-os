@@ -63,9 +63,12 @@ A mark means the check applies to that target, not that it has passed. What has 
 | Power cut during boot: the device comes back | ✓ | ✓ | ✓ |
 | Firewall (production images since 0.6.0): content from the web plays; a server on the local network, or on a port other than 80 and 443, is refused ([network requirements](operate/network.md)) | – | ✓ | ✓ |
 | Update and rollback ([development guide](development.md#test-an-update-and-a-rollback)) | ✓ | ✓ | – |
+| Device identity ([ADR-0016](adr/0016-persistent-device-identity.md)): `scripts/test-identity-image.sh` passes, run as root on the device (`ssh -p 2222 root@localhost sh -s < scripts/test-identity-image.sh` on the VM) | ✓ | ✓ | ✓ |
 | Dashboard: an OS update with its progress on the device page* ([Updates](operate/updates.md)) | ✓ | ✓ | – |
 | Dashboard: the PC's outputs in the Screens tab; a video wall created from it* | ✓ | ✓ | – |
 
 \* Needs `CastmillOSMachine` on the Castmill backend; `castmill.net` has it.
+
+**Release gate for device identity.** A release that changes the identity service, its sandbox, efivarfs handling, `/dev/vcio` access or data setup isn't published until the device identity row above passes on the VM, an x86-64 PC and a Raspberry Pi 5. That includes `scripts/test-identity-image.sh` as root and a reinstall that keeps the PC's ID. CI runs the unit and fake-store tests; these on-target checks cover what they can't: systemd isolation, EFI variable and OTP permissions, and recovery.
 
 Report problems as GitHub issues with the release version (shown in the console banner), the image, what you did and, if possible, `castmill-agent status` output (development VM: over SSH, `ssh -p 2222 root@localhost`).

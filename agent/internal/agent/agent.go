@@ -31,6 +31,7 @@ import (
 	"github.com/castmill/castmill-os/agent/internal/config"
 	"github.com/castmill/castmill-os/agent/internal/display"
 	"github.com/castmill/castmill-os/agent/internal/health"
+	"github.com/castmill/castmill-os/agent/internal/identity"
 	"github.com/castmill/castmill-os/agent/internal/maintenance"
 	"github.com/castmill/castmill-os/agent/internal/playerlink"
 	"github.com/castmill/castmill-os/agent/internal/rauc"
@@ -57,6 +58,8 @@ type Agent struct {
 	// and RAUCProxyEnvPath the copy RAUC loaded when it last started
 	// (rauc.service's ExecStartPre); empty: RAUC is never restarted for them.
 	ProxyEnvPath, RAUCProxyEnvPath string
+	// Identity is castmill-identity.service; nil: identity.DefaultSocket.
+	Identity *identity.Client
 
 	machineID string
 	prov      *config.Provisioning
@@ -116,8 +119,11 @@ func (a *Agent) Run(ctx context.Context) error {
 			return err
 		}
 	}
+	if a.Identity == nil {
+		a.Identity = &identity.Client{}
+	}
 	var err error
-	if a.machineID, err = loadOrCreateMachineID(filepath.Join(a.Cfg.StateDir(), "machine-id")); err != nil {
+	if a.machineID, err = loadOrCreateMachineID(filepath.Join(a.Cfg.StateDir(), "machine-id"), a.identityPCID); err != nil {
 		return fmt.Errorf("machine id: %w", err)
 	}
 	if a.prov, err = config.LoadProvisioning(a.Cfg.ProvisioningPath()); err != nil {
@@ -213,11 +219,10 @@ func (a *Agent) Run(ctx context.Context) error {
 // setupBackend picks the Castmill backend (castmill.conf may override it on
 // development images only) and the HTTP client for the reachability probe.
 func (a *Agent) setupBackend() error {
-	a.backend = strings.TrimRight(a.Cfg.Backend.URL, "/")
+	a.backend = config.BackendURL(a.Cfg, a.prov)
 	caPEM := ""
 	caFile := a.Cfg.Backend.CAFile
 	if a.Cfg.Backend.AllowOverride && a.prov.BackendURL != "" {
-		a.backend = strings.TrimRight(a.prov.BackendURL, "/")
 		caPEM, caFile = a.prov.BackendCA, ""
 		a.Log.Warn("using the backend from castmill.conf (development image)", "url", a.backend)
 	}
@@ -252,18 +257,80 @@ func (a *Agent) deviceName() string {
 	return "castmill-os"
 }
 
-func loadOrCreateMachineID(path string) (string, error) {
-	if b, err := os.ReadFile(path); err == nil {
-		if id := strings.TrimSpace(string(b)); len(id) == 32 {
+// loadOrCreateMachineID reads the machine ID, which an existing device
+// keeps. A new one is the identity root's pc_id (ADR-0016), so the two are
+// the same on devices installed with this release. While the identity
+// service has no valid pc_id (for example OTP that can't be read yet), the
+// agent uses a random ID kept in "<path>.fallback", stable across restarts
+// but never in the machine-id file the identity service reads as legacy
+// evidence, so a temporary read failure can't become this PC's identity.
+// Once the service has a pc_id it replaces the fallback.
+func loadOrCreateMachineID(path string, pcID func() (string, bool)) (string, error) {
+	if id, ok := readMachineID(path); ok {
+		return id, nil
+	}
+	fallback := path + ".fallback"
+	id, pending := pcID()
+	if identity.ValidPCID(id) {
+		if pending {
 			return id, nil
 		}
+		if err := config.WriteFileAtomic(path, []byte(id+"\n"), 0o644); err != nil {
+			return "", err
+		}
+		_ = os.Remove(fallback)
+		return id, nil
+	}
+	if id, ok := readMachineID(fallback); ok {
+		return id, nil
 	}
 	buf := make([]byte, 16)
 	if _, err := rand.Read(buf); err != nil {
 		return "", err
 	}
-	id := hex.EncodeToString(buf)
-	return id, config.WriteFileAtomic(path, []byte(id+"\n"), 0o644)
+	id = hex.EncodeToString(buf)
+	return id, config.WriteFileAtomic(fallback, []byte(id+"\n"), 0o644)
+}
+
+func readMachineID(path string) (string, bool) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", false
+	}
+	id := strings.TrimSpace(string(b))
+	return id, len(id) == 32
+}
+
+// identityInfo asks the identity service, for at most 2 s.
+func (a *Agent) identityInfo(ctx context.Context) (identity.Info, error) {
+	var info identity.Info
+	err := a.Identity.Call(ctx, "info", nil, &info)
+	return info, err
+}
+
+func (a *Agent) identityPCID() (string, bool) {
+	info, err := a.identityInfo(context.Background())
+	if err != nil {
+		a.Log.Warn("identity service", "err", err)
+	}
+	return info.PCID, info.PCIDLookup
+}
+
+// hardwareInfo is the hardware description with the identity's source and
+// the outputs' ports.
+func (a *Agent) hardwareInfo(ctx context.Context) telemetry.Hardware {
+	h := telemetry.ReadHardware(a.SysRoot)
+	h.Host = telemetry.HostSummary(a.SysRoot, a.deviceName())
+	info, err := a.identityInfo(ctx)
+	if err != nil {
+		h.IDSourceError = "identity service: " + err.Error()
+		return h
+	}
+	h.IDSource, h.IDSourceError = info.Source, info.SourceError
+	for _, o := range info.Outputs {
+		h.Outputs = append(h.Outputs, telemetry.OutputID{Connector: o.Connector, PortKey: o.PortKey, EDID: o.EDID})
+	}
+	return h
 }
 
 // ---- castmillOS bridge (Machine calls from the Castmill device app) -----------
@@ -303,9 +370,7 @@ func (a *Agent) call(ctx context.Context, output, method string, args json.RawMe
 	case "identify":
 		return nil, a.identifyDisplays(args)
 	case "hardware_info":
-		h := telemetry.ReadHardware(a.SysRoot)
-		h.Host = telemetry.HostSummary(a.SysRoot, a.deviceName())
-		return h, nil
+		return a.hardwareInfo(ctx), nil
 	case "telemetry":
 		a.mu.Lock()
 		defer a.mu.Unlock()

@@ -339,3 +339,69 @@ func TestProxyValuesAreChecked(t *testing.T) {
 		}
 	}
 }
+
+func TestIdentity(t *testing.T) {
+	p, _ := setup(t, "[identity]\npi_otp = \"off\"\n")
+	res, err := Apply(p, false, quiet)
+	if err != nil || strings.Join(res.Applied, ",") != "pi_otp" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	prov, _ := config.LoadProvisioning(filepath.Join(p.ConfigDir, "provisioning.json"))
+	if prov.IdentityPiOTP != "off" {
+		t.Fatalf("%+v", prov)
+	}
+	// A later file without the key keeps it.
+	p2, _ := setup(t, "[time]\ntimezone = \"Europe/Madrid\"\n")
+	p2.ConfigDir = p.ConfigDir
+	if _, err := Apply(p2, false, quiet); err != nil {
+		t.Fatal(err)
+	}
+	if prov, _ := config.LoadProvisioning(filepath.Join(p.ConfigDir, "provisioning.json")); prov.IdentityPiOTP != "off" {
+		t.Fatalf("%+v", prov)
+	}
+	for _, bad := range []string{"[identity]\npi_otp = \"on\"\n", "[identity]\npi_otps = \"off\"\n", "[identity]\npair_as_new = \"yes\"\n"} {
+		p, _ := setup(t, bad)
+		if _, err := Apply(p, false, quiet); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+func TestPairAsNew(t *testing.T) {
+	try := func(created string, fromBoot bool) bool {
+		t.Helper()
+		p, src := setup(t, "[identity]\npair_as_new = true\n")
+		root := filepath.Dir(filepath.Dir(src))
+		p.IdentityDir = filepath.Join(root, "data/castmill/identity")
+		p.BootConf = src
+		if !fromBoot {
+			p.BootConf = filepath.Join(root, "other/castmill.conf")
+		}
+		p.CreatedMarker = filepath.Join(root, "run/created")
+		if created != "" {
+			os.MkdirAll(filepath.Dir(p.CreatedMarker), 0o755)
+			os.WriteFile(p.CreatedMarker, []byte(created+"\n"), 0o644)
+		}
+		if _, err := Apply(p, false, quiet); err != nil {
+			t.Fatal(err)
+		}
+		st, err := os.Stat(filepath.Join(p.IdentityDir, "pair-as-new"))
+		if err == nil && st.Mode().Perm() != 0o600 {
+			t.Fatalf("mode %v", st.Mode())
+		}
+		return err == nil
+	}
+	for _, c := range []struct {
+		created  string
+		fromBoot bool
+		want     bool
+	}{
+		{"fresh", true, true}, {"reset-boot", true, true},
+		{"reset-agent", true, false}, {"recreated", true, false}, {"", true, false},
+		{"fresh", false, false},
+	} {
+		if got := try(c.created, c.fromBoot); got != c.want {
+			t.Errorf("created %q, boot partition %v: accepted %v", c.created, c.fromBoot, got)
+		}
+	}
+}

@@ -159,6 +159,19 @@ type Provisioning struct {
 	BackendCA    string `json:"backend_ca,omitempty"`  // PEM, dev images only
 	Timezone     string `json:"timezone,omitempty"`
 	WiFiCountry  string `json:"wifi_country,omitempty"`
+	// IdentityPiOTP is castmill.conf's [identity] pi_otp, once a file set it.
+	IdentityPiOTP string `json:"identity_pi_otp,omitempty"`
+}
+
+// BackendURL is the Castmill server the device uses, without a trailing
+// slash: agent.toml's, or on development images the one castmill.conf
+// gave. The kiosk loads the device app from it, and the identity service
+// signs its origin.
+func BackendURL(a *Agent, p *Provisioning) string {
+	if a.Backend.AllowOverride && p != nil && p.BackendURL != "" {
+		return strings.TrimRight(p.BackendURL, "/")
+	}
+	return strings.TrimRight(a.Backend.URL, "/")
 }
 
 // LoadProvisioning reads provisioning.json; missing file returns an empty value.
@@ -205,6 +218,17 @@ type CastmillConf struct {
 		NTP      []string `toml:"ntp"`
 		Timezone string   `toml:"timezone"`
 	} `toml:"time"`
+	// Identity: ADR-0016. Releases before it reject this section.
+	Identity struct {
+		// PiOTP: "auto" (default) lets a Raspberry Pi 5 keep its identity
+		// root in OTP once Castmill allows it; "off" never reads or writes
+		// OTP.
+		PiOTP string `toml:"pi_otp"`
+		// PairAsNew: pair as a new device (reclaim, resale). Honoured only
+		// from the boot partition right after an installation or a factory
+		// reset.
+		PairAsNew bool `toml:"pair_as_new"`
+	} `toml:"identity"`
 }
 
 // ParseCastmillConf decodes castmill.conf and rejects unknown keys, so a typo
@@ -236,6 +260,9 @@ func ParseCastmillConf(path string) (*CastmillConf, error) {
 		if !wifi.ValidCountry(c.Network.WiFiCountry) {
 			return nil, fmt.Errorf("%s: [network] wifi_country %q is not a country code (ISO 3166), like \"SE\"", path, cc)
 		}
+	}
+	if v := c.Identity.PiOTP; v != "" && v != "auto" && v != "off" {
+		return nil, fmt.Errorf("%s: [identity] pi_otp %q is not \"auto\" or \"off\"", path, v)
 	}
 	return c, nil
 }

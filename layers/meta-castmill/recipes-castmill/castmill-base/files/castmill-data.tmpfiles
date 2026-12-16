@@ -1,6 +1,8 @@
 # Castmill OS /data layout (spec 02 "Writable state").
 d /data/castmill                 0755 root   root   -
-d /data/castmill/identity        0700 agent  castmill  -
+# The identity root's disk copy (ADR-0016): root only. "d" also fixes the
+# owner of the directory that earlier releases gave to agent.
+d /data/castmill/identity        0700 root   root   -
 d /data/castmill/config          0755 root   root   -
 d /data/castmill/config/network  0700 root   root   -
 f /data/castmill/config/wifi-country.conf 0644 root root -

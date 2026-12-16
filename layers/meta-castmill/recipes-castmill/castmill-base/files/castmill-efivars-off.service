@@ -1,0 +1,21 @@
+[Unit]
+Description=Castmill OS: no system-wide EFI variable file system
+Documentation=https://github.com/castmill/castmill-os/blob/main/docs/adr/0016-persistent-device-identity.md
+# systemd mounts efivarfs at boot from its built-in table, so masking the
+# mount unit doesn't stop it. Nothing in the image needs EFI variables at
+# run time (GRUB and RAUC use grubenv): only castmill-identity.service, which
+# mounts its own in its mount namespace. A failure here isn't fatal: the
+# agent, the display session and the players can't see the path anyway
+# (InaccessiblePaths=).
+DefaultDependencies=no
+ConditionPathIsMountPoint=/sys/firmware/efi/efivars
+Before=sysinit.target castmill-identity.service shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=umount /sys/firmware/efi/efivars
+
+[Install]
+WantedBy=sysinit.target

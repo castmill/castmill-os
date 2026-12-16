@@ -9,6 +9,7 @@ SRC_URI = " \
     file://castmill-data-setup \
     file://castmill-data-setup.service \
     file://castmill-data-layout.service \
+    file://castmill-efivars-off.service \
     file://castmill-data.tmpfiles \
     file://data.mount \
     file://boot.mount \
@@ -25,6 +26,7 @@ SRC_URI = " \
     file://castmill-firewall.service \
     file://NetworkManager.conf \
     file://castmill.rules \
+    file://castmill-vcio.rules \
     file://castmill-rauc.dbus.conf \
     file://sysctl.conf \
     file://castmill-banner \
@@ -38,14 +40,15 @@ inherit systemd useradd allarch
 USERADD_PACKAGES = "${PN}"
 # The systemd-journal and render groups are created by the systemd recipe.
 USERADD_DEPENDS = "systemd"
-GROUPADD_PARAM:${PN} = "-r -g 900 castmill"
+# castmill-id: may use the identity service's socket (ADR-0016); only agent.
+GROUPADD_PARAM:${PN} = "-r -g 900 castmill; -r -g 903 castmill-id"
 USERADD_PARAM:${PN} = " \
     -r -u 901 -g castmill -G video,render,input,audio -d /data/castmill/player -M -s /sbin/nologin player; \
-    -r -u 902 -g castmill -G systemd-journal -d /data/castmill -M -s /sbin/nologin agent \
+    -r -u 902 -g castmill -G systemd-journal,castmill-id -d /data/castmill -M -s /sbin/nologin agent \
 "
 
 SYSTEMD_SERVICE:${PN} = " \
-    castmill-data-setup.service castmill-data-layout.service \
+    castmill-data-setup.service castmill-data-layout.service castmill-efivars-off.service \
     data.mount boot.mount var-lib-systemd.mount var-lib-NetworkManager.mount var-volatile-log-journal.mount \
     castmill-zram.service castmill-firewall.service castmill-banner.service \
 "
@@ -57,7 +60,7 @@ do_install() {
         sed -e 's|@UUID_DATA@|${CASTMILL_UUID_DATA}|' ${S}/$f > ${D}${libexecdir}/castmill/$f
         chmod 0755 ${D}${libexecdir}/castmill/$f
     done
-    for u in castmill-data-setup.service castmill-data-layout.service data.mount boot.mount \
+    for u in castmill-data-setup.service castmill-data-layout.service castmill-efivars-off.service data.mount boot.mount \
              var-lib-systemd.mount var-lib-NetworkManager.mount var-volatile-log-journal.mount \
              castmill-zram.service castmill-firewall.service castmill-banner.service; do
         sed -e 's|@UUID_DATA@|${CASTMILL_UUID_DATA}|' -e 's|@UUID_BOOT@|${CASTMILL_UUID_BOOT}|' \
@@ -78,6 +81,9 @@ do_install() {
     install -d ${D}${sysconfdir}/nftables/castmill-output-lan.d
     install -D -m 0644 ${S}/NetworkManager.conf ${D}${sysconfdir}/NetworkManager/conf.d/50-castmill.conf
     install -D -m 0644 ${S}/castmill.rules ${D}${datadir}/polkit-1/rules.d/50-castmill.rules
+    # In /etc/udev/rules.d, next to udev-rules-rpi's 99-com.rules, and
+    # sorting after it.
+    install -D -m 0644 ${S}/castmill-vcio.rules ${D}${sysconfdir}/udev/rules.d/99-zz-castmill-vcio.rules
     install -D -m 0644 ${S}/castmill-rauc.dbus.conf ${D}${datadir}/dbus-1/system.d/castmill-rauc.conf
 
     # Read-only /etc: point the few runtime-configurable files at /data.
@@ -105,7 +111,7 @@ FILES:${PN} += " \
 
 RDEPENDS:${PN} = " \
     e2fsprogs-mke2fs e2fsprogs-e2fsck e2fsprogs-resize2fs \
-    util-linux-sfdisk util-linux-partx util-linux-blkid util-linux-mount util-linux-mkswap util-linux-swapon \
+    util-linux-sfdisk util-linux-partx util-linux-blkid util-linux-mount util-linux-umount util-linux-mkswap util-linux-swapon \
     nftables networkmanager polkit kmod tzdata \
     iw wireless-regdb-static \
 "

@@ -1,0 +1,9 @@
+# /dev/vcio is the VideoCore firmware mailbox of a Raspberry Pi. Its
+# property interface reads and writes the OTP device private key (tags
+# 0x00030081 and 0x00038081, as rpi-otp-private-key does) without
+# dtparam=nvmem_priv_rw, so it would hand the device identity root to
+# anyone who can open it (ADR-0016). Root only. 99-com.rules
+# (udev-rules-rpi) gives it to group video, which the player is in: this
+# file sorts after it, and ":=" keeps any later rule from changing it.
+# Nothing in the image uses vcgencmd or the mailbox as another user.
+KERNEL=="vcio", OWNER:="root", GROUP:="root", MODE:="0600"

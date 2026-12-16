@@ -42,6 +42,12 @@ Restart=always
 RestartMode=direct
 RestartSec=3
 WatchdogSec=60
+# EFI variables: only castmill-identity.service (ADR-0016), and a
+# Raspberry Pi's firmware mailbox, which reads the OTP device private key
+# (udev already makes it root only: castmill-base's castmill-vcio.rules).
+# The session's only mount namespace setting: PAM opens the session first,
+# so the player's runtime directory appears as usual.
+InaccessiblePaths=-/sys/firmware/efi/efivars -/dev/vcio
 
 [Install]
 WantedBy=graphical.target

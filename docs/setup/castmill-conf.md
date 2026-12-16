@@ -96,6 +96,21 @@ Section `[time]`.
 
 When NTP is blocked, the device sets its clock from the `Date` header of Castmill's HTTPS responses.
 
+### Identity
+
+Section `[identity]`, for the device identity ([ADR-0016](../adr/0016-persistent-device-identity.md)).
+
+| Key | Type | Description |
+|---|---|---|
+| `pi_otp` | `"auto"` or `"off"` | Raspberry Pi 5 and CM5: `"auto"` (default) lets the device keep its identity in the OTP memory of its private key, once Castmill allows it; `"off"` never reads or writes that memory, for devices whose integrator uses it. Development images never use it. Ignored on other hardware. From a USB stick too, it applies to the next read or write of that memory without a reboot. Kept until a later file sets it again. If the saved provisioning file cannot be read or parsed, OTP stays off until it can be read again; a missing file uses the default. |
+| `pair_as_new` | boolean | Pair the device as a new one, for example after selling it. Honoured only from the boot partition, in the first boot after an installation or after a factory reset requested on the boot partition; anywhere else (a USB stick, a later boot) it is ignored with a warning in the log. Has no effect yet |
+
+No release writes the identity to hardware yet: that waits for support in Castmill.
+
+::: warning Older releases reject this section
+Releases before 0.8.0 don't know `[identity]` and reject the whole file as a typo. Leave the section out of files for devices that may still run them.
+:::
+
 ### Backend (development images only)
 
 Section `[backend]`.
@@ -123,5 +138,6 @@ Section `[enrollment]`.
 | `/data/castmill/config/proxy.env` | Proxy settings. The agent, the players and OS updates load a checked copy of them (`/run/castmill-proxy.env`) |
 | `/data/castmill/config/proxy-ca.pem` | The proxy's certificate (not used yet) |
 | `/data/castmill/config/timesyncd.conf` | NTP servers |
+| `/data/castmill/identity/pair-as-new` | `pair_as_new` was accepted (readable by root only) |
 
 A [factory reset](../operate/factory-reset.md) erases all of it.

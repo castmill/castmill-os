@@ -19,7 +19,9 @@ Each layer handles what the one above it can't:
 | 7 | Corrupt rootfs block | dm-verity (*planned*) | Reboot; on repeat, switch slot |
 | 8 | Corrupt or full `data` partition | Mount failure / free-space check | Fsck → recreate cache → (last resort) re-provision state while keeping identity |
 
-> **Not implemented yet:** layer 7 (dm-verity is designed in [ADR-0011](../adr/0011-dm-verity.md) but not built; the system is a read-only ext4 without integrity checking) and the free-space part of layer 8. For a damaged `data` partition, the boot-time setup runs `e2fsck`; when that fails, it recreates the filesystem and keeps only the device identity. Nothing checks free space on `data`. Layers 1 to 6 are built. A rollback after a bad update is not verified on real hardware yet, and whether the Intel PC has a working hardware watchdog is not checked.
+> **Not implemented yet:** layer 7 (dm-verity is designed in [ADR-0011](../adr/0011-dm-verity.md) but not built; the system is a read-only ext4 without integrity checking) and the free-space part of layer 8. For a damaged `data` partition, the boot-time setup runs `e2fsck`; when that fails, it recreates the filesystem and keeps only the device identity: the identity root's disk copy (`castmill/identity/`) and the device ID (`castmill/state/machine-id`). It notes why `data` was made new in `/run/castmill-data-setup/created`. Nothing checks free space on `data`. Layers 1 to 6 are built. A rollback after a bad update is not verified on real hardware yet, and whether the Intel PC has a working hardware watchdog is not checked.
+
+If restoring the salvaged identity fails, data setup fails and keeps its root-only backup in `/run` for a retry during the same boot. This backup is volatile: a reboot or power loss during recreation can still lose it.
 
 ## Health check (`castmill-health`)
 

@@ -40,7 +40,7 @@ A tmpfiles `d` line sets the directory's owner and mode, also on an existing one
 
 **Another board** means two values known on both sides differ, or the only such value is the UUID or serial and it differs. A MAC alone never decides.
 
-On a Pi whose disk copy is lost, a legacy `pc_id` is not in OTP, and the service has no network. `identity init` then takes `HMAC(K)` as `pc_id` but leaves it unsettled and doesn't save the disk copy, so a reboot asks again: `info` reports `pc_id_lookup`, and `sign` is refused until it is settled. The agent asks Castmill's host lookup for every host kid this release can derive (from `keys`), including older labels. It passes the unique returned `pc_id` to `adopt`, or none only after all lookups succeed and return no match. A failed lookup or conflicting IDs leaves the ID unsettled for retry or owner recovery. The ID is public. A wrong answer names a `pc_id` pinned to another host key, so Castmill refuses its registrations and logins.
+On a Pi whose disk copy is lost, a legacy `pc_id` is not in OTP, and the service has no network. `identity init` then takes `HMAC(K)` as `pc_id` but leaves it unsettled and doesn't save the disk copy, so a reboot asks again: `info` reports `pc_id_lookup`, and `sign` is refused until it is settled. The agent uses this provisional ID without writing it as `state/machine-id`. If an earlier agent already wrote that same derived ID, the service treats it as provisional rather than a legacy ID while the disk copy is absent. The agent asks Castmill's host lookup for every host kid this release can derive (from `keys`), including older labels. It passes the unique returned `pc_id` to `adopt`, or none only after all lookups succeed and return no match. A failed lookup or conflicting IDs leaves the ID unsettled for retry or owner recovery. The ID is public. A wrong answer names a `pc_id` pinned to another host key, so Castmill refuses its registrations and logins.
 
 **`identity init` on each boot:**
 
@@ -108,12 +108,12 @@ For `rotate` and `enroll` the subject is the device UUID the device app got from
 
 ### 3. Output IDs follow the physical port
 
-The `hardware_id` suffix is a **port key**. The primary card has `boot_vga`, or else is the only non-USB card or `vc4-drm`'s, never chosen by card number. On every non-primary card, prefix the driver and append the stable card bus id to the key below (`udl-DVI-I-1@1-1.2:1.0`), even when there is no collision. For Intel i915 and xe use the common prefix `intel` instead of the driver name, so a secondary Intel port keeps the same key across the driver transition (`intel-DP-DDI-B@<bus-id>`). If a non-primary card has no stable bus id, its outputs get no keys.
+The `hardware_id` suffix is a **port key**:
 
 - **Intel (i915, xe):** the connector type plus the DDI, `DP-DDI-B` and `HDMI-A-DDI-B` (one DP++ DDI has both). The DDI comes from `ddc/name`: a DP AUX adapter (`AUX B/DDI B/PHY B`) or an HDMI GMBUS pin (`i915 gmbus dpb`, also under xe).
 - **Anything else:** the connector name.
 - **DP-MST:** the connector name. `PATH` is a KMS property that sysfs doesn't show.
-- **Collisions:** a key still shared after these rules is left empty, and that output gets no keys. Adding or removing another adapter never changes an existing non-primary card's key; moving it to a different bus port can.
+- **Card namespace:** every key includes a length-delimited sysfs device path. Adding or removing another card does not change it while that path stays the same. USB bus numbers and virtio or platform device names can change across reboots or topology changes. A shared, invalid or overlong key is left empty, and that output gets no keys.
 
 The connector name stays the display label. Castmill flags "outputs swapped?" when a record's EDID moves to another output. Walls reference outputs by port key.
 

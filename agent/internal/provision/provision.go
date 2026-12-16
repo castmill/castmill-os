@@ -35,6 +35,13 @@ type Paths struct {
 	// Keep leaves castmill.conf where it is (a USB stick used for many
 	// devices); otherwise it is deleted after it was applied.
 	Keep bool
+	// pair_as_new (ADR-0016) is honoured only from BootConf (the boot
+	// partition's castmill.conf), when CreatedMarker (castmill-data-setup)
+	// says this boot made /data new: after an installation or a factory
+	// reset from the boot partition. It is recorded in IdentityDir.
+	IdentityDir   string // /data/castmill/identity
+	BootConf      string // /boot/castmill.conf
+	CreatedMarker string // /run/castmill-data-setup/created
 }
 
 // DefaultSources: boot partition first, then any mounted USB stick.
@@ -145,6 +152,22 @@ func Apply(p Paths, allowBackend bool, log *slog.Logger) (*Result, error) {
 		res.Applied = append(res.Applied, "timezone")
 	}
 
+	if v := conf.Identity.PiOTP; v != "" {
+		prov.IdentityPiOTP = v
+		res.Applied = append(res.Applied, "pi_otp")
+	}
+	if conf.Identity.PairAsNew {
+		// Not a reason to refuse the file: a stick with it may be reused
+		// for the Wi-Fi of other devices.
+		if !pairAsNewAllowed(p, src) {
+			log.Warn("castmill.conf pair_as_new ignored: only honoured from the boot partition right after an installation or a factory reset")
+		} else if err := writePairAsNew(p.IdentityDir); err != nil {
+			return nil, err
+		} else {
+			res.Applied = append(res.Applied, "pair_as_new")
+		}
+	}
+
 	provPath := filepath.Join(p.ConfigDir, "provisioning.json")
 	if err := config.WriteJSONAtomic(provPath, prov, 0o640); err != nil {
 		return nil, err
@@ -165,6 +188,29 @@ func Apply(p Paths, allowBackend bool, log *slog.Logger) (*Result, error) {
 		log.Warn("could not delete provisioning file (read-only medium?)", "path", src, "err", err)
 	}
 	return res, nil
+}
+
+// pairAsNewAllowed: src is the boot partition's castmill.conf and /data
+// was made new in this boot by an installation (an empty data partition)
+// or by a factory reset requested on the boot partition.
+func pairAsNewAllowed(p Paths, src string) bool {
+	if p.BootConf == "" || p.IdentityDir == "" || src != p.BootConf {
+		return false
+	}
+	b, err := os.ReadFile(p.CreatedMarker)
+	if err != nil {
+		return false
+	}
+	created := strings.TrimSpace(string(b))
+	return created == "fresh" || created == "reset-boot"
+}
+
+// writePairAsNew records the request for the identity service (root only).
+func writePairAsNew(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	return config.WriteFileAtomic(filepath.Join(dir, "pair-as-new"), []byte("pair_as_new from castmill.conf\n"), 0o600)
 }
 
 func resolve(dir, p string) string {

@@ -81,9 +81,15 @@ func machineID(t *testing.T, cfg *config.Agent) string {
 	t.Helper()
 	var id string
 	eventually(t, "machine id", 5*time.Second, func() bool {
-		b, err := os.ReadFile(filepath.Join(cfg.StateDir(), "machine-id"))
-		id = strings.TrimSpace(string(b))
-		return err == nil && id != ""
+		// Without an identity service the agent keeps its ID in the fallback file.
+		for _, name := range []string{"machine-id", "machine-id.fallback"} {
+			if b, err := os.ReadFile(filepath.Join(cfg.StateDir(), name)); err == nil {
+				if id = strings.TrimSpace(string(b)); id != "" {
+					return true
+				}
+			}
+		}
+		return false
 	})
 	return id
 }

@@ -6,6 +6,8 @@
 //	                           (castmill-health.service, root)
 //	castmill-agent health --report-only   periodic check (castmill-health.timer)
 //	castmill-agent provision   apply castmill.conf (castmill-provision.service, root)
+//	castmill-agent identity    the device identity service (ADR-0016;
+//	                           castmill-identity.service, root)
 //	castmill-agent firewall-onlink
 //	                           tell the firewall which networks the device is
 //	                           attached to (castmill-firewall-onlink.service, root)
@@ -36,11 +38,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -58,6 +62,7 @@ import (
 	"github.com/castmill/castmill-os/agent/internal/display"
 	"github.com/castmill/castmill-os/agent/internal/firewall"
 	"github.com/castmill/castmill-os/agent/internal/health"
+	"github.com/castmill/castmill-os/agent/internal/identity"
 	"github.com/castmill/castmill-os/agent/internal/provision"
 	"github.com/castmill/castmill-os/agent/internal/rauc"
 	"github.com/castmill/castmill-os/agent/internal/session"
@@ -106,6 +111,8 @@ func main() {
 		err = runHealth(ctx, cfg, log, *reportOnly)
 	case "provision":
 		err = runProvision(cfg, log)
+	case "identity":
+		err = runIdentity(ctx, cfg, log)
 	case "firewall-proxy":
 		err = firewallProxy(cfg)
 	case "proxy-env":
@@ -139,7 +146,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: castmill-agent run|health [--report-only]|provision|update URL VERSION [--now]|display OUTPUT on|off|display wall GRID OUTPUT... [--bezel H,V]|display wall clear|session-config weston [LAYOUT]|players|verity open NAME DEVICE ROOT_HASH SALT DATA_BLOCKS|verity close NAME|status|version [--config FILE]")
+	fmt.Fprintln(os.Stderr, "usage: castmill-agent run|health [--report-only]|provision|identity|update URL VERSION [--now]|display OUTPUT on|off|display wall GRID OUTPUT... [--bezel H,V]|display wall clear|session-config weston [LAYOUT]|players|verity open NAME DEVICE ROOT_HASH SALT DATA_BLOCKS|verity close NAME|status|version [--config FILE]")
 	os.Exit(2)
 }
 
@@ -270,7 +277,80 @@ func provisionPaths(cfg *config.Agent, sources []string) provision.Paths {
 		Localtime:    cfg.LocaltimePath(),
 		ZoneinfoDir:  "/usr/share/zoneinfo",
 		AgentUID:     uid, AgentGID: gid,
+		IdentityDir:   cfg.IdentityDir(),
+		BootConf:      filepath.Join(cfg.Paths.BootDir, "castmill.conf"),
+		CreatedMarker: "/run/castmill-data-setup/created",
 	}
+}
+
+// identitySettings reads the live provisioning settings without treating an
+// unreadable file as an absent opt-out.
+func identitySettings(cfg *config.Agent, log *slog.Logger) (string, string) {
+	prov := &config.Provisioning{}
+	b, err := identity.ReadSmallFile(cfg.ProvisioningPath())
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", config.BackendURL(cfg, prov)
+	}
+	if err == nil {
+		err = json.Unmarshal(b, prov)
+		if err == nil {
+			var fields map[string]json.RawMessage
+			err = json.Unmarshal(b, &fields)
+			if err == nil {
+				if fields == nil {
+					err = errors.New("invalid provisioning object")
+				}
+				for key, value := range fields {
+					if strings.EqualFold(key, "identity_pi_otp") && bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+						err = errors.New("invalid identity_pi_otp")
+						break
+					}
+				}
+			}
+		}
+	}
+	if err != nil {
+		log.Warn("provisioning file unreadable", "err", err)
+		return "off", config.BackendURL(cfg, nil)
+	}
+	return prov.IdentityPiOTP, config.BackendURL(cfg, prov)
+}
+
+// runIdentity is castmill-identity.service: it decides the device's
+// identity root and answers the agent on identity.DefaultSocket. It runs in
+// its own mount namespace (PrivateMounts=yes) and mounts efivarfs there:
+// castmill-efivars-off.service removed it for everything else.
+func runIdentity(ctx context.Context, cfg *config.Agent, log *slog.Logger) error {
+	// pi_otp and the Castmill URL as provisioning.json has them now: a USB
+	// stick can change them while the service runs. The agent owns the
+	// file, so it is read with ReadSmallFile. An absent file defaults to
+	// auto; an unreadable or malformed file leaves OTP off.
+	settings := func() (string, string) {
+		return identitySettings(cfg, log)
+	}
+	svc := identity.New(identity.Config{SysRoot: "/", DataDir: cfg.IdentityDir(), StateDir: cfg.StateDir(),
+		Dev: cfg.Device.DevImage, Machine: cfg.Device.Machine, Settings: settings}, log)
+	svc.MountEFI()
+	svc.Init(ctx)
+	allow := []int{0}
+	if u, err := user.Lookup("agent"); err == nil {
+		uid, _ := strconv.Atoi(u.Uid)
+		allow = append(allow, uid)
+	} else {
+		log.Warn("user agent", "err", err)
+	}
+	gid := -1
+	if g, err := user.LookupGroup("castmill-id"); err == nil {
+		gid, _ = strconv.Atoi(g.Gid)
+	} else {
+		log.Warn("group castmill-id; only root can use the socket", "err", err)
+	}
+	ln, err := identity.Listen(identity.DefaultSocket, gid)
+	if err != nil {
+		return err
+	}
+	_ = system.Notify("READY=1")
+	return (&identity.Server{Svc: svc, Log: log, Allow: allow}).Serve(ctx, ln)
 }
 
 func runProvision(cfg *config.Agent, log *slog.Logger) error {
@@ -399,6 +479,12 @@ func printStatus(cfg *config.Agent) error {
 				"size": fmt.Sprintf("%dx%d", w.Area.W, w.Area.H)})
 		}
 		out["walls"] = map[string]any{"in_use": walls, "errors": l.Errors}
+	}
+	var id identity.Info
+	if err := (&identity.Client{}).Call(context.Background(), "info", nil, &id); err == nil {
+		out["identity"] = id
+	} else {
+		out["identity"] = "identity service: " + err.Error()
 	}
 	var rep any
 	if config.ReadJSON(cfg.HealthReportPath(), &rep) == nil {

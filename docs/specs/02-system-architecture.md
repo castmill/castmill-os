@@ -63,7 +63,8 @@ Slot size leaves room for the image to grow. A slot is overwritten as a whole on
 Everything writable lives under `/data`. Bind mounts and `systemd-tmpfiles` map it into place:
 
 - `/data/castmill/player`: the kiosk shell's profiles (one per output: Castmill credentials, settings, cache)
-- `/data/castmill/identity`, `/data/castmill/state`: the device ID, update state, device schedule
+- `/data/castmill/identity` (root only, 0700): the disk copy of the device's identity root ([ADR-0016](../adr/0016-persistent-device-identity.md)); only `castmill-identity.service` reads it
+- `/data/castmill/state`: the device ID (`machine-id`), update state, device schedule
 - `/data/castmill/config`: provisioning results, NetworkManager connections, per-device configuration
 - `/data/log`: small persistent log ring buffer
 - `/etc` is read-only. The few settings that change (for example NetworkManager connections, time servers and the time zone) are kept under `/data` and linked or bind-mounted into place.

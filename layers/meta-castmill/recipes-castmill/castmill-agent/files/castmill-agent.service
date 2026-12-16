@@ -4,7 +4,9 @@ Documentation=https://github.com/castmill/castmill-os/blob/main/docs/specs/07-de
 # Not after network-online.target: the agent connects by itself when the
 # network comes up, and the display session starts after the agent. Offline,
 # waiting for the network kept the screens dark for two minutes.
-After=castmill-provision.service castmill-proxy-env.service rauc.service dbus.service
+After=castmill-provision.service castmill-proxy-env.service rauc.service dbus.service castmill-identity.service
+# The device identity (ADR-0016); the agent works without it.
+Wants=castmill-identity.service
 RequiresMountsFor=/data
 
 [Service]
@@ -29,7 +31,9 @@ AmbientCapabilities=CAP_SYS_TIME
 CapabilityBoundingSet=CAP_SYS_TIME
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/data/castmill/identity /data/castmill/state /data/castmill/config/agent
+ReadWritePaths=/data/castmill/state /data/castmill/config/agent
+# EFI variables: only castmill-identity.service (ADR-0016).
+InaccessiblePaths=-/sys/firmware/efi/efivars
 ProtectHome=yes
 PrivateTmp=yes
 # No devices except display power control (HDMI-CEC, DDC/CI over I2C) for
