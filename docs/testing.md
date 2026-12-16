@@ -69,4 +69,6 @@ A mark means the check applies to that target, not that it has passed. What has 
 
 \* Needs `CastmillOSMachine` on the Castmill backend; `castmill.net` has it.
 
+**Release gate for device identity.** A release that changes the identity service, its sandbox, efivarfs handling, `/dev/vcio` access or data setup isn't published until the device identity row above passes on the VM, an x86-64 PC and a Raspberry Pi 5. That includes `scripts/test-identity-image.sh` as root and a reinstall that keeps the PC's ID. CI runs the unit and fake-store tests; these on-target checks cover what they can't: systemd isolation, EFI variable and OTP permissions, and recovery.
+
 Report problems as GitHub issues with the release version (shown in the console banner), the image, what you did and, if possible, `castmill-agent status` output (development VM: over SSH, `ssh -p 2222 root@localhost`).
