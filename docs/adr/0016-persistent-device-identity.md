@@ -4,6 +4,7 @@
 - Date: 2026-12-15
 - Changes: [ADR-0013](0013-video-walls-from-castmill.md) (how a PC's host and its outputs are identified and checked), `docs/operate/factory-reset.md` (reclaim and resale)
 - Depends on: Castmill's device-key login (Castmill `agents/systems/DEVICE-KEYS.md`), which defines the signed message, the algorithm ids, rotation, session scopes and the server's policy
+- Kept in step with that contract: the login key selection and recovery paths (decisions 5 and 6: revoked keys never eligible, retired-only offers to current media or owner recovery, spare labels), host pinning and its cross-organization gate (decision 7: pending enrollment, only active records of another organization block a first pin, tombstones need `reclaim`) and the `reclaim` proof (decision 8) are stated identically in Castmill's `DEVICE-KEYS.md` ("Login", "Castmill OS extras", "Registration"). A change to one is made in both in the same round.
 
 ## Context
 
