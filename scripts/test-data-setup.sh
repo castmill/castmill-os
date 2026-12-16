@@ -143,6 +143,15 @@ rm -r "$T/fs/castmill/identity"
 run 8
 [ "$(files)" = "./castmill/state/machine-id " ] || fail "machine ID alone: $(files)"
 
+# A fallback machine ID (no pc_id from the identity service yet) is kept
+# under its own name, never turned into the legacy machine-id.
+setup ext4; populate
+rm "$T/fs/castmill/state/machine-id"
+echo 89abcdef0123456789abcdef01234567 > "$T/fs/castmill/state/machine-id.fallback"
+run 8
+[ "$(files)" = "./castmill/identity/root ./castmill/state/machine-id.fallback " ] || fail "fallback: $(files)"
+[ "$(cat "$T/fs/castmill/state/machine-id.fallback")" = 89abcdef0123456789abcdef01234567 ] || fail "fallback ID changed"
+
 # Repaired: nothing made new.
 setup ext4; populate
 run 1

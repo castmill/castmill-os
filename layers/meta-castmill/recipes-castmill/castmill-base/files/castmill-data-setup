@@ -39,7 +39,8 @@ restore_identity() {
             restored=0
             if mkdir -p "$TMP/mnt/castmill/identity" "$TMP/mnt/castmill/state" &&
                 cp -a "$TMP/keep/identity/." "$TMP/mnt/castmill/identity/" &&
-                { [ ! -e "$TMP/keep/machine-id" ] || cp -p "$TMP/keep/machine-id" "$TMP/mnt/castmill/state/machine-id"; }; then
+                { [ ! -e "$TMP/keep/machine-id" ] || cp -p "$TMP/keep/machine-id" "$TMP/mnt/castmill/state/machine-id"; } &&
+                { [ ! -e "$TMP/keep/machine-id.fallback" ] || cp -p "$TMP/keep/machine-id.fallback" "$TMP/mnt/castmill/state/machine-id.fallback"; }; then
                 restored=1
             fi
             if ! umount "$TMP/mnt"; then
@@ -130,8 +131,10 @@ if [ $rc -ge 4 ]; then
     if [ $rc -ge 4 ]; then
         # Last resort: keep the device identity (no new pairing needed), wipe
         # the rest. The identity is the root's disk copy (castmill/identity,
-        # ADR-0016) and the agent's machine ID (castmill/state/machine-id),
-        # which every output's hardware_id starts with. Only root can read
+        # ADR-0016) and the agent's machine ID (castmill/state/machine-id, or
+        # machine-id.fallback while the identity service has no pc_id), which
+        # every output's hardware_id starts with. Each keeps its own name, so
+        # a fallback never becomes the legacy machine-id. Only root can read
         # the copy kept in /run meanwhile.
         echo recreated > "$TMP/created"
         umask_was=$(umask)
@@ -141,11 +144,13 @@ if [ $rc -ge 4 ]; then
             if [ -d "$TMP/mnt/castmill/identity" ]; then
                 cp -a "$TMP/mnt/castmill/identity/." "$TMP/keep/identity/" || exit 1
             fi
-            id="$TMP/mnt/castmill/state/machine-id"
-            # A regular file with an ID, never what a link points at.
-            if [ -f "$id" ] && [ ! -L "$id" ] && grep -qxE '[0-9a-f]{32}' "$id"; then
-                cp -p "$id" "$TMP/keep/machine-id" || exit 1
-            fi
+            for name in machine-id machine-id.fallback; do
+                id="$TMP/mnt/castmill/state/$name"
+                # A regular file with an ID, never what a link points at.
+                if [ -f "$id" ] && [ ! -L "$id" ] && grep -qxE '[0-9a-f]{32}' "$id"; then
+                    cp -p "$id" "$TMP/keep/$name" || exit 1
+                fi
+            done
             umount "$TMP/mnt" || exit 1
         fi
         mkfs || exit 1
