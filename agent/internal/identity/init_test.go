@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -104,6 +105,10 @@ func TestDecideEFI(t *testing.T) {
 		{name: "invalid variable, matching disk copy", hw: HWRead{State: stInvalid, Err: ErrInvalid}, disk: DiskRead{State: stValid, Rec: diskRec},
 			k: seq(1), source: SourceData, sourceErr: true},
 		{name: "newer variable: never fresh", hw: HWRead{State: stNewer, Err: ErrNewerRecord}, disk: DiskRead{State: stAbsent}, sourceErr: true},
+		{name: "invalid variable, disk read error", hw: HWRead{State: stInvalid, Err: ErrInvalid}, disk: DiskRead{State: stError, Err: ioErr},
+			sourceErr: true, retry: true},
+		{name: "newer variable, disk read error", hw: HWRead{State: stNewer, Err: ErrNewerRecord}, disk: DiskRead{State: stError, Err: ioErr},
+			sourceErr: true, retry: true},
 		{name: "no EFI, matching disk copy", hw: HWRead{State: stNone}, disk: DiskRead{State: stValid, Rec: diskRec},
 			k: seq(1), source: SourceData},
 		{name: "no EFI, nothing", hw: HWRead{State: stNone}, disk: DiskRead{State: stAbsent},
@@ -453,6 +458,39 @@ func TestServiceEFIDiskReadRetry(t *testing.T) {
 	disk, err := ReadDisk(s.Cfg.DataDir, DiskProd)
 	if err != nil || !disk.Same(*r) {
 		t.Fatalf("disk copy not restored: %+v %v", disk, err)
+	}
+}
+
+func TestServiceInvalidHardwareDiskReadRetry(t *testing.T) {
+	for _, hardware := range []string{"invalid", `{"v":2}`} {
+		t.Run(hardware, func(t *testing.T) {
+			s, _ := testService(t, Config{Machine: "genericx86-64"})
+			write(t, s.efi.path(), "\x07\x00\x00\x00"+hardware)
+			r := rec(seq(1), Fingerprint{})
+			if err := WriteDisk(s.Cfg.DataDir, DiskProd, *r); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(s.Cfg.DataDir, DiskProd)
+			oldOpen := openFile
+			openFile = func(name string, flag int, perm os.FileMode) (*os.File, error) {
+				if name == path {
+					return nil, errors.New("EIO")
+				}
+				return oldOpen(name, flag, perm)
+			}
+			t.Cleanup(func() { openFile = oldOpen })
+			if !s.initOnce() || s.Info().PCID != "" || !strings.Contains(s.Info().SourceError, "EIO") {
+				t.Fatalf("disk error not retried: %+v", s.Info())
+			}
+			openFile = oldOpen
+			if s.initOnce() || s.Info().PCID != r.PCID || s.Info().SourceError == "" {
+				t.Fatalf("disk root not recovered: %+v", s.Info())
+			}
+			b, err := os.ReadFile(s.efi.path())
+			if err != nil || string(b) != "\x07\x00\x00\x00"+hardware {
+				t.Fatalf("hardware record changed: %q, %v", b, err)
+			}
+		})
 	}
 }
 

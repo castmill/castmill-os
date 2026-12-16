@@ -168,7 +168,10 @@ func Decide(in Inputs) Decision {
 			}
 			return Decision{Rec: disk.Rec, Source: SourceData, SourceErr: hwErr, Retry: hw.State == stError}
 		}
-		return Decision{SourceErr: hwErr, Retry: hw.State == stError}
+		if disk.State == stError {
+			hwErr += "; disk copy: " + disk.Err.Error()
+		}
+		return Decision{SourceErr: hwErr, Retry: hw.State == stError || disk.State == stError}
 	}
 	// Absent, or no hardware store.
 	return decideDisk(in, false)
