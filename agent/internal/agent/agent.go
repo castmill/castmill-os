@@ -261,13 +261,16 @@ func (a *Agent) deviceName() string {
 // keeps. A new one is the identity root's pc_id (ADR-0016), so the two are
 // the same on devices installed with this release; random if the identity
 // service has none.
-func loadOrCreateMachineID(path string, pcID func() string) (string, error) {
+func loadOrCreateMachineID(path string, pcID func() (string, bool)) (string, error) {
 	if b, err := os.ReadFile(path); err == nil {
 		if id := strings.TrimSpace(string(b)); len(id) == 32 {
 			return id, nil
 		}
 	}
-	id := pcID()
+	id, pending := pcID()
+	if pending && identity.ValidPCID(id) {
+		return id, nil
+	}
 	if !identity.ValidPCID(id) {
 		buf := make([]byte, 16)
 		if _, err := rand.Read(buf); err != nil {
@@ -285,12 +288,12 @@ func (a *Agent) identityInfo(ctx context.Context) (identity.Info, error) {
 	return info, err
 }
 
-func (a *Agent) identityPCID() string {
+func (a *Agent) identityPCID() (string, bool) {
 	info, err := a.identityInfo(context.Background())
 	if err != nil {
 		a.Log.Warn("identity service", "err", err)
 	}
-	return info.PCID
+	return info.PCID, info.PCIDLookup
 }
 
 // hardwareInfo is the hardware description with the identity's source and

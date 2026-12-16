@@ -70,7 +70,7 @@ func TestMachineIDFromIdentity(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "machine-id")
 	pc := strings.Repeat("b", 32)
 	asked := 0
-	pcID := func() string { asked++; return pc }
+	pcID := func() (string, bool) { asked++; return pc, false }
 	id, err := loadOrCreateMachineID(path, pcID)
 	if err != nil || id != pc {
 		t.Fatalf("%s %v", id, err)
@@ -82,8 +82,16 @@ func TestMachineIDFromIdentity(t *testing.T) {
 	}
 	// No identity: random.
 	os.Remove(path)
-	id, err = loadOrCreateMachineID(path, func() string { return "" })
+	id, err = loadOrCreateMachineID(path, func() (string, bool) { return "", false })
 	if err != nil || len(id) != 32 || id == pc {
 		t.Fatalf("%s %v", id, err)
+	}
+	os.Remove(path)
+	id, err = loadOrCreateMachineID(path, func() (string, bool) { return pc, true })
+	if err != nil || id != pc {
+		t.Fatalf("pending ID: %s %v", id, err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("pending ID was persisted: %v", err)
 	}
 }

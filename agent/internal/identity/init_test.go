@@ -60,6 +60,8 @@ func TestDecideEFI(t *testing.T) {
 			k: seq(1), source: SourceEFI, rewrite: true},
 		{name: "valid variable, newer disk copy kept", hw: HWRead{State: stValid, Rec: efiRec}, disk: DiskRead{State: stNewer, Err: ErrNewerRecord},
 			k: seq(1), source: SourceEFI},
+		{name: "valid variable, disk read error", hw: HWRead{State: stValid, Rec: efiRec}, disk: DiskRead{State: stError, Err: ioErr},
+			k: seq(1), source: SourceEFI, sourceErr: true, retry: true},
 		{name: "one replaced part is the same board", hw: HWRead{State: stValid, Rec: rec(seq(1), Fingerprint{UUID: "u1", Serial: "s1", MAC: "mX"})},
 			disk: DiskRead{State: stAbsent}, k: seq(1), source: SourceEFI, rewrite: true},
 		{name: "clone tripwire, matching disk copy", hw: HWRead{State: stValid, Rec: rec(seq(9), another)}, disk: DiskRead{State: stValid, Rec: diskRec},
@@ -170,6 +172,8 @@ func TestDecideOTP(t *testing.T) {
 			k: RootFromSecret(s), source: SourceOTP, lookup: true},
 		{name: "rows, no disk copy, legacy ID", hw: HWRead{State: stValid, Secret: s, RowsSHA: sha}, disk: DiskRead{State: stAbsent},
 			legacy: legacyID, k: RootFromSecret(s), source: SourceOTP, rewrite: true, pcid: legacyID},
+		{name: "rows, previously persisted provisional ID", hw: HWRead{State: stValid, Secret: s, RowsSHA: sha}, disk: DiskRead{State: stAbsent},
+			legacy: PCID(RootFromSecret(s)), k: RootFromSecret(s), source: SourceOTP, lookup: true},
 		{name: "rows, disk copy of this root keeps its pc_id", hw: HWRead{State: stValid, Secret: s, RowsSHA: sha},
 			disk: DiskRead{State: stValid, Rec: &legacyRec}, k: RootFromSecret(s), source: SourceOTP, rewrite: true, pcid: legacyID},
 		{name: "damaged with the same hash: the disk copy", hw: HWRead{State: stValid, Secret: s, RowsSHA: sha},
@@ -380,6 +384,78 @@ func TestServiceFreshRootNotExposedUntilSaved(t *testing.T) {
 	}
 }
 
+func TestServiceRetriesHardwareDiskRepair(t *testing.T) {
+	for _, machine := range []string{"genericx86-64", "raspberrypi5"} {
+		t.Run(machine, func(t *testing.T) {
+			s, _ := testService(t, Config{Machine: machine})
+			if machine == "genericx86-64" {
+				r := rec(seq(1), Fingerprint{})
+				write(t, s.efi.path(), "\x07\x00\x00\x00"+string(r.MarshalEFI()))
+			} else {
+				o := newOTP(t, append(secretToRows(seq(0x20)), make([]byte, 32)...))
+				s.findOTP = func(string) (string, error) { return o.Path, nil }
+				write(t, filepath.Join(s.Cfg.StateDir, "machine-id"), legacyID)
+			}
+			path := filepath.Join(s.Cfg.DataDir, DiskProd)
+			oldOpen := openFile
+			openFile = func(name string, flag int, perm os.FileMode) (*os.File, error) {
+				f, err := oldOpen(name, flag, perm)
+				if name == path && errors.Is(err, os.ErrNotExist) {
+					if e := os.MkdirAll(path, 0o700); e != nil {
+						t.Fatal(e)
+					}
+				}
+				return f, err
+			}
+			t.Cleanup(func() { openFile = oldOpen })
+			if !s.initOnce() {
+				t.Fatal("disk repair failure must be retried")
+			}
+			first := s.Info()
+			if first.PCID == "" || first.SourceError == "" {
+				t.Fatalf("hardware identity unavailable or error missing: %+v", first)
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			openFile = oldOpen
+			if s.initOnce() {
+				t.Fatal("successful repair should not retry")
+			}
+			r, err := ReadDisk(s.Cfg.DataDir, DiskProd)
+			if err != nil || r.PCID != first.PCID || s.Info().SourceError != "" {
+				t.Fatalf("repair failed: %+v, %v", s.Info(), err)
+			}
+		})
+	}
+}
+
+func TestServiceEFIDiskReadRetry(t *testing.T) {
+	s, _ := testService(t, Config{Machine: "genericx86-64"})
+	r := rec(seq(1), Fingerprint{})
+	write(t, s.efi.path(), "\x07\x00\x00\x00"+string(r.MarshalEFI()))
+	path := filepath.Join(s.Cfg.DataDir, DiskProd)
+	oldOpen := openFile
+	openFile = func(name string, flag int, perm os.FileMode) (*os.File, error) {
+		if name == path {
+			return nil, errors.New("EIO")
+		}
+		return oldOpen(name, flag, perm)
+	}
+	t.Cleanup(func() { openFile = oldOpen })
+	if !s.initOnce() || s.Info().PCID != r.PCID || s.Info().SourceError == "" {
+		t.Fatalf("read error not reported with EFI identity: %+v", s.Info())
+	}
+	openFile = oldOpen
+	if s.initOnce() || s.Info().SourceError != "" {
+		t.Fatalf("disk repair did not recover: %+v", s.Info())
+	}
+	disk, err := ReadDisk(s.Cfg.DataDir, DiskProd)
+	if err != nil || !disk.Same(*r) {
+		t.Fatalf("disk copy not restored: %+v %v", disk, err)
+	}
+}
+
 // Development images never open the production variable or disk copy.
 func TestServiceDevNames(t *testing.T) {
 	s, _ := testService(t, Config{Machine: "genericx86-64", Dev: true})
@@ -433,6 +509,29 @@ func TestServicePi(t *testing.T) {
 	s.Init(t.Context())
 	if s.rec == nil || len(s.rec.S) != 32 || !bytes.Equal(RootFromSecret(s.rec.S), s.rec.K) || s.source != SourceData || !s.hwPending {
 		t.Fatalf("%+v %s", s.rec, s.source)
+	}
+}
+
+func TestServicePiProvisionalIDAcrossBoots(t *testing.T) {
+	s, _ := testService(t, Config{Machine: "raspberrypi5"})
+	secret := seq(0x20)
+	o := newOTP(t, append(secretToRows(secret), make([]byte, 32)...))
+	s.findOTP = func(string) (string, error) { return o.Path, nil }
+	for boot := 0; boot < 2; boot++ {
+		if s.initOnce() {
+			t.Fatal("unexpected retry")
+		}
+		info := s.Info()
+		if !info.PCIDLookup || info.PCID != PCID(RootFromSecret(secret)) {
+			t.Fatalf("boot %d settled provisional ID: %+v", boot, info)
+		}
+		if _, err := os.Stat(filepath.Join(s.Cfg.DataDir, DiskProd)); !os.IsNotExist(err) {
+			t.Fatalf("boot %d saved unsettled record: %v", boot, err)
+		}
+		// An older agent may have persisted the provisional value.
+		write(t, filepath.Join(s.Cfg.StateDir, "machine-id"), info.PCID)
+		s = New(s.Cfg, quiet)
+		s.findOTP = func(string) (string, error) { return o.Path, nil }
 	}
 }
 

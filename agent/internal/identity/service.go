@@ -247,11 +247,11 @@ func (s *Service) initOnce() bool {
 				msg = d.SourceErr + "; " + msg
 			}
 			d.SourceErr = msg
+			d.Retry = true
 			// Don't expose a fresh root that could be lost on restart or
 			// replaced by a retry before it has been saved anywhere.
 			if d.Fresh {
 				d.Rec, d.Source, d.HWPending, d.Lookup = nil, "", false, false
-				d.Retry = true
 			}
 		}
 	}

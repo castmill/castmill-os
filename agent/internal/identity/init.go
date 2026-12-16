@@ -126,7 +126,7 @@ func Decide(in Inputs) Decision {
 		switch {
 		case diskOK && bytes.Equal(disk.Rec.K, k):
 			pc = disk.Rec.PCID
-		case disk.State == stAbsent && in.Legacy != "":
+		case disk.State == stAbsent && in.Legacy != "" && in.Legacy != pc:
 			pc = in.Legacy
 		default:
 			lookup = true
@@ -143,6 +143,9 @@ func Decide(in Inputs) Decision {
 
 	if !in.OTP && hw.State == stValid {
 		if !OtherBoard(hw.Rec.FP, in.Board) {
+			if disk.State == stError {
+				return Decision{Rec: hw.Rec, Source: SourceEFI, SourceErr: "disk copy: " + disk.Err.Error(), Retry: true}
+			}
 			return Decision{Rec: hw.Rec, Source: SourceEFI, RewriteDisk: rewritable(disk, *hw.Rec)}
 		}
 		// Clone tripwire: the variable was made on another board (NVRAM
